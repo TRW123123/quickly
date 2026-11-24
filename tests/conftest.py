@@ -172,7 +172,14 @@ async def engine():
         eng, class_=AsyncSession, expire_on_commit=False, autocommit=False, autoflush=False
     )
 
+    # Modules that imported the session factory must use the same test engine.
+    from app import backup_schedule as _backup_schedule
+    _original_backup_session_maker = _backup_schedule.AsyncSessionLocal
+    _backup_schedule.AsyncSessionLocal = _adb.AsyncSessionLocal
+
     yield eng
+
+    _backup_schedule.AsyncSessionLocal = _original_backup_session_maker
 
     async with eng.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
