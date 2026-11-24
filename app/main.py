@@ -99,7 +99,10 @@ async def lifespan(app: FastAPI):
     async with leads_mcp_lifespan():
         # Build the job store (Postgres when available, memory for SQLite/tests)
         jobstores = scheduler_mod.build_jobstores(db_url)
-        schedule = AsyncIOScheduler(jobstores=jobstores)
+        schedule = AsyncIOScheduler(
+            jobstores=jobstores,
+            job_defaults={"misfire_grace_time": 120, "coalesce": True, "max_instances": 1},
+        )
 
         # Register the scheduler singleton so routers can reach it.
         scheduler_mod.set_scheduler(schedule)
