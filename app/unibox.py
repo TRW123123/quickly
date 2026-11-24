@@ -3304,7 +3304,11 @@ async def sync_all_inboxes(reason: str = "scheduled") -> int:
 
     synced = 0
     for inbox_id in inbox_ids:
-        ok = await sync_single_inbox(inbox_id, reason=reason)
+        try:
+            ok = await asyncio.wait_for(sync_single_inbox(inbox_id, reason=reason), timeout=180)
+        except asyncio.TimeoutError:
+            log.warning("Unibox sync timed out for inbox_id=%s reason=%s", inbox_id, reason)
+            continue
         if ok:
             synced += 1
     return synced

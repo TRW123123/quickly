@@ -113,6 +113,9 @@ async def lifespan(app: FastAPI):
             second=10,
             id="unibox_sync",
             replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=120,
         )
         schedule.add_job(
             office365_webhook_router.renew_expiring_subscriptions,
