@@ -44,6 +44,16 @@ def quickly_test_logs_dir(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _default_compliance_footer(monkeypatch):
+    """Campaign sending is fail-closed without an imprint footer.
+
+    Give every test a configured footer (env fallback) so existing send tests
+    keep exercising the send path; tests for the fail-closed case remove it.
+    """
+    monkeypatch.setenv("QUICKLY_FOOTER_TEXT", "Test GmbH\nTeststr. 1, 12345 Teststadt\ninfo@test.example")
+
+
+@pytest.fixture(autouse=True)
 def _reset_jobs_auth_cooldown():
     """The send-job auth-failure circuit breaker is process-global.
 
@@ -58,6 +68,24 @@ def _reset_jobs_auth_cooldown():
     _inbox_auth_cooldown_until.clear()
     yield
     _inbox_auth_cooldown_until.clear()
+
+
+@pytest.fixture(autouse=True)
+def _offline_email_check_dns(monkeypatch):
+    """Lead imports run a DNS MX check (app/email_check.py); tests never hit the network.
+
+    Default: every domain has an MX record.  Tests for the check override
+    ``app.email_check._dns_lookup`` themselves.
+    """
+    import app.email_check as _ec
+
+    async def _fake_lookup(domain: str) -> str:
+        return _ec.DOMAIN_MX
+
+    _ec.clear_cache()
+    monkeypatch.setattr(_ec, "_dns_lookup", _fake_lookup)
+    yield
+    _ec.clear_cache()
 
 
 @contextlib.asynccontextmanager
@@ -144,7 +172,14 @@ async def engine():
         eng, class_=AsyncSession, expire_on_commit=False, autocommit=False, autoflush=False
     )
 
+    # Modules that imported the session factory must use the same test engine.
+    from app import backup_schedule as _backup_schedule
+    _original_backup_session_maker = _backup_schedule.AsyncSessionLocal
+    _backup_schedule.AsyncSessionLocal = _adb.AsyncSessionLocal
+
     yield eng
+
+    _backup_schedule.AsyncSessionLocal = _original_backup_session_maker
 
     async with eng.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)

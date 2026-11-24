@@ -45,6 +45,19 @@ from app.app_settings import get_google_oauth_credentials, get_office365_oauth_c
 from app import time as time_provider
 from app.queue_logic import _parse_time, compute_effective_daily_limit
 from app.campaign_lead_status import campaign_lead_may_receive_sends
+from app.deliverability import (
+    content_violation,
+    html_to_plain,
+    looks_like_html,
+    plaintext_only,
+)
+from app.send_compliance import (
+    MIN_WAIT_MINUTES_BETWEEN,
+    apply_footer_to_body,
+    effective_wait_minutes,
+    get_footer_text,
+    is_blocklisted,
+)
 
 log = logging.getLogger(__name__)
 
@@ -140,6 +153,48 @@ async def _alert_repeated_send_failure(
     )
 
 
+def _rate_limited(delta: timedelta, required: timedelta) -> bool:
+    """True if the gap since the last send of an inbox is too short.
+
+    The configured wait gets 20 seconds of slack (scheduler jitter); the
+    hard floor of ``MIN_WAIT_MINUTES_BETWEEN`` minutes never does.
+    """
+    if delta < timedelta(minutes=MIN_WAIT_MINUTES_BETWEEN):
+        return True
+    return delta + timedelta(seconds=20) < required
+
+
+FOOTER_MISSING_MESSAGE = (
+    "Kampagnenversand blockiert: kein Impressum/Pflicht-Fußzeile konfiguriert. "
+    "Bitte unter Einstellungen den Impressumstext hinterlegen "
+    "(oder Umgebungsvariable QUICKLY_FOOTER_TEXT setzen)."
+)
+
+
+async def _handle_blocklisted_lead(
+    session: AsyncSession, slot, cl: CampaignLead, lead: Lead, campaign: Campaign, match: str
+) -> None:
+    """Do not send to a blocklisted recipient: mark enrollment and drop slots."""
+    from sqlalchemy import delete as _sql_delete
+
+    log.info(
+        "Blocklist: lead_id=%s (%s) matches %r – skipping campaign %s",
+        lead.id, lead.email, match, campaign.id,
+    )
+    prev_enr = getattr(cl, "enrollment_status", None) or "active"
+    cl.enrollment_status = "unsubscribed"
+    await session.execute(_sql_delete(QueueSlot).where(QueueSlot.campaign_lead_id == cl.id))
+    await fire_webhook_event(session, "lead.status_changed", {
+        "lead_id": lead.id,
+        "lead_email": lead.email,
+        "campaign_id": campaign.id,
+        "old_enrollment_status": prev_enr,
+        "new_enrollment_status": "unsubscribed",
+        "reason": f"blocklist: {match}",
+        "timestamp": time_provider.utcnow().isoformat() + "Z",
+    })
+
+
 async def _update_enrollment_after_send(session: AsyncSession, cl: CampaignLead, campaign: Campaign, sequence: Sequence) -> None:
     n_seq = (
         await session.execute(
@@ -150,6 +205,64 @@ async def _update_enrollment_after_send(session: AsyncSession, cl: CampaignLead,
         cl.enrollment_status = "contacted"
     if n_seq > 0 and sequence.position >= n_seq - 1:
         cl.enrollment_status = "completed"
+
+
+async def _step_already_logged(
+    session: AsyncSession, campaign_id: int, lead_id: int, sequence_index: int
+) -> bool:
+    """True when an EmailLog row already exists for this sequence step.
+
+    The pre-created EmailLog row is committed *before* the network send, so it
+    doubles as the "this step is taken" marker: a step with a log row is either
+    sent or currently being sent and must never be sent again.
+    """
+    res = await session.execute(
+        select(EmailLog.id)
+        .where(
+            EmailLog.campaign_id == campaign_id,
+            EmailLog.lead_id == lead_id,
+            EmailLog.sequence_index == sequence_index,
+        )
+        .limit(1)
+    )
+    return res.scalar_one_or_none() is not None
+
+
+async def _drop_slot_for_logged_step(
+    session: AsyncSession, slot_id: int, campaign_id: int, lead_id: int, sequence_index: int
+) -> None:
+    from sqlalchemy import delete as _sql_delete
+
+    log.warning(
+        "send_slot_job: step already logged (campaign=%s lead=%s sequence_index=%s) – "
+        "NOT sending again, dropping stale slot %s",
+        campaign_id, lead_id, sequence_index, slot_id,
+    )
+    await session.execute(_sql_delete(QueueSlot).where(QueueSlot.id == slot_id))
+    await session.commit()
+
+
+def _slot_snapshot(slot: QueueSlot) -> dict:
+    return {
+        "campaign_lead_id": slot.campaign_lead_id,
+        "inbox_id": slot.inbox_id,
+        "sequence_index": slot.sequence_index,
+        "scheduled_date": slot.scheduled_date,
+        "position_in_day": slot.position_in_day,
+        "variant_id": slot.variant_id,
+    }
+
+
+async def _release_claimed_slot(session: AsyncSession, snapshot: dict) -> None:
+    """Put a claimed slot back after the send did NOT go out (retry later)."""
+    exists = await session.execute(
+        select(QueueSlot.id).where(
+            QueueSlot.campaign_lead_id == snapshot["campaign_lead_id"],
+            QueueSlot.sequence_index == snapshot["sequence_index"],
+        )
+    )
+    if exists.scalar_one_or_none() is None:
+        session.add(QueueSlot(**snapshot))
 
 # Updated each time run_send_job finishes (for /api/status)
 last_send_job_run: datetime | None = None
@@ -199,6 +312,10 @@ async def run_send_job():
         inboxes = result.scalars().all()
 
         total_sent = 0
+        # Mandatory imprint footer: without it no campaign mail goes out.
+        footer_text = await get_footer_text(session)
+        footer_missing_logged = False
+        blocklisted_cl_ids: set[int] = set()
         # Pre-fetch Google OAuth credentials once for all Gmail inboxes
         g_client_id, g_client_secret = await get_google_oauth_credentials(session)
         # Pre-fetch Office 365 OAuth credentials once for all O365 inboxes
@@ -296,6 +413,12 @@ async def run_send_job():
             if not rows:
                 continue
 
+            if not footer_text:
+                if not footer_missing_logged:
+                    log.error("Send job: %s", FOOTER_MISSING_MESSAGE)
+                    footer_missing_logged = True
+                continue
+
             # ── Fetch provider-specific credentials ──────────────────────
             gmail_token = ""
             ga = None
@@ -377,10 +500,12 @@ async def run_send_job():
 
                 # HARD LIMIT: rate/minutes between messages
                 if last_sent_time is not None:
-                    delta = now - last_sent_time
-                    required = timedelta(minutes=inbox.wait_minutes_between)
-                    # allow up to 20 second of slack before firing rate_limit
-                    if delta + timedelta(seconds=20) < required:
+                    # EmailLog.sent_at is stored in UTC (app.time.utcnow), so compare in UTC.
+                    delta = time_provider.utcnow() - last_sent_time
+                    required = timedelta(minutes=effective_wait_minutes(inbox))
+                    # allow up to 20 second of slack before firing rate_limit;
+                    # the hard floor (MIN_WAIT_MINUTES_BETWEEN) gets no slack.
+                    if _rate_limited(delta, required):
                         # Try recalculation to spread slots out
                         try:
                             from app.routers.schedule import recalculate_all_campaigns
@@ -393,14 +518,14 @@ async def run_send_job():
                                 .limit(1)
                             )
                             new_last = recheck_res.scalar_one_or_none()
-                            new_delta = now - new_last if new_last else delta
-                            if new_delta + timedelta(seconds=20) < required:
+                            new_delta = time_provider.utcnow() - new_last if new_last else delta
+                            if _rate_limited(new_delta, required):
                                 await fire_webhook_event(
                                     session, "rate_limit",
                                     {"inbox_id": inbox.id, "inbox_email": inbox.email,
                                      "last_sent": (new_last or last_sent_time).isoformat(),
                                      "now": now.isoformat(),
-                                     "wait_minutes": inbox.wait_minutes_between,
+                                     "wait_minutes": effective_wait_minutes(inbox),
                                      "recalculated": True, "resolved": False},
                                 )
                             else:
@@ -409,7 +534,7 @@ async def run_send_job():
                                     {"inbox_id": inbox.id, "inbox_email": inbox.email,
                                      "last_sent": (new_last or last_sent_time).isoformat(),
                                      "now": now.isoformat(),
-                                     "wait_minutes": inbox.wait_minutes_between,
+                                     "wait_minutes": effective_wait_minutes(inbox),
                                      "recalculated": True, "resolved": True,
                                      "message": "Rate limit was hit but resolved after recalculation"},
                                 )
@@ -422,7 +547,7 @@ async def run_send_job():
                                 {"inbox_id": inbox.id, "inbox_email": inbox.email,
                                  "last_sent": last_sent_time.isoformat(),
                                  "now": now.isoformat(),
-                                 "wait_minutes": inbox.wait_minutes_between},
+                                 "wait_minutes": effective_wait_minutes(inbox)},
                             )
                         break
                 if getattr(campaign, 'paused', False):
@@ -430,8 +555,15 @@ async def run_send_job():
                 if not _in_sending_window(now, campaign):
                     break
 
+                if cl.id in blocklisted_cl_ids:
+                    continue  # slots already removed in bulk below
                 if not campaign_lead_may_receive_sends(cl, lead):
                     await session.delete(slot)
+                    continue
+                blocked_by = await is_blocklisted(session, lead.email)
+                if blocked_by:
+                    await _handle_blocklisted_lead(session, slot, cl, lead, campaign, blocked_by)
+                    blocklisted_cl_ids.add(cl.id)
                     continue
                 if campaign.stop_on_reply:
                     reply_check = await session.execute(
@@ -677,7 +809,16 @@ async def run_send_job():
                 #   4. Legacy auto-detect from body content
                 format_override = None  # tracks if/why format was overridden
 
-                if getattr(campaign, 'send_all_as_text', False):
+                if plaintext_only():
+                    # Global plain-text-only mode (QUICKLY_PLAINTEXT_ONLY):
+                    # no HTML part, therefore no open/click tracking.
+                    is_html = False
+                    if (
+                        getattr(campaign, 'track_opens', False)
+                        or getattr(campaign, 'track_clicks', False)
+                    ):
+                        format_override = "plaintext_only_tracking_disabled"
+                elif getattr(campaign, 'send_all_as_text', False):
                     is_html = False
                     # Check if tracking would have wanted HTML
                     wants_tracking = (
@@ -738,6 +879,16 @@ async def run_send_job():
                     # Inline the editor's block spacing so every mail client
                     # renders the message exactly as previewed.
                     body = normalize_email_html(body)
+                elif plaintext_only() and looks_like_html(seq_body, seq_is_html):
+                    body = html_to_plain(body)
+                # ── Content guard (fail-closed): links / images ──────────
+                _violation = content_violation(body, ignore_urls=[unsub_url])
+                if _violation:
+                    log.error(
+                        "Send job: slot %s (campaign %s, lead %s) not sent, stays queued: %s",
+                        slot.id, campaign.id, lead.id, _violation,
+                    )
+                    continue
                 logged_body = body  # exact rendered body persisted on EmailLog
                 # Inject hidden preheader so email clients show the custom preview text.
                 if is_html and seq_preview_text:
@@ -751,6 +902,17 @@ async def run_send_job():
                 from_addr = inbox.email
                 # Render lead variables in the sender name too (e.g. "Jane at Acme")
                 from_name = render_body(inbox.display_name or "", lead_data, context=render_ctx)
+
+                # ── Dedupe: never send a step that is already in email_log ──
+                if await _step_already_logged(session, campaign.id, lead.id, slot.sequence_index):
+                    log.warning(
+                        "Send job: step already logged (campaign=%s lead=%s sequence_index=%s) "
+                        "– NOT sending again, dropping stale slot %s",
+                        campaign.id, lead.id, slot.sequence_index, slot.id,
+                    )
+                    await session.delete(slot)
+                    await session.commit()
+                    continue
 
                 # ── phase 1: pre-create EmailLog to get an ID for tracking ──
                 email_log_entry = EmailLog(
@@ -834,9 +996,23 @@ async def run_send_job():
                                 _prev_plain, _from_name, _from_email, prev_sent_at
                             )
 
-                # Unsubscribe header
-                list_unsub_url = unsub_url if getattr(campaign, 'add_unsubscribe_header', True) else None
-                list_unsub_one_click = bool(getattr(campaign, "add_one_click_unsubscribe", True))
+                # ── Mandatory imprint; unsubscribe link only if the campaign wants it ──
+                _campaign_unsub = bool(campaign.add_unsubscribe_header)
+                send_body = apply_footer_to_body(
+                    send_body,
+                    is_html=is_html,
+                    footer_text=footer_text,
+                    unsub_url=unsub_url,
+                    template_body=body,
+                    include_unsubscribe=_campaign_unsub,
+                )
+
+                # List-Unsubscribe headers only when the campaign enables them;
+                # One-Click (-Post) additionally needs add_one_click_unsubscribe.
+                list_unsub_url = unsub_url if _campaign_unsub else None
+                list_unsub_one_click = bool(
+                    _campaign_unsub and campaign.add_one_click_unsubscribe
+                )
 
                 # ── phase 3: send ────────────────────────────────────────────
                 # Commit before the network call.  The pre-created EmailLog row
@@ -913,6 +1089,9 @@ async def run_send_job():
 
                     # Mark lead as bounced and delete remaining queue slots
                     if result.error_type in ("bounce", "invalid_recipient"):
+                        # Hard → blocklist now; soft → count, 3rd → blocklist
+                        from app.bounces import record_send_rejection
+                        await record_send_rejection(session, lead.email, inbox.id, result.message)
                         prev_enr = getattr(cl, "enrollment_status", None) or "active"
                         cl.enrollment_status = "bounced"
                         # Delete ALL remaining queue slots for this lead+campaign
@@ -973,7 +1152,7 @@ async def run_send_job():
                 total_sent += 1
                 quota_remaining -= 1
                 # update last_sent_time for rate-limit comparisons
-                last_sent_time = now
+                last_sent_time = time_provider.utcnow()
 
                 # For Gmail: save the sent message to the local mirror so the body
                 # is available for quoting in future follow-up emails.
@@ -1167,6 +1346,13 @@ async def send_slot_job(slot_id: int) -> None:
 
         slot, cl, campaign, lead, sequence, inbox = row
 
+        # ── Dedupe: never send a step that is already in email_log ───────
+        if await _step_already_logged(session, campaign.id, lead.id, slot.sequence_index):
+            await _drop_slot_for_logged_step(
+                session, slot_id, campaign.id, lead.id, slot.sequence_index
+            )
+            return
+
         # ── Pre-flight checks ────────────────────────────────────────────
         if inbox.paused:
             log.info("send_slot_job: inbox %s paused, skipping slot %d", inbox.email, slot_id)
@@ -1191,6 +1377,19 @@ async def send_slot_job(slot_id: int) -> None:
         if not _in_sending_window(now, campaign):
             log.info("send_slot_job: outside sending window for campaign %d, skipping slot %d",
                      campaign.id, slot_id)
+            return
+
+        # ── Mandatory footer (fail-closed) ───────────────────────────────
+        footer_text = await get_footer_text(session)
+        if not footer_text:
+            log.error("send_slot_job: slot %d not sent. %s", slot_id, FOOTER_MISSING_MESSAGE)
+            return
+
+        # ── Blocklist ────────────────────────────────────────────────────
+        blocked_by = await is_blocklisted(session, lead.email)
+        if blocked_by:
+            await _handle_blocklisted_lead(session, slot, cl, lead, campaign, blocked_by)
+            await session.commit()
             return
 
         # ── Daily quota check ────────────────────────────────────────────
@@ -1222,9 +1421,10 @@ async def send_slot_job(slot_id: int) -> None:
         )
         last_sent_time = last_sent_res.scalar_one_or_none()
         if last_sent_time is not None:
-            delta = now - last_sent_time
-            required = timedelta(minutes=inbox.wait_minutes_between)
-            if delta + timedelta(seconds=20) < required:
+            # EmailLog.sent_at is stored in UTC (app.time.utcnow), so compare in UTC.
+            delta = time_provider.utcnow() - last_sent_time
+            required = timedelta(minutes=effective_wait_minutes(inbox))
+            if _rate_limited(delta, required):
                 log.info(
                     "send_slot_job: rate limit for inbox %s – "
                     "last sent %s ago (need %s), skipping slot %d",
@@ -1236,7 +1436,7 @@ async def send_slot_job(slot_id: int) -> None:
                         "inbox_id": inbox.id, "inbox_email": inbox.email,
                         "last_sent": last_sent_time.isoformat(),
                         "now": now.isoformat(),
-                        "wait_minutes": inbox.wait_minutes_between,
+                        "wait_minutes": effective_wait_minutes(inbox),
                     },
                 )
                 await session.commit()
@@ -1519,7 +1719,12 @@ async def send_slot_job(slot_id: int) -> None:
 
         # ── HTML / plain-text decision ────────────────────────────────────
         format_override = None
-        if getattr(campaign, "send_all_as_text", False):
+        if plaintext_only():
+            # Global plain-text-only mode: no HTML part, no tracking.
+            is_html = False
+            if getattr(campaign, "track_opens", False) or getattr(campaign, "track_clicks", False):
+                format_override = "plaintext_only_tracking_disabled"
+        elif getattr(campaign, "send_all_as_text", False):
             is_html = False
             if getattr(campaign, "track_opens", False) or getattr(campaign, "track_clicks", False):
                 format_override = "text_forced_tracking_disabled"
@@ -1564,6 +1769,16 @@ async def send_slot_job(slot_id: int) -> None:
             # Inline the editor's block spacing so every mail client renders
             # the message exactly as previewed.
             body = normalize_email_html(body)
+        elif plaintext_only() and looks_like_html(seq_body, seq_is_html):
+            body = html_to_plain(body)
+        # ── Content guard (fail-closed): links / images ───────────────────
+        _violation = content_violation(body, ignore_urls=[unsub_url])
+        if _violation:
+            log.error(
+                "send_slot_job: slot %d (campaign %s, lead %s) not sent, stays queued: %s",
+                slot_id, campaign.id, lead.id, _violation,
+            )
+            return
         logged_body = body  # exact rendered body persisted on EmailLog
         if is_html and seq_preview_text:
             rendered_preview = render_body(seq_preview_text, lead_data, context=render_ctx)
@@ -1578,12 +1793,41 @@ async def send_slot_job(slot_id: int) -> None:
         # Render lead variables in the sender name too (e.g. "Jane at Acme")
         from_name = render_body(inbox.display_name or "", lead_data, context=render_ctx)
 
+        # ── Claim the slot (atomic, committed BEFORE the network send) ────
+        # The slot row is deleted in the same transaction that inserts the
+        # pre-created EmailLog.  Only one worker can delete the row (on
+        # Postgres the DELETE takes the row lock; the loser sees rowcount 0),
+        # and once this commits the step is "taken": nothing that happens
+        # after the SMTP call (DB error, crash, rollback) can bring the slot
+        # back and trigger a second send.  If the send itself fails the claim
+        # is released explicitly (_release_claimed_slot).
+        from sqlalchemy import delete as _sql_delete_claim
+
+        if await _step_already_logged(session, campaign.id, lead.id, slot.sequence_index):
+            await _drop_slot_for_logged_step(
+                session, slot_id, campaign.id, lead.id, slot.sequence_index
+            )
+            return
+        slot_snapshot = _slot_snapshot(slot)
+        seq_index = slot_snapshot["sequence_index"]
+        session.expunge(slot)
+        claim = await session.execute(
+            _sql_delete_claim(QueueSlot).where(QueueSlot.id == slot_id)
+        )
+        if claim.rowcount != 1:
+            log.warning(
+                "send_slot_job: slot %d already claimed/removed by another worker – not sending",
+                slot_id,
+            )
+            await session.rollback()
+            return
+
         # ── Pre-create EmailLog to get an ID for tracking ─────────────────
         email_log_entry = EmailLog(
             lead_id=lead.id,
             campaign_id=campaign.id,
             inbox_id=inbox.id,
-            sequence_index=slot.sequence_index,
+            sequence_index=seq_index,
             variant_id=chosen_variant_id,
             subject=subject,
             body=logged_body,
@@ -1634,7 +1878,9 @@ async def send_slot_job(slot_id: int) -> None:
                     "Beacon register failed for email_log_id=%s; aborting send",
                     email_log_entry.id,
                 )
-                await session.delete(email_log_entry)
+                # Nothing committed yet: rolling back drops the pre-created
+                # log AND undoes the slot claim, so the slot stays queued.
+                await session.rollback()
                 return
 
         # ── Append quoted previous email ──────────────────────────────────
@@ -1649,8 +1895,23 @@ async def send_slot_job(slot_id: int) -> None:
                 if _prev_plain:
                     send_body = send_body + build_quote_plain(_prev_plain, _from_name, _from_email, prev_sent_at)
 
-        list_unsub_url = unsub_url if getattr(campaign, "add_unsubscribe_header", True) else None
-        list_unsub_one_click = bool(getattr(campaign, "add_one_click_unsubscribe", True))
+        # ── Mandatory imprint; unsubscribe link only if the campaign wants it ──
+        _campaign_unsub = bool(campaign.add_unsubscribe_header)
+        send_body = apply_footer_to_body(
+            send_body,
+            is_html=is_html,
+            footer_text=footer_text,
+            unsub_url=unsub_url,
+            template_body=body,
+            include_unsubscribe=_campaign_unsub,
+        )
+
+        # List-Unsubscribe headers only when the campaign enables them;
+        # One-Click (-Post) additionally needs add_one_click_unsubscribe.
+        list_unsub_url = unsub_url if _campaign_unsub else None
+        list_unsub_one_click = bool(
+            _campaign_unsub and campaign.add_one_click_unsubscribe
+        )
 
         # ── Send ──────────────────────────────────────────────────────────
         # Commit before the network call.  The pre-created EmailLog row and
@@ -1707,6 +1968,7 @@ async def send_slot_job(slot_id: int) -> None:
                     slot_id, lead.id,
                 )
                 await session.delete(email_log_entry)
+                await _release_claimed_slot(session, slot_snapshot)
                 await session.commit()
                 raise
 
@@ -1717,7 +1979,13 @@ async def send_slot_job(slot_id: int) -> None:
                 lead.id, inbox.email, result.error_type, result.message,
             )
             await session.delete(email_log_entry)
+            if result.error_type not in ("bounce", "invalid_recipient"):
+                # Not sent: give the claimed slot back (bounces drop all slots).
+                await _release_claimed_slot(session, slot_snapshot)
             if result.error_type in ("bounce", "invalid_recipient"):
+                # Hard → blocklist now; soft → count, 3rd → blocklist
+                from app.bounces import record_send_rejection
+                await record_send_rejection(session, lead.email, inbox.id, result.message)
                 prev_enr = getattr(cl, "enrollment_status", None) or "active"
                 cl.enrollment_status = "bounced"
                 from sqlalchemy import delete as _sql_delete
@@ -1755,6 +2023,7 @@ async def send_slot_job(slot_id: int) -> None:
         if not result:
             # Transient failure – roll back the pre-created log; slot stays for retry
             await session.delete(email_log_entry)
+            await _release_claimed_slot(session, slot_snapshot)
             await _alert_repeated_send_failure(
                 session, inbox, getattr(smtp_account, "last_send_error", "") or ""
             )
@@ -1763,125 +2032,158 @@ async def send_slot_job(slot_id: int) -> None:
             return
 
         # ── Success ───────────────────────────────────────────────────────
+        # The mail is out.  Persist the send record and the enrollment update
+        # in their OWN commit before any side effect (unibox mirror, webhooks,
+        # notifications) runs: an error there must never undo this.  The slot
+        # was already removed by the claim above.
         email_log_entry.message_id = result.message_id
         email_log_entry.thread_id = result.thread_id or prev_thread_id
-        await session.delete(slot)
-        await _update_enrollment_after_send(session, cl, campaign, sequence)
+        try:
+            await _update_enrollment_after_send(session, cl, campaign, sequence)
+            await session.commit()
+        except Exception:
+            log.exception(
+                "send_slot_job: slot %d SENT (message_id=%s) but recording the send "
+                "failed; email_log id=%s keeps the step claimed (message_id may be empty)",
+                slot_id, result.message_id, email_log_entry.id,
+            )
+            await session.rollback()
+            last_send_job_run = time_provider.now()
+            last_send_job_sent_count += 1
+            return
 
-        if inbox.provider not in ("office365", "smtp") and email_log_entry.thread_id:
-            try:
-                from app.unibox import upsert_sent_message as _upsert_sent_gmail
-                await _upsert_sent_gmail(
-                    session,
-                    inbox_id=inbox.id,
-                    thread_id=email_log_entry.thread_id,
-                    gmail_message_id=result.gmail_message_id,
-                    rfc_message_id=result.message_id,
-                    subject=subject,
-                    to_email=lead.email,
-                    from_email=inbox.email,
-                    body=send_body,
-                    is_html=is_html,
-                )
-            except Exception:
-                log.exception(
-                    "send_slot_job: failed to upsert sent Gmail message "
-                    "inbox_id=%s lead=%s", inbox.id, lead.email,
-                )
+        try:
+            await _after_send_side_effects(
+                session, inbox=inbox, lead=lead, campaign=campaign,
+                email_log_entry=email_log_entry, result=result, subject=subject,
+                send_body=send_body, is_html=is_html, sequence_index=seq_index,
+            )
+            await session.commit()
+        except Exception:
+            log.exception(
+                "send_slot_job: post-send side effects failed for slot %d "
+                "(email already sent and recorded, NOT retrying)", slot_id,
+            )
+            await session.rollback()
 
-        if inbox.provider == "office365" and email_log_entry.thread_id:
-            try:
-                from app.unibox import upsert_sent_o365_message
-                await upsert_sent_o365_message(
-                    session,
-                    inbox_id=inbox.id,
-                    conversation_id=email_log_entry.thread_id,
-                    internet_message_id=result.message_id,
-                    subject=subject,
-                    to_email=lead.email,
-                    from_email=inbox.email,
-                    body=send_body,
-                    is_html=is_html,
-                )
-            except Exception:
-                log.exception(
-                    "send_slot_job: failed to upsert sent O365 message "
-                    "inbox_id=%s lead=%s", inbox.id, lead.email,
-                )
+        last_send_job_run = time_provider.now()
+        last_send_job_sent_count += 1
+        log.info("send_slot_job: slot %d sent successfully", slot_id)
 
-        if inbox.provider == "smtp" and email_log_entry.thread_id:
-            try:
-                from app.unibox import upsert_sent_smtp_message
-                await upsert_sent_smtp_message(
-                    session,
-                    inbox_id=inbox.id,
-                    thread_key=email_log_entry.thread_id,
-                    internet_message_id=result.message_id,
-                    subject=subject,
-                    to_email=lead.email,
-                    from_email=inbox.email,
-                    body=send_body,
-                    is_html=is_html,
-                )
-            except Exception:
-                log.exception(
-                    "send_slot_job: failed to upsert sent SMTP message "
-                    "inbox_id=%s lead=%s", inbox.id, lead.email,
-                )
 
-        await fire_webhook_event(session, "email.sent", {
-            "email_log_id": email_log_entry.id,
-            "lead_id": lead.id, "lead_email": lead.email,
-            "campaign_id": campaign.id, "inbox_id": inbox.id, "inbox_email": inbox.email,
-            "subject": subject, "sequence_index": slot.sequence_index,
-            "message_id": result.message_id, "thread_id": result.thread_id,
-            "timestamp": time_provider.utcnow().isoformat() + "Z",
-        })
+async def _after_send_side_effects(
+    session: AsyncSession, *, inbox, lead, campaign, email_log_entry, result,
+    subject: str, send_body: str, is_html: bool, sequence_index: int,
+) -> None:
+    """Unibox mirror, webhooks and test-mode engagement after a recorded send."""
+    if inbox.provider not in ("office365", "smtp") and email_log_entry.thread_id:
+        try:
+            from app.unibox import upsert_sent_message as _upsert_sent_gmail
+            await _upsert_sent_gmail(
+                session,
+                inbox_id=inbox.id,
+                thread_id=email_log_entry.thread_id,
+                gmail_message_id=result.gmail_message_id,
+                rfc_message_id=result.message_id,
+                subject=subject,
+                to_email=lead.email,
+                from_email=inbox.email,
+                body=send_body,
+                is_html=is_html,
+            )
+        except Exception:
+            log.exception(
+                "send_slot_job: failed to upsert sent Gmail message "
+                "inbox_id=%s lead=%s", inbox.id, lead.email,
+            )
 
-        # ── Test mode: simulate engagement events ─────────────────────────
-        if settings.test_mode:
-            from app.models import EmailOpen, EmailClick, TrackedLink as _TL
-            fake_ip = f"10.0.{random.randint(0, 255)}.{random.randint(1, 254)}"
-            if random.random() < 0.4:
-                email_log_entry.opened = True
-                session.add(EmailOpen(email_log_id=email_log_entry.id, ip_address=fake_ip))
-                await fire_webhook_event(session, "email.opened", {
+    if inbox.provider == "office365" and email_log_entry.thread_id:
+        try:
+            from app.unibox import upsert_sent_o365_message
+            await upsert_sent_o365_message(
+                session,
+                inbox_id=inbox.id,
+                conversation_id=email_log_entry.thread_id,
+                internet_message_id=result.message_id,
+                subject=subject,
+                to_email=lead.email,
+                from_email=inbox.email,
+                body=send_body,
+                is_html=is_html,
+            )
+        except Exception:
+            log.exception(
+                "send_slot_job: failed to upsert sent O365 message "
+                "inbox_id=%s lead=%s", inbox.id, lead.email,
+            )
+
+    if inbox.provider == "smtp" and email_log_entry.thread_id:
+        try:
+            from app.unibox import upsert_sent_smtp_message
+            await upsert_sent_smtp_message(
+                session,
+                inbox_id=inbox.id,
+                thread_key=email_log_entry.thread_id,
+                internet_message_id=result.message_id,
+                subject=subject,
+                to_email=lead.email,
+                from_email=inbox.email,
+                body=send_body,
+                is_html=is_html,
+            )
+        except Exception:
+            log.exception(
+                "send_slot_job: failed to upsert sent SMTP message "
+                "inbox_id=%s lead=%s", inbox.id, lead.email,
+            )
+
+    await fire_webhook_event(session, "email.sent", {
+        "email_log_id": email_log_entry.id,
+        "lead_id": lead.id, "lead_email": lead.email,
+        "campaign_id": campaign.id, "inbox_id": inbox.id, "inbox_email": inbox.email,
+        "subject": subject, "sequence_index": sequence_index,
+        "message_id": result.message_id, "thread_id": result.thread_id,
+        "timestamp": time_provider.utcnow().isoformat() + "Z",
+    })
+
+    # ── Test mode: simulate engagement events ─────────────────────────
+    if settings.test_mode:
+        from app.models import EmailOpen, EmailClick, TrackedLink as _TL
+        fake_ip = f"10.0.{random.randint(0, 255)}.{random.randint(1, 254)}"
+        if random.random() < 0.4:
+            email_log_entry.opened = True
+            session.add(EmailOpen(email_log_id=email_log_entry.id, ip_address=fake_ip))
+            await fire_webhook_event(session, "email.opened", {
+                "email_log_id": email_log_entry.id,
+                "lead_id": lead.id, "campaign_id": campaign.id,
+                "ip_address": fake_ip, "timestamp": time_provider.utcnow().isoformat() + "Z",
+            })
+            if random.random() < 0.5:
+                email_log_entry.clicked = True
+                session.add(EmailClick(
+                    email_log_id=email_log_entry.id, ip_address=fake_ip,
+                    clicked_at=time_provider.utcnow(),
+                ))
+                await fire_webhook_event(session, "email.clicked", {
                     "email_log_id": email_log_entry.id,
                     "lead_id": lead.id, "campaign_id": campaign.id,
+                    "original_url": "https://example.com/test-link",
                     "ip_address": fake_ip, "timestamp": time_provider.utcnow().isoformat() + "Z",
                 })
-                if random.random() < 0.5:
-                    email_log_entry.clicked = True
-                    session.add(EmailClick(
-                        email_log_id=email_log_entry.id, ip_address=fake_ip,
-                        clicked_at=time_provider.utcnow(),
-                    ))
-                    await fire_webhook_event(session, "email.clicked", {
-                        "email_log_id": email_log_entry.id,
-                        "lead_id": lead.id, "campaign_id": campaign.id,
-                        "original_url": "https://example.com/test-link",
-                        "ip_address": fake_ip, "timestamp": time_provider.utcnow().isoformat() + "Z",
-                    })
-            if random.random() < 0.15:
-                fake_reply = LeadReply(
-                    lead_id=lead.id, campaign_id=campaign.id,
-                    replied_at=time_provider.utcnow(),
-                )
-                session.add(fake_reply)
-                await session.flush()  # get the assigned id
-                await fire_webhook_event(session, "lead.replied", {
-                    "lead_id": lead.id, "lead_email": lead.email, "lead_name": lead.name or "",
-                    "thread_id": email_log_entry.thread_id or "fake-thread",
-                    "inbox_id": inbox.id, "inbox_email": inbox.email,
-                    "reply_id": fake_reply.id,
-                    "timestamp": time_provider.utcnow().isoformat() + "Z",
-                })
-
-        await session.commit()
-
-    last_send_job_run = time_provider.now()
-    last_send_job_sent_count += 1
-    log.info("send_slot_job: slot %d sent successfully", slot_id)
+        if random.random() < 0.15:
+            fake_reply = LeadReply(
+                lead_id=lead.id, campaign_id=campaign.id,
+                replied_at=time_provider.utcnow(),
+            )
+            session.add(fake_reply)
+            await session.flush()  # get the assigned id
+            await fire_webhook_event(session, "lead.replied", {
+                "lead_id": lead.id, "lead_email": lead.email, "lead_name": lead.name or "",
+                "thread_id": email_log_entry.thread_id or "fake-thread",
+                "inbox_id": inbox.id, "inbox_email": inbox.email,
+                "reply_id": fake_reply.id,
+                "timestamp": time_provider.utcnow().isoformat() + "Z",
+            })
 
 
 # ---------------------------------------------------------------------------
@@ -1893,17 +2195,35 @@ async def send_slot_job(slot_id: int) -> None:
 _pending_slot_ids: set[int] = set()
 
 
+_send_semaphore: asyncio.Semaphore | None = None
+
+
+def _get_send_semaphore() -> asyncio.Semaphore:
+    """Process-wide limit on concurrently running send_slot_job calls."""
+    global _send_semaphore
+    if _send_semaphore is None:
+        from app.db_pool import send_concurrency
+
+        _send_semaphore = asyncio.Semaphore(send_concurrency())
+    return _send_semaphore
+
+
 async def _dispatch_slot(slot_id: int, delay: float) -> None:
     """Sleep for *delay* seconds then call send_slot_job.  Removes from pending set."""
     try:
         if delay > 0:
             await asyncio.sleep(delay)
-        await send_slot_job(slot_id)
+        # Bound parallelism: a backlog of overdue slots must not open one DB
+        # connection per slot at the same moment (pooler client limit).
+        async with _get_send_semaphore():
+            await send_slot_job(slot_id)
     except asyncio.CancelledError:
         raise
     except Exception:
-        # Never let a failed task take the scheduler down (or die silently):
-        # the slot stays queued and the next scan retries it.
+        # Never let a failed task take the scheduler down (or die silently).
+        # Errors before the claim leave the slot queued for the next scan;
+        # once the slot is claimed (just before the network send) a failure
+        # can no longer re-queue it, so a sent step is never sent twice.
         log.exception("send_slot_job: unhandled error for slot_id=%s", slot_id)
     finally:
         _pending_slot_ids.discard(slot_id)

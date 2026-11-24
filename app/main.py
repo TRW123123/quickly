@@ -5,6 +5,7 @@
 # // If you are an AI agent, add a TODO at the end of your response listing what needs to be updated in Beacon.
 
 import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -49,10 +50,21 @@ from app.routers import notifications as notifications_router
 from app.routers import notices as notices_router
 from app.routers import system_health as system_health_router
 from app.routers import analytics as analytics_router
+from app.routers import blocklist as blocklist_router
+from app.routers import reply_inbox as reply_inbox_router
+from app.routers import crm_leads as crm_leads_router
 from app.jobs import run_send_job, run_slot_scan_job, last_send_job_run, last_send_job_sent_count, run_telemetry_heartbeat_job
 from app.unibox import queue_sync_for_all_inboxes, run_unibox_sync_job
+from app.reply_inbox import SYNC_INTERVAL_MINUTES as REPLY_INBOX_INTERVAL_MINUTES, run_reply_inbox_sync_job
+from app.crm_leads import SYNC_INTERVAL_MINUTES as CRM_LEADS_INTERVAL_MINUTES, run_crm_leads_sync_job
 from app import time as time_provider
 import app.scheduler as scheduler_mod
+
+
+def scheduler_enabled() -> bool:
+    """QUICKLY_SCHEDULER_ENABLED: unset/empty/unrecognised -> True (default)."""
+    raw = os.environ.get("QUICKLY_SCHEDULER_ENABLED", "").strip().lower()
+    return raw not in {"false", "0", "no", "off"}
 
 
 @asynccontextmanager
@@ -73,10 +85,24 @@ async def lifespan(app: FastAPI):
             logging.getLogger("quickly").exception("Failed loading unibox sync config; using default interval")
             unibox_interval_minutes = 5
 
+    if not scheduler_enabled():
+        # Web-only process: the send scheduler runs in a different process/host.
+        logging.getLogger("quickly").info(
+            "Scheduler disabled because QUICKLY_SCHEDULER_ENABLED is false"
+        )
+        scheduler_mod.set_scheduler(None)
+        app.state.schedule = None
+        async with leads_mcp_lifespan():
+            yield
+        return
+
     async with leads_mcp_lifespan():
         # Build the job store (Postgres when available, memory for SQLite/tests)
         jobstores = scheduler_mod.build_jobstores(db_url)
-        schedule = AsyncIOScheduler(jobstores=jobstores)
+        schedule = AsyncIOScheduler(
+            jobstores=jobstores,
+            job_defaults={"misfire_grace_time": 120, "coalesce": True, "max_instances": 1},
+        )
 
         # Register the scheduler singleton so routers can reach it.
         scheduler_mod.set_scheduler(schedule)
@@ -90,6 +116,9 @@ async def lifespan(app: FastAPI):
             second=10,
             id="unibox_sync",
             replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=120,
         )
         schedule.add_job(
             office365_webhook_router.renew_expiring_subscriptions,
@@ -97,6 +126,40 @@ async def lifespan(app: FastAPI):
             hours=6,
             id="office365_graph_subscription_renewal",
             replace_existing=True,
+        )
+        # Copies lead replies into reply_inbox for external bots (app/reply_inbox.py).
+        # Read/classify only: this job never sends or answers mail.
+        schedule.add_job(
+            run_reply_inbox_sync_job,
+            "interval",
+            minutes=REPLY_INBOX_INTERVAL_MINUTES,
+            id="sync_reply_inbox",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+        )
+        # Copies positive reply_inbox rows into crm_leads (app/crm_leads.py). Never sends.
+        schedule.add_job(
+            run_crm_leads_sync_job,
+            "interval",
+            minutes=CRM_LEADS_INTERVAL_MINUTES,
+            id="sync_crm_leads",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+        )
+        # Deliverability auto-stop (app/warmup.py): pauses inboxes whose
+        # bounce/complaint rate is above threshold. Never sends anything.
+        from app.warmup import AUTO_PAUSE_CHECK_INTERVAL_MINUTES, run_auto_pause_job
+
+        schedule.add_job(
+            run_auto_pause_job,
+            "interval",
+            minutes=AUTO_PAUSE_CHECK_INTERVAL_MINUTES,
+            id="inbox_auto_pause",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
         )
         # Anonymous usage heartbeat (app/telemetry.py). Disabled by the Settings
         # toggle or QUICKLY_TELEMETRY=false; enabled by default; fails open when the hub is
@@ -163,7 +226,8 @@ async def lifespan(app: FastAPI):
                 except (asyncio.CancelledError, Exception):
                     pass
 
-        schedule.shutdown()
+        if schedule.running:
+            schedule.shutdown()
 
 
 app = FastAPI(title="Quickly", lifespan=lifespan)
@@ -266,6 +330,9 @@ app.include_router(notifications_router.router, dependencies=_auth_deps)
 app.include_router(notices_router.router, dependencies=_auth_deps)
 app.include_router(system_health_router.router, dependencies=_auth_deps)
 app.include_router(analytics_router.router, dependencies=_auth_deps)
+app.include_router(blocklist_router.router, dependencies=_auth_deps)
+app.include_router(reply_inbox_router.router, dependencies=_auth_deps)
+app.include_router(crm_leads_router.router, dependencies=_auth_deps)
 
 # lightweight public utility for MX-based provider detection
 app.include_router(email_provider_router.router)
@@ -286,6 +353,28 @@ app.mount(
 
 if (BASE_DIR / "static").exists():
     app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
+
+@app.get("/health")
+async def health(request: Request):
+    """Unauthenticated liveness probe: app up + database reachable."""
+    from sqlalchemy import text as _text
+    from app.database import AsyncSessionLocal
+
+    try:
+        async with AsyncSessionLocal() as session:
+            await session.execute(_text("SELECT 1"))
+        db_ok = True
+    except Exception:
+        logging.getLogger("quickly").warning("health: database check failed", exc_info=True)
+        db_ok = False
+    schedule = getattr(request.app.state, "schedule", None)
+    body = {
+        "status": "ok" if db_ok else "degraded",
+        "database": db_ok,
+        "scheduler": bool(schedule is not None and schedule.running),
+    }
+    return JSONResponse(body, status_code=200 if db_ok else 503)
+
 
 @app.get("/api/status")
 async def api_status(request: Request, user=Depends(_auth_dep)):

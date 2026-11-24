@@ -64,6 +64,9 @@ class LeadResponse(BaseModel):
     provider: Optional[str] = None
     # valid | invalid | pending | null (other provider values may still appear in DB)
     email_verification_status: Optional[str] = None
+    # Free import-time check (app/email_check.py): valid | invalid | unknown; flags comma-separated
+    email_check_status: Optional[str] = None
+    email_check_flags: Optional[str] = None
     created_at: datetime
     campaigns: List["LeadCampaignInfo"] = []
     # Populated on GET /api/leads/{id} only: merged outbound sends + inbound mirror/reply markers
@@ -115,15 +118,16 @@ class LeadBulkRecoverRequest(BaseModel):
 class InboxCreate(BaseModel):
     email: str
     display_name: str = ""
-    max_emails_per_day: int = 50
-    wait_minutes_between: int = 5
+    max_emails_per_day: int = 25
+    wait_minutes_between: int = 3
     max_jitter_seconds: int = 180
     provider: INBOX_PROVIDERS = "gmail"  # gmail | office365 | smtp
     tracking_domain: Optional[str] = None  # custom hostname for tracking links
-    ramp_up_enabled: bool = False
+    ramp_up_enabled: bool = True
     ramp_up_period_days: int = 42
     ramp_up_start: int = 1
     ramp_up_step_size: int = 1
+    ramp_up_mode: Literal["weekly", "linear"] = "weekly"
 
 
 class InboxUpdate(BaseModel):
@@ -137,6 +141,7 @@ class InboxUpdate(BaseModel):
     ramp_up_period_days: Optional[int] = None
     ramp_up_start: Optional[int] = None
     ramp_up_step_size: Optional[int] = None
+    ramp_up_mode: Optional[Literal["weekly", "linear"]] = None
     paused: Optional[bool] = None
 
 
@@ -177,6 +182,12 @@ class InboxResponse(BaseModel):
     ramp_up_started_at: Optional[datetime] = None
     paused: bool = False
     ramp_up_paused_at: Optional[datetime] = None
+    ramp_up_mode: str = "weekly"
+    # 1-based warm-up week (weekly mode with ramp-up on), else None
+    warmup_week: Optional[int] = None
+    # Deliverability auto-stop (bounce/complaint rate); cleared by manual resume
+    auto_paused_at: Optional[datetime] = None
+    auto_pause_reason: Optional[str] = None
     effective_max_per_day: int = 0  # computed; 0 means use max_emails_per_day directly
     # how many emails have been sent from this inbox **today** (UTC)
     sent_today: int = 0
@@ -187,6 +198,9 @@ class InboxResponse(BaseModel):
     health: Optional[str] = None
     last_send_error: str = ""
     last_send_at: Optional[datetime] = None
+    # SMTP server host name only (no credentials); lets the UI label the provider
+    # (e.g. Strato) next to an SMTP inbox. Empty for OAuth providers.
+    smtp_host: str = ""
 
     class Config:
         from_attributes = True
@@ -201,11 +215,11 @@ class ConnectUrlRequest(BaseModel):
     """Parameters for generating a one-time OAuth connect URL for a new inbox."""
     provider: str = "gmail"  # gmail | office365 (smtp inboxes need no OAuth)
     display_name: str = ""
-    max_per_day: int = 50
-    wait_minutes_between: int = 5
+    max_per_day: int = 25
+    wait_minutes_between: int = 3
     max_jitter_seconds: int = 180
     tracking_domain: Optional[str] = None
-    ramp_up_enabled: bool = False
+    ramp_up_enabled: bool = True
     ramp_up_start: int = 1
     ramp_up_step_size: int = 1
 

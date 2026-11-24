@@ -7,6 +7,7 @@
 import secrets
 import uuid
 
+from sqlalchemy import func
 from sqlalchemy import (
     BigInteger,
     Boolean,
@@ -96,8 +97,10 @@ class Inbox(Base):
     id = Column(Integer, primary_key=True, index=True)
     email = Column(String(255), unique=True, nullable=False, index=True)
     display_name = Column(String(255), default="")
-    max_emails_per_day = Column(Integer, default=50, nullable=False)
-    wait_minutes_between = Column(Integer, default=5, nullable=False)  # Minutes between emails from this inbox
+    # Plateau cap per inbox. In "weekly" warm-up mode the schedule
+    # (QUICKLY_WARMUP_SCHEDULE, default 4,9,15,25) ramps up to this value.
+    max_emails_per_day = Column(Integer, default=25, nullable=False)
+    wait_minutes_between = Column(Integer, default=3, nullable=False)  # Minutes between emails from this inbox (scheduler floor: 3)
     max_jitter_seconds = Column(Integer, default=180, nullable=False)   # Max random seconds added to each send time (0 = disabled)
     provider = Column(String(32), default="gmail")  # gmail | office365 | smtp
     # Custom tracking domain for this inbox (hostname only, e.g. "mail.client.com").
@@ -113,13 +116,23 @@ class Inbox(Base):
     connect_token = Column(String(256), nullable=True, unique=True)
     connect_token_expires_at = Column(DateTime, nullable=True, default=None)
     created_at = Column(DateTime, default=_utcnow)
-    ramp_up_enabled = Column(Boolean, default=False, nullable=False)
+    ramp_up_enabled = Column(Boolean, default=True, nullable=False)
     ramp_up_period_days = Column(Integer, default=42, nullable=False)  # kept for legacy compat; not used in formula
     ramp_up_start = Column(Integer, default=1, nullable=False)  # starting emails per day for ramp-up
     ramp_up_step_size = Column(Integer, default=1, nullable=False)  # emails added per day during warm-up
     ramp_up_started_at = Column(DateTime, nullable=True, default=None)  # when ramp-up was (last) enabled
     paused = Column(Boolean, default=False, nullable=False)
     ramp_up_paused_at = Column(DateTime, nullable=True, default=None)  # when ramp-up was paused (for freezing warm-up)
+    # Warm-up curve: "weekly" (per-week schedule, app/warmup.py) or "linear"
+    # (legacy ramp_up_start + n * ramp_up_step_size per day).
+    ramp_up_mode = Column(String(16), default="weekly", server_default="weekly", nullable=False)
+    # Deliverability auto-stop (app/warmup.py): set when bounce/complaint rate
+    # tripped; cleared by a manual resume (PATCH paused=false).
+    auto_paused_at = Column(DateTime, nullable=True, default=None)
+    auto_pause_reason = Column(Text, nullable=True, default=None)
+    # Health window starts no earlier than this (set on manual resume so old
+    # bounces do not immediately re-trip the auto-stop).
+    auto_pause_reset_at = Column(DateTime, nullable=True, default=None)
     campaign_inboxes = relationship("CampaignInbox", back_populates="inbox")
     gmail_account = relationship("GmailAccount", back_populates="inbox", uselist=False, cascade="all, delete-orphan")
     gmail_sync_state = relationship("GmailSyncState", uselist=False, cascade="all, delete-orphan")
@@ -131,6 +144,12 @@ class Inbox(Base):
     smtp_account = relationship("SmtpAccount", back_populates="inbox", uselist=False, cascade="all, delete-orphan")
     smtp_sync_state = relationship("SmtpSyncState", uselist=False, cascade="all, delete-orphan")
     smtp_threads = relationship("SmtpThread", back_populates="inbox", cascade="all, delete-orphan")
+
+    @property
+    def warmup_week(self):
+        """1-based warm-up week in "weekly" mode, else None (computed, not stored)."""
+        from app.warmup import warmup_week
+        return warmup_week(self)
 
 
 class Lead(Base):
@@ -146,6 +165,11 @@ class Lead(Base):
     email_verification_result = Column(JSON, nullable=True, default=None)
     # Detected email hosting provider (e.g. "Google Workspace", "Office 365") via MX lookup
     provider = Column(String(64), nullable=True, default=None, index=True)
+    # Free import-time address check (app/email_check.py): valid | invalid | unknown,
+    # flags comma-separated (role, disposable, no_mx, syntax), NULL = never checked.
+    email_check_status = Column(String(16), nullable=True, default=None)
+    email_check_flags = Column(String(64), nullable=True, default=None)
+    email_checked_at = Column(DateTime, nullable=True, default=None)
     created_at = Column(DateTime, default=_utcnow)
     campaign_leads = relationship("CampaignLead", back_populates="lead", cascade="all, delete-orphan")
     email_logs = relationship("EmailLog", back_populates="lead")
@@ -436,6 +460,70 @@ class LeadReply(Base):
     replied_at = Column(DateTime, default=_utcnow)
     lead = relationship("Lead", back_populates="replies")
     campaign = relationship("Campaign", back_populates="replies")
+
+
+class ReplyInbox(Base):
+    """Read model of lead replies for external bots (they read it directly in Postgres).
+
+    One row per ``lead_reply`` row, filled idempotently by the ``sync_reply_inbox``
+    job (app/reply_inbox.py).  Quickly never answers or sends from this table.
+
+    status: ``neu`` (default, for bots), ``gesehen`` / ``erledigt`` (set by bots via
+    PATCH /api/reply-inbox/{id} or directly), ``auto`` (out-of-office, auto-reply,
+    bounce: kept for the record, but bots should only look at ``neu``).
+    is_positive: True = interested, False = negative/automatic, NULL = real reply
+    that nobody has classified yet (classification ``unklassifiziert_echt``).
+    lead_id / campaign_id / inbox_id are plain integers on purpose (no FK), so
+    deleting leads, campaigns or inboxes is never blocked by this table.
+    """
+    __tablename__ = "reply_inbox"
+    __table_args__ = (
+        Index("ix_reply_inbox_status_received", "status", "received_at"),
+        Index("ix_reply_inbox_lead_campaign", "lead_id", "campaign_id"),
+    )
+    id = Column(Integer, primary_key=True, index=True)
+    lead_reply_id = Column(
+        Integer, ForeignKey("lead_reply.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    lead_id = Column(Integer, nullable=False)
+    campaign_id = Column(Integer, nullable=False)
+    inbox_id = Column(Integer, nullable=True)
+    inbox_email = Column(String(255), nullable=True)
+    from_email = Column(String(255), nullable=False, default="")
+    from_name = Column(String(255), nullable=False, default="")
+    company = Column(String(255), nullable=True)
+    subject = Column(Text, nullable=False, default="")
+    snippet = Column(String(500), nullable=False, default="")
+    received_at = Column(DateTime, nullable=True)
+    classification = Column(Text, nullable=True)
+    # "quickly" = taken from Quickly's own classification (AI or manual),
+    # "heuristik" = deterministic keyword fallback in app/reply_inbox.py
+    classification_source = Column(String(16), nullable=True)
+    is_positive = Column(Boolean, nullable=True)
+    status = Column(String(16), nullable=False, default="neu", index=True)
+    created_at = Column(DateTime, default=_utcnow, nullable=False)
+    updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
+
+
+class CrmLead(Base):
+    """Positive replies copied from ``reply_inbox`` for follow-up (app/crm_leads.py).
+
+    Filled by the ``sync_crm_leads`` job; one row per ``reply_inbox`` row
+    (``reply_inbox_id`` unique, plain integer without FK so deleting replies,
+    leads or campaigns is never blocked).  Quickly never sends from this table.
+    """
+    __tablename__ = "crm_leads"
+    id = Column(Integer, primary_key=True, index=True)
+    reply_inbox_id = Column(Integer, nullable=False, unique=True)
+    lead_id = Column(Integer, nullable=True, index=True)
+    name = Column(String(255), nullable=False, default="")
+    company = Column(String(255), nullable=True)
+    email = Column(String(255), nullable=False, default="")
+    campaign_id = Column(Integer, nullable=True)
+    campaign_name = Column(String(255), nullable=True)
+    replied_at = Column(DateTime, nullable=True)
+    status = Column(String(32), nullable=False, default="neu", server_default="neu", index=True)
+    created_at = Column(DateTime, default=_utcnow, server_default=func.now(), nullable=False)
 
 
 class EmailOpen(Base):
@@ -945,6 +1033,71 @@ class EmailNotificationConfig(Base):
     user = relationship("User", back_populates="notification_config")
 
 
+class BlocklistEntry(Base):
+    """Global do-not-contact list: exact email addresses or whole domains.
+
+    ``value`` is always stored lowercase (see ``app.blocklist.normalize``).
+    Table/column names are relied upon by raw SQL in the send path — keep them stable.
+    """
+    __tablename__ = "blocklist"
+    id = Column(Integer, primary_key=True, index=True)
+    value = Column(Text, nullable=False, unique=True)
+    kind = Column(String(16), nullable=False, default="email")  # email | domain
+    reason = Column(Text, nullable=True, default=None)
+    created_at = Column(DateTime, default=_utcnow, server_default=func.now(), nullable=False)
+
+
+class BounceEvent(Base):
+    """One deliverability event per recipient address (app/bounces.py).
+
+    kind: hard | soft | complaint.  source: send (rejected at send time),
+    dsn (delivery status notification from mailer-daemon), arf (abuse report).
+    Used for the per-address soft-bounce counter and the per-inbox
+    bounce/complaint rate behind the auto-stop.
+    """
+    __tablename__ = "bounce_event"
+    __table_args__ = (
+        Index("ix_bounce_event_inbox_created", "inbox_id", "created_at"),
+        Index("ix_bounce_event_email_kind", "email", "kind"),
+    )
+    id = Column(Integer, primary_key=True, index=True)
+    email = Column(String(255), nullable=False)
+    inbox_id = Column(Integer, ForeignKey("inbox.id", ondelete="SET NULL"), nullable=True)
+    kind = Column(String(16), nullable=False)
+    source = Column(String(16), nullable=False, default="dsn")
+    reason = Column(Text, nullable=True, default=None)
+    created_at = Column(DateTime, default=_utcnow, nullable=False)
+
+
+class UnsubscribeEvent(Base):
+    """Audit log of /u/{token} requests: page views and unsubscribe attempts."""
+    __tablename__ = "unsubscribe_event"
+    id = Column(Integer, primary_key=True, index=True)
+    token_id = Column(Integer, nullable=True)
+    lead_id = Column(Integer, nullable=True, index=True)
+    campaign_id = Column(Integer, nullable=True, index=True)
+    created_at = Column(DateTime, default=_utcnow, nullable=False)
+    method = Column(String(8), nullable=False)
+    action = Column(String(16), nullable=False)  # view | unsubscribed | already
+    ip = Column(String(64), nullable=True)
+    user_agent = Column(String(512), nullable=True)
+    one_click = Column(Boolean, nullable=False, default=False)
+
+
+class CampaignStartLog(Base):
+    """Audit trail for every start/resume attempt made through MCP (approved or rejected)."""
+    __tablename__ = "campaign_start_log"
+    id = Column(Integer, primary_key=True, index=True)
+    # No FK: rejected attempts may reference a non-existent campaign id and must still be logged.
+    campaign_id = Column(Integer, nullable=True, index=True)
+    action = Column(String(32), nullable=False)  # start | resume
+    approved_by_safak = Column(Boolean, nullable=True, default=None)
+    api_key_id = Column(Integer, nullable=True, default=None)
+    user = Column(String(255), nullable=True, default=None)
+    result = Column(Text, nullable=False, default="")
+    created_at = Column(DateTime, default=_utcnow, nullable=False)
+
+
 # All supported webhook event types
 WEBHOOK_EVENT_TYPES = [
     "email.sent",          # An email was successfully sent to a lead
@@ -963,4 +1116,5 @@ WEBHOOK_EVENT_TYPES = [
     "rate_limit",          # A rate limit violation was detected
     "token_expired",       # OAuth refresh or SMTP/IMAP login failed (see data.provider/error_type)
     "inbox.send_failing",  # An SMTP inbox failed to send repeatedly (see data.last_send_error)
+    "inbox.auto_paused",   # An inbox was paused for a high bounce/complaint rate (see data.reason)
 ]
