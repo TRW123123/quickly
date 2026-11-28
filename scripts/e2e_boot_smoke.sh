@@ -26,6 +26,9 @@ PROJECT="quickly-e2e"
 COMPOSE=(docker compose -f docker-compose.e2e.yml -p "$PROJECT")
 
 export E2E_IMAGE="$IMAGE"
+# Production images refuse to boot without this. The compose file defaults to
+# the same fixture; it is not a deployment secret and the database is thrown away.
+export QUICKLY_ENCRYPTION_KEY="${QUICKLY_ENCRYPTION_KEY:-e2e-boot-smoke-fixture}"
 
 cleanup() {
 	"${COMPOSE[@]}" down -v --remove-orphans >/dev/null 2>&1 || true
