@@ -18,11 +18,12 @@ from fastapi import (
     status,
 )
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select, func
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import (
     ACCESS_TOKEN_EXPIRE_MINUTES,
+    ALLOWED_API_SCOPES,
     create_access_token,
     create_refresh_token,
     decode_token,
@@ -32,6 +33,13 @@ from app.auth import (
     is_setup_complete,
     require_admin,
     verify_password,
+)
+from app.rate_limit import limiter
+from app.setup_guard import (
+    acquire_setup_lock,
+    assert_setup_token,
+    presented_setup_token,
+    setup_process_lock,
 )
 from app.backup_manifest import collect_backup_manifest
 from app.backup_package import (
@@ -119,8 +127,20 @@ class ChangePasswordRequest(BaseModel):
 
 class CreateAPIKeyRequest(BaseModel):
     name: str = Field(min_length=1, max_length=255)
-    scopes: list[str] = []
+    scopes: list[str] = Field(min_length=1)
     expires_in_days: int | None = None  # None = no expiry
+
+    @field_validator("scopes")
+    @classmethod
+    def scopes_known(cls, value: list[str]) -> list[str]:
+        cleaned = [item.strip() for item in value if item and item.strip()]
+        if not cleaned:
+            raise ValueError("At least one API key scope is required")
+        unknown = sorted({item for item in cleaned if item not in ALLOWED_API_SCOPES})
+        if unknown:
+            allowed = ", ".join(sorted(ALLOWED_API_SCOPES))
+            raise ValueError(f"Unknown scopes: {', '.join(unknown)}. Allowed: {allowed}")
+        return cleaned
 
 
 class APIKeyResponse(BaseModel):
@@ -180,6 +200,7 @@ async def restore_setup_metadata(
     file: UploadFile = File(...),
 ):
     """Backup summary from file only (no password); same rate limit as restore preview."""
+    assert_setup_token(presented_setup_token(request.headers))
     ip = client_ip_from_request(request) or "unknown"
     if not allow_restore_preview(ip):
         raise HTTPException(
@@ -217,6 +238,7 @@ async def restore_setup_preview(
     password: str = Form(""),
 ):
     """Validate backup and return manifest + token; does not modify the database."""
+    assert_setup_token(presented_setup_token(request.headers))
     ip = client_ip_from_request(request) or "unknown"
     if not allow_restore_preview(ip):
         raise HTTPException(
@@ -260,28 +282,49 @@ async def restore_setup_execute(
     body: RestoreSetupExecuteBody,
     background_tasks: BackgroundTasks,
     response: Response,
+    request: Request,
 ):
     """Run restore after :func:`restore_setup_preview` returned a token."""
-    async with AsyncSessionLocal() as db:
-        if await is_setup_complete(db):
-            raise HTTPException(
-                status_code=403,
-                detail="Setup already complete. Sign in and use Settings → Backup to restore.",
-            )
-    path = consume_staged_dump(body.restore_token, expected_kind=STAGING_KIND_RESTORE_SETUP)
-    if path is None:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid or expired restore confirmation. Run preview again.",
-        )
-    try:
-        await restore_database_from_path(path, background_tasks)
-    except BackupUnsupportedError:
-        raise HTTPException(status_code=501, detail="Restore requires PostgreSQL.")
-    except BackupToolError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    finally:
-        delete_staged_dump(path)
+    assert_setup_token(presented_setup_token(request.headers))
+    async with setup_process_lock():
+        async with AsyncSessionLocal() as db:
+            bind = db.get_bind()
+            postgres = bind is not None and bind.dialect.name == "postgresql"
+            if postgres:
+                # Session lock stays held across commit so pg_restore can run
+                # without this transaction, while other workers still block.
+                await db.execute(
+                    text("SELECT pg_advisory_lock(:k)"),
+                    {"k": 8724311},
+                )
+            try:
+                if await is_setup_complete(db):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Setup already complete. Sign in and use Settings → Backup to restore.",
+                    )
+                await db.commit()
+                path = consume_staged_dump(body.restore_token, expected_kind=STAGING_KIND_RESTORE_SETUP)
+                if path is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Invalid or expired restore confirmation. Run preview again.",
+                    )
+                try:
+                    await restore_database_from_path(path, background_tasks)
+                except BackupUnsupportedError:
+                    raise HTTPException(status_code=501, detail="Restore requires PostgreSQL.")
+                except BackupToolError as e:
+                    raise HTTPException(status_code=400, detail=str(e)) from e
+                finally:
+                    delete_staged_dump(path)
+            finally:
+                if postgres:
+                    await db.execute(
+                        text("SELECT pg_advisory_unlock(:k)"),
+                        {"k": 8724311},
+                    )
+                    await db.commit()
     log.warning("Database restored from backup during pre-setup flow")
     response.headers["X-Quickly-Reload"] = "1"
     return {"ok": True, "detail": "Database restored; you can sign in or create an admin account."}
@@ -293,40 +336,57 @@ async def restore_setup_execute(
 
 
 @router.post("/register", response_model=UserResponse, status_code=201)
-async def register(data: RegisterRequest, db: AsyncSession = Depends(get_db)):
-    """Register a new user. The first user automatically becomes admin.
-    Subsequent registrations are closed and require an admin to create accounts.
+async def register(
+    data: RegisterRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """Register the first user. Later registrations are closed.
+
+    Requires ``X-Quickly-Setup-Token`` matching ``QUICKLY_SETUP_TOKEN``.
+    The lock plus a re-check inside the same transaction stops two parallel
+    requests from both becoming admin.
     """
-    setup_done = await is_setup_complete(db)
-    if setup_done:
-        raise HTTPException(
-            status_code=403,
-            detail="Registration closed. Contact an admin to create new accounts.",
+    assert_setup_token(presented_setup_token(request.headers))
+    async with setup_process_lock():
+        await acquire_setup_lock(db)
+        setup_done = await is_setup_complete(db)
+        if setup_done:
+            raise HTTPException(
+                status_code=403,
+                detail="Registration closed. Contact an admin to create new accounts.",
+            )
+
+        existing = await db.execute(
+            select(User).where((User.username == data.username) | (User.email == data.email))
         )
+        if existing.scalar_one_or_none():
+            raise HTTPException(status_code=409, detail="Username or email already taken")
 
-    # Check for existing username/email
-    existing = await db.execute(
-        select(User).where((User.username == data.username) | (User.email == data.email))
-    )
-    if existing.scalar_one_or_none():
-        raise HTTPException(status_code=409, detail="Username or email already taken")
-
-    user = User(
-        username=data.username,
-        email=data.email,
-        password_hash=hash_password(data.password),
-        role="admin",  # First user is always admin
-        is_active=True,
-    )
-    db.add(user)
-    await db.flush()
-    log.info("First user registered: %s (admin)", user.username)
-    return user
+        user = User(
+            username=data.username,
+            email=data.email,
+            password_hash=hash_password(data.password),
+            role="admin",  # First user is always admin
+            is_active=True,
+        )
+        db.add(user)
+        await db.commit()
+        await db.refresh(user)
+        log.info("First user registered: %s (admin)", user.username)
+        return user
 
 
 @router.post("/login", response_model=TokenResponse)
-async def login(data: LoginRequest, response: Response, db: AsyncSession = Depends(get_db)):
+@limiter.limit("10/minute")
+async def login(
+    data: LoginRequest,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
     """Authenticate and return JWT tokens."""
+    del request  # consumed by the rate limiter key function
     result = await db.execute(select(User).where(User.username == data.username.lower()))
     user = result.scalar_one_or_none()
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import os
 import secrets
+from contextvars import ContextVar
 from datetime import timedelta
 from typing import TYPE_CHECKING, Optional
 
@@ -154,6 +155,7 @@ async def resolve_current_user(
         await db.flush()
         user = await db.get(User, ak.user_id)
         if user and user.is_active:
+            set_request_api_key_scopes(list(ak.scopes or []))
             return user
         raise HTTPException(status_code=401, detail="User account disabled")
 
@@ -178,6 +180,7 @@ async def resolve_current_user(
         await db.flush()
         user = await db.get(User, ak.user_id)
         if user and user.is_active:
+            set_request_api_key_scopes(list(ak.scopes or []))
             return user
         raise HTTPException(status_code=401, detail="User account disabled")
 
@@ -319,9 +322,67 @@ async def try_resolve_user_for_mcp(
 
 async def require_admin(user=Depends(get_current_user)):
     """Dependency that raises 403 if the user is not an admin."""
-    if user.role != "admin":
+    if getattr(user, "role", None) != "admin":
         raise HTTPException(status_code=403, detail="Admin access required")
     return user
+
+
+# Scopes stored on API keys. ``*`` and ``admin`` satisfy every privileged route.
+# An empty scope list does not. Session cookies are not scope-checked; they
+# go through ``role`` instead.
+ALLOWED_API_SCOPES = frozenset({
+    "send",
+    "settings",
+    "webhooks",
+    "smtp",
+    "test_mode",
+    "admin",
+    "*",
+})
+
+_api_key_scopes: ContextVar[list[str] | None] = ContextVar(
+    "quickly_api_key_scopes",
+    default=None,
+)
+
+
+def set_request_api_key_scopes(scopes: list[str] | None):
+    """Bind the current request's API-key scopes. ``None`` means session auth."""
+    return _api_key_scopes.set(scopes)
+
+
+def reset_request_api_key_scopes(token) -> None:
+    _api_key_scopes.reset(token)
+
+
+def scope_allows(granted: list[str] | None, required: str) -> bool:
+    """Return whether *granted* includes *required*.
+
+    ``None`` means the caller authenticated with a session, not an API key.
+    """
+    if granted is None:
+        return True
+    normalized = {str(item).strip() for item in granted if str(item).strip()}
+    if "*" in normalized or "admin" in normalized or required in normalized:
+        return True
+    return False
+
+
+def require_privileged(scope: str):
+    """Admin role plus, for API keys, the named scope (or ``*`` / ``admin``)."""
+
+    async def _dependency(user=Depends(get_current_user)):
+        if getattr(user, "role", None) != "admin":
+            raise HTTPException(status_code=403, detail="Admin access required")
+        granted = _api_key_scopes.get()
+        if granted is not None and not scope_allows(granted, scope):
+            raise HTTPException(
+                status_code=403,
+                detail=f"API key is missing the '{scope}' scope",
+            )
+        return user
+
+    return _dependency
 
 
 async def is_setup_complete(db: AsyncSession) -> bool:

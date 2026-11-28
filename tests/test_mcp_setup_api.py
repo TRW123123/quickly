@@ -1,24 +1,24 @@
 """MCP setup settings endpoint."""
 
+from types import SimpleNamespace
+
 from fastapi.testclient import TestClient
 
 from app.main import app
 
 
-def test_mcp_setup_public():
-    """MCP setup is public (URLs + Cursor fragment only; secrets are placeholders)."""
+def test_mcp_setup_requires_admin():
+    """Settings, including the MCP snippet, are admin-only."""
     with TestClient(app) as client:
         r = client.get("/api/settings/mcp-setup")
-    assert r.status_code == 200
-    data = r.json()
-    assert "mcp_http_url" in data and "cursor_mcp_fragment" in data
+    assert r.status_code == 401
 
 
 def test_mcp_setup_returns_fragment():
     from app.auth import get_current_user as _real_auth
 
     async def _fake_auth():
-        return object()
+        return SimpleNamespace(id=1, role="admin", is_active=True)
 
     app.dependency_overrides[_real_auth] = _fake_auth
     try:

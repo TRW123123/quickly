@@ -79,14 +79,15 @@ def _log_gmail_call(
     to_email: str,
     from_email: str,
     subject: str,
-    raw_mime: str,
-    api_payload: dict,
     thread_id: Optional[str] = None,
     status: str = "SENDING",
     response: str = "",
     error: Optional[str] = None,
+    mime_bytes: int = 0,
 ) -> None:
-    """Append full raw email data for every Gmail API call to logs/gmail_api.log."""
+    """Append send metadata. Message bodies and raw MIME are never written."""
+    from app.log_redaction import redact_secrets
+
     entry = {
         "timestamp": time_provider.utcnow().isoformat() + "Z",
         "to": to_email,
@@ -94,14 +95,12 @@ def _log_gmail_call(
         "subject": subject,
         "thread_id": thread_id,
         "status": status,
-        "raw_mime": raw_mime,
-        "api_payload_keys": list(api_payload.keys()),
-        "has_threadId": "threadId" in api_payload,
+        "mime_bytes": mime_bytes,
     }
     if response:
-        entry["response"] = response
+        entry["response"] = redact_secrets(response)[:500]
     if error:
-        entry["error"] = error
+        entry["error"] = redact_secrets(error)[:500]
     try:
         with open(_GMAIL_LOG_PATH, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, indent=2) + "\n---\n")
@@ -673,7 +672,11 @@ def _send_via_gmail(
         body_payload["threadId"] = thread_id
 
     # log pre-send state (do not include creds accidentally)
-    _log_gmail_call(to_email, from_email, subject, msg.as_string(), body_payload, thread_id)
+    _log_gmail_call(
+        to_email, from_email, subject,
+        thread_id=thread_id,
+        mime_bytes=len(msg.as_bytes()),
+    )
 
     try:
         send_resp = (
@@ -716,11 +719,10 @@ def _send_via_gmail(
             to_email,
             from_email,
             subject,
-            msg.as_string(),
-            body_payload,
-            thread_id,
+            thread_id=thread_id,
+            mime_bytes=len(msg.as_bytes()),
             status="200 OK",
-            response=json.dumps({**send_resp, "real_message_id": real_message_id}),
+            response=json.dumps({"id": gmail_msg_id, "threadId": gmail_thread_id, "real_message_id": real_message_id}),
         )
         log.info(
             "Gmail API: sent to=%s gmail_id=%s threadId=%s real_message_id=%s",
@@ -744,11 +746,10 @@ def _send_via_gmail(
             to_email,
             from_email,
             subject,
-            msg.as_string(),
-            body_payload,
-            thread_id,
+            thread_id=thread_id,
+            mime_bytes=len(msg.as_bytes()),
             status=f"ERROR {e.resp.status}",
-            error=f"{e.resp.reason}: {err_body}",
+            error=f"{e.resp.reason}: {err_body[:300]}",
         )
         status_code = e.resp.status
         log.error("Gmail API error %s %s: %s", status_code, e.resp.reason, err_body)
@@ -806,9 +807,7 @@ def _send_via_gmail(
             to_email,
             from_email,
             subject,
-            msg.as_string(),
-            body_payload,
-            thread_id,
+            thread_id=thread_id,
             status="ERROR",
             error=str(e),
         )
@@ -863,8 +862,6 @@ def send_email(
         )
         _log_gmail_call(
             to_email, from_email, subject,
-            raw_mime="(test mode — no MIME built)",
-            api_payload={},
             thread_id=thread_id or conversation_id,
             status="TEST_MODE",
             response=f"fake_message_id={fake_id}",
@@ -954,7 +951,9 @@ def _log_office365_call(
     response: str = "",
     error: Optional[str] = None,
 ) -> None:
-    """Append log entry for every Office 365 Graph API call."""
+    """Append log entry for every Office 365 Graph API call. Bodies are omitted."""
+    from app.log_redaction import redact_secrets
+
     entry = {
         "timestamp": time_provider.utcnow().isoformat() + "Z",
         "to": to_email,
@@ -964,9 +963,9 @@ def _log_office365_call(
         "status": status,
     }
     if response:
-        entry["response"] = response
+        entry["response"] = redact_secrets(response)[:500]
     if error:
-        entry["error"] = error
+        entry["error"] = redact_secrets(error)[:500]
     try:
         with open(_O365_LOG_PATH, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, indent=2) + "\n---\n")
@@ -1222,7 +1221,9 @@ def _log_smtp_call(
     response: str = "",
     error: Optional[str] = None,
 ) -> None:
-    """Append a log entry for every SMTP send (mirrors the Gmail/O365 logs)."""
+    """Append a log entry for every SMTP send. Message bodies are omitted."""
+    from app.log_redaction import redact_secrets
+
     entry = {
         "timestamp": time_provider.utcnow().isoformat() + "Z",
         "to": to_email,
@@ -1232,9 +1233,9 @@ def _log_smtp_call(
         "status": status,
     }
     if response:
-        entry["response"] = response
+        entry["response"] = redact_secrets(response)[:500]
     if error:
-        entry["error"] = error
+        entry["error"] = redact_secrets(error)[:500]
     try:
         with open(_SMTP_LOG_PATH, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, indent=2) + "\n---\n")

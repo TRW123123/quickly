@@ -6,6 +6,10 @@ records for realistic integration testing.
 """
 
 import os
+# The global SlowAPI ceiling is per-process. The suite issues far more than
+# 200 requests from one client, so tests turn the limiter off. Production
+# leaves QUICKLY_RATE_LIMIT unset.
+os.environ.setdefault("QUICKLY_RATE_LIMIT", "0")
 # default the test database to an in-memory SQLite URL; this allows the
 # application to boot without a running Postgres instance while still
 # exercising real SQLAlchemy behavior.  Users may override by setting

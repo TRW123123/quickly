@@ -1,56 +1,72 @@
-"""Resolve the original client IP behind reverse proxies and CDNs."""
-from __future__ import annotations
+"""Resolve the original client IP behind a trusted reverse proxy.
 
 # // BEACON SYNC: This file handles tracking logic that Beacon mirrors.
-# // Any changes to tracking behavior, event types, metadata collected, or URL structure
-# // must also be reflected in the Beacon service (/beacon or the separate Beacon repo).
-# // If you are an AI agent, add a TODO at the end of your response listing what needs to be updated in Beacon.
+# // Beacon should ignore X-Forwarded-For and CF-Connecting-IP and trust
+# // X-Real-IP only when the TCP peer is a private/loopback proxy.
 
-import re
+
+The official Caddyfile sets ``X-Real-IP`` to the socket peer. That header is
+honoured only when the direct peer is itself a private or loopback address
+(the proxy on the Docker network or localhost). Client-supplied
+``X-Forwarded-For``, ``CF-Connecting-IP``, and ``True-Client-IP`` are ignored:
+a public client can set those, and preferring them lets callers pick the
+address used for rate limits and tracking.
+"""
+from __future__ import annotations
+
+import ipaddress
+
 from starlette.requests import Request
 
-# RFC 7239 Forwarded: for=192.0.2.60, for="[2001:db8::1]", for=_hidden
-_FORWARDED_HEADER_FOR = re.compile(
-    r'(?i)(?:^|[;,])\s*for=\s*(?:"([^"]+)"|([^;,\s]+))',
+
+def _parse_ip(value: str | None) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    if not value:
+        return None
+    candidate = value.strip()
+    if candidate.startswith("[") and "]" in candidate:
+        candidate = candidate[1:candidate.index("]")]
+    try:
+        return ipaddress.ip_address(candidate)
+    except ValueError:
+        return None
+
+
+# Reverse proxies we actually run in front of the app: loopback, RFC1918
+# (Docker bridge), link-local, and IPv6 ULA. Python's ``ip_address.is_private``
+# also covers documentation ranges such as 203.0.113.0/24, which are not proxies.
+_TRUSTED_PROXY_NETWORKS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
 )
 
 
-def _first_in_csv(value: str | None) -> str | None:
-    if not value:
-        return None
-    for part in value.split(","):
-        ip = part.strip()
-        if ip:
-            return ip
-    return None
-
-
-def _from_forwarded(value: str | None) -> str | None:
-    if not value:
-        return None
-    m = _FORWARDED_HEADER_FOR.search(value)
-    if not m:
-        return None
-    raw = (m.group(1) or m.group(2) or "").strip().strip('"')
-    if raw.startswith("[") and "]" in raw:
-        return raw[1 : raw.index("]")]
-    if "." in raw and raw.count(":") == 1:
-        return raw.rsplit(":", 1)[0]
-    return raw or None
+def _is_trusted_proxy(peer: str | None) -> bool:
+    """True when *peer* is loopback, RFC1918, link-local, or IPv6 ULA."""
+    addr = _parse_ip(peer)
+    if addr is None:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return any(addr in net for net in _TRUSTED_PROXY_NETWORKS)
 
 
 def client_ip_from_request(request: Request) -> str | None:
-    """Best-effort client IP: common proxy/CDN headers, then the socket peer."""
-    h = request.headers
-    for candidate in (
-        h.get("cf-connecting-ip"),
-        h.get("true-client-ip"),
-        _first_in_csv(h.get("x-forwarded-for")),
-        h.get("x-real-ip"),
-        _from_forwarded(h.get("forwarded")),
-    ):
-        if candidate:
-            return candidate.strip()
-    if request.client:
-        return request.client.host
+    """Client IP for rate limits and tracking.
+
+    Behind a trusted proxy, use ``X-Real-IP`` when it is a real IP. Otherwise
+    use the socket peer. Forwarded-for and CDN headers are not consulted.
+    """
+    peer = request.client.host if request.client else None
+    if _is_trusted_proxy(peer):
+        real = _parse_ip(request.headers.get("x-real-ip"))
+        if real is not None:
+            return str(real)
+    if peer:
+        return peer.strip()
     return None

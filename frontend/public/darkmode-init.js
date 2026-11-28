@@ -11,14 +11,10 @@
       wantDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
     }
     if (wantDark) {
+      // Paint a dark background before React boots. Dark Reader itself is the
+      // bundled npm package (frontend/src/context/DarkModeContext.jsx), not a
+      // third-party script host.
       document.documentElement.classList.add('darkreader-init');
-      var s = document.createElement('script');
-      s.src = 'https://unpkg.com/darkreader@4.9.120/darkreader.min.js';
-      s.onload = function () {
-        DarkReader.enable({ brightness: 150, contrast: 100, sepia: 0 });
-        document.documentElement.classList.remove('darkreader-init');
-      };
-      document.head.appendChild(s);
     }
   } catch (e) {}
 })();

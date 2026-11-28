@@ -59,18 +59,11 @@ def _assert_host_not_private(host: str) -> str | None:
 
     Returns an error string when the host must be refused, else ``None``.
     DNS failures are *not* rejected here — the connection test surfaces them
-    with a proper error. Bypass (self-hosted relays, local test doubles) via
-    ``SMTP_ALLOW_PRIVATE_HOSTS=true`` or ``TEST_MODE``.
+    with a proper error. Self-hosted relays opt in with
+    ``SMTP_ALLOW_PRIVATE_HOSTS=true``. Test mode does not bypass this check.
     """
-    from app.security import is_private_ip, resolve_and_check
+    from app.security import resolve_and_check
 
-    try:
-        from app.settings_manager import settings
-
-        if settings.test_mode:
-            return None
-    except Exception:  # pragma: no cover - settings always importable
-        pass
     import os as _os
 
     if _os.getenv("SMTP_ALLOW_PRIVATE_HOSTS", "").lower() in ("1", "true", "yes"):

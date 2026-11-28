@@ -77,7 +77,7 @@ async def test_list_webhooks_returns_multiple(session):
 @pytest.mark.asyncio
 async def test_create_webhook_persists_to_db(session):
     payload = WebhookCreate(
-        url="https://hook.example.com/",
+        url="https://example.com/hook-create",
         secret="s3cr3t",
         events=["email.sent", "email.opened"],
         active=True,
@@ -87,7 +87,7 @@ async def test_create_webhook_persists_to_db(session):
     wh = await create_webhook(payload=payload, db=session)
 
     assert wh.id is not None
-    assert wh.url == "https://hook.example.com/"
+    assert wh.url == "https://example.com/hook-create"
     assert wh.secret == "s3cr3t"
     assert set(wh.events) == {"email.sent", "email.opened"}
     assert wh.active is True
@@ -140,17 +140,17 @@ async def test_create_webhook_all_event_types_valid(session):
 
 @pytest.mark.asyncio
 async def test_update_webhook_changes_url(session):
-    wh = Webhook(url="https://old.example.com/hook", events=[], active=True)
+    wh = Webhook(url="https://example.com/old-hook", events=[], active=True)
     session.add(wh)
     await session.flush()
 
     updated = await update_webhook(
         webhook_id=wh.id,
-        payload=WebhookUpdate(url="https://new.example.com/hook"),
+        payload=WebhookUpdate(url="https://example.com/new-hook"),
         db=session,
     )
 
-    assert updated.url == "https://new.example.com/hook"
+    assert updated.url == "https://example.com/new-hook"
 
 
 @pytest.mark.asyncio
@@ -257,8 +257,8 @@ async def test_delete_webhook_not_found_raises_404(session):
 
 @pytest.mark.asyncio
 async def test_delete_webhook_does_not_affect_others(session):
-    wh1 = Webhook(url="https://one.example.com/hook", events=[], active=True)
-    wh2 = Webhook(url="https://two.example.com/hook", events=[], active=True)
+    wh1 = Webhook(url="https://example.com/one-hook", events=[], active=True)
+    wh2 = Webhook(url="https://example.com/two-hook", events=[], active=True)
     session.add(wh1)
     session.add(wh2)
     await session.flush()

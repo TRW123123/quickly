@@ -32,6 +32,9 @@ services:
     environment:
       DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/quickly
       BASE_URL: http://localhost:8301
+      # The image sets QUICKLY_MODE=production, which refuses to import without
+      # a key. This value exists only for the disposable e2e database.
+      QUICKLY_ENCRYPTION_KEY: ${QUICKLY_ENCRYPTION_KEY:-e2e-boot-smoke-fixture}
     ports:
       - "127.0.0.1:8301:8000"
     depends_on:

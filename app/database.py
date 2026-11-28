@@ -287,6 +287,17 @@ async def _run_migrations(conn) -> None:
         "ALTER TABLE inbox ADD COLUMN IF NOT EXISTS auto_pause_reason TEXT NULL",
         "ALTER TABLE inbox ADD COLUMN IF NOT EXISTS auto_pause_reset_at TIMESTAMP WITHOUT TIME ZONE NULL",
         # bounce_event itself is created by create_all (app.models.BounceEvent).
+        # 2026-11-27: manual/test send reservations (app.send_quota). Encryption of
+        # existing OAuth tokens is NOT done here — see migrations/README.md.
+        """
+        CREATE TABLE IF NOT EXISTS direct_send_event (
+            id SERIAL PRIMARY KEY,
+            inbox_id INTEGER NOT NULL REFERENCES inbox(id) ON DELETE CASCADE,
+            kind VARCHAR(32) NOT NULL DEFAULT 'direct',
+            sent_at TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS ix_direct_send_event_inbox_sent ON direct_send_event (inbox_id, sent_at)",
     ]
     # custom_email_override table (IF NOT EXISTS — must be a separate stmt
     # because it uses raw SQL, not ALTER TABLE)

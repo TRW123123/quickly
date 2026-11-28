@@ -61,6 +61,9 @@ def _req(
     if accept:
         raw_headers["Accept"] = accept
 
+    # X-Real-IP is trusted only when the socket peer is a private proxy.
+    if x_real_ip and client_host is None:
+        client_host = "127.0.0.1"
     client = SimpleNamespace(host=client_host) if client_host else None
     ns = SimpleNamespace(headers=_FakeHeaders(), client=client)
     if body is not None:
@@ -184,7 +187,7 @@ async def test_open_pixel_fires_webhook(session, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_open_pixel_prefers_cf_connecting_ip(session, monkeypatch):
+async def test_open_pixel_ignores_spoofed_cdn_header(session, monkeypatch):
     monkeypatch.setattr("app.tracking_events.fire_webhook_event", _noop_webhook)
 
     inbox = await make_inbox(session)
@@ -201,7 +204,7 @@ async def test_open_pixel_prefers_cf_connecting_ip(session, monkeypatch):
 
     result = await session.execute(select(EmailOpen).where(EmailOpen.email_log_id == email_log.id))
     open_row = result.scalar_one()
-    assert open_row.ip_address == "203.0.113.9"
+    assert open_row.ip_address == "10.0.0.1"
 
 
 # ---------------------------------------------------------------------------
@@ -270,7 +273,7 @@ async def test_click_redirect_records_email_click(session, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_click_redirect_prefers_cf_connecting_ip(session, monkeypatch):
+async def test_click_redirect_ignores_spoofed_cdn_header(session, monkeypatch):
     monkeypatch.setattr("app.tracking_events.fire_webhook_event", _noop_webhook)
 
     inbox = await make_inbox(session)
@@ -297,7 +300,7 @@ async def test_click_redirect_prefers_cf_connecting_ip(session, monkeypatch):
         select(EmailClick).where(EmailClick.email_log_id == email_log.id)
     )
     click = result.scalar_one()
-    assert click.ip_address == "198.51.100.2"
+    assert click.ip_address == "10.0.0.1"
 
 
 @pytest.mark.asyncio

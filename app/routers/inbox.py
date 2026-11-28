@@ -59,8 +59,11 @@ async def _apply_beacon_connection(
 ) -> Inbox:
     """Call Beacon connect API and persist fields on *inbox* (target row)."""
     base = base.strip().rstrip("/")
-    if not base.startswith("http://") and not base.startswith("https://"):
-        raise HTTPException(422, "Invalid Beacon base URL")
+    from app.security import validate_webhook_url
+
+    unsafe = validate_webhook_url(base, allow_http_localhost=True)
+    if unsafe:
+        raise HTTPException(422, f"Beacon URL refused: {unsafe}")
     if not setup_token:
         raise HTTPException(422, "Missing Beacon setup token")
 

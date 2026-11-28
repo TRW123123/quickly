@@ -95,6 +95,15 @@ def test_filter_redacts_dict_and_scalar_args():
     assert str_record.args == ("/y?token=REDACTED",)
 
 
+def test_redact_path_and_bearer_secrets():
+    from app.log_redaction import redact_secrets
+
+    assert redact_secrets("/c/abc_def") == "/c/REDACTED"
+    assert redact_secrets("/u/unsubscribe-token") == "/u/REDACTED"
+    assert "sekrit" not in redact_secrets("Authorization: Bearer sekrit")
+    assert "access_token=REDACTED" in redact_secrets("access_token=sekrit")
+
+
 def test_install_is_idempotent_and_attaches_to_uvicorn_access():
     logger = logging.getLogger("uvicorn.access")
     before = [f for f in logger.filters if isinstance(f, TokenRedactionFilter)]

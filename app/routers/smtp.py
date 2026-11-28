@@ -406,7 +406,12 @@ async def send_test_email(
         )
 
     inbox = await db.get(Inbox, inbox_id)
+    if inbox is None:
+        raise HTTPException(404, "Inbox not found")
     from_email = (inbox.email if inbox else "") or acct.smtp_username
+    from app.send_quota import release_direct_send, reserve_direct_send
+
+    reservation = await reserve_direct_send(db, inbox, "smtp_test")
     _last_send_test_at[inbox_id] = _time.monotonic()
 
     from app.sender import SendFailure, SendResult, _send_via_smtp
@@ -427,6 +432,7 @@ async def send_test_email(
     try:
         result_obj = await asyncio.wait_for(asyncio.to_thread(_do_send), timeout=60.0)
     except asyncio.TimeoutError:
+        await release_direct_send(db, reservation)
         acct.last_send_error = "Test send timed out"
         acct.last_send_at = utcnow()
         acct.updated_at = utcnow()
@@ -439,6 +445,8 @@ async def send_test_email(
         }
 
     acct.updated_at = utcnow()
+    if not isinstance(result_obj, SendResult):
+        await release_direct_send(db, reservation)
     if isinstance(result_obj, SendResult):
         acct.last_send_error = ""
         acct.last_send_at = utcnow()

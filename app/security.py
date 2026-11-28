@@ -40,32 +40,52 @@ def _derive_key(raw: str) -> bytes:
     return base64.urlsafe_b64encode(digest)
 
 
+def _production_mode() -> bool:
+    """True when this process is a production deployment."""
+    return os.getenv("QUICKLY_MODE", "development").strip().lower() == "production"
+
+
 def init_encryption(key: str | None = None) -> None:
     """Initialise the module-level Fernet instance.
 
-    *key* may be a raw passphrase (any length) or a valid Fernet key.
-    If *key* is ``None``, ``QUICKLY_ENCRYPTION_KEY`` env var is used.
-    If neither is set, encryption is disabled and sensitive columns are
-    stored as plaintext (development/migration fallback).
+    *key* may be a raw passphrase (any length). The value is stretched with
+    SHA-256 into a Fernet key. If *key* is ``None``, ``QUICKLY_ENCRYPTION_KEY``
+    is used.
+
+    Development may boot without a key (values stay plaintext and a warning is
+    logged). Production (``QUICKLY_MODE=production``) refuses to start without
+    a key so mailbox tokens and settings cannot be written in the clear.
     """
     global _fernet
-    raw = key or _ENCRYPTION_KEY_ENV
+    raw = _ENCRYPTION_KEY_ENV if key is None else key
+    raw = (raw or "").strip()
     if not raw:
+        _fernet = None
+        if _production_mode():
+            raise RuntimeError(
+                "QUICKLY_ENCRYPTION_KEY is required when QUICKLY_MODE=production. "
+                "Refusing to start with plaintext OAuth tokens and app settings."
+            )
         log.warning(
             "QUICKLY_ENCRYPTION_KEY not set – sensitive columns (including SMTP/IMAP "
-            "mailbox and relay passwords) will be stored as PLAINTEXT. Set the key "
-            "before going to production. Generate one with: python -c \"from "
-            "cryptography.fernet import Fernet; print(Fernet.generate_key().decode())\""
+            "mailbox and relay passwords, OAuth tokens, and app settings) will be "
+            "stored as PLAINTEXT. Set the key before going to production. Generate "
+            "one with: python -c \"from cryptography.fernet import Fernet; "
+            "print(Fernet.generate_key().decode())\""
         )
-        _fernet = None
         return
     try:
         fernet_key = _derive_key(raw)
         _fernet = Fernet(fernet_key)
         log.info("Encryption initialised")
     except Exception:
-        log.exception("Failed to initialise Fernet encryption")
         _fernet = None
+        log.exception("Failed to initialise Fernet encryption")
+        if _production_mode():
+            raise RuntimeError(
+                "QUICKLY_ENCRYPTION_KEY is set but Fernet initialisation failed. "
+                "Refusing to start in production."
+            ) from None
 
 
 # Initialise at import time using the environment variable (if set).
@@ -77,11 +97,29 @@ def generate_encryption_key() -> str:
     return secrets.token_urlsafe(32)
 
 
+class PlaintextSecret(str):
+    """Value that :class:`EncryptedText` must store without encrypting.
+
+    The bootstrap key (``quickly_encryption_key``) has to stay readable before
+    Fernet is initialised. Wrapping it in this type keeps that one cell in
+    plaintext while every other secret column is encrypted.
+    """
+
+
+def encryption_is_active() -> bool:
+    """True when a Fernet key is loaded in this process."""
+    return _fernet is not None
+
+
 def encrypt(plaintext: str) -> str:
     """Encrypt *plaintext* and return a base64-encoded ciphertext string.
 
-    Returns *plaintext* unchanged when encryption is not initialised.
+    Returns *plaintext* unchanged when encryption is not initialised, and
+    returns :class:`PlaintextSecret` values unchanged so the bootstrap key
+    is never encrypted with itself.
     """
+    if isinstance(plaintext, PlaintextSecret):
+        return str(plaintext)
     if _fernet is None or not plaintext:
         return plaintext
     return _fernet.encrypt(plaintext.encode()).decode()
@@ -90,8 +128,10 @@ def encrypt(plaintext: str) -> str:
 def decrypt(ciphertext: str) -> str:
     """Decrypt *ciphertext* and return the original plaintext.
 
-    If decryption fails (e.g. data stored before encryption was enabled),
-    the original value is returned as-is so migration is non-destructive.
+    Values that are not Fernet tokens (rows written before encryption was
+    enabled) are returned unchanged so an operator can boot, then run
+    ``migrations/20261127_encrypt_secrets_at_rest.py``. That script is never
+    started automatically.
     """
     if _fernet is None or not ciphertext:
         return ciphertext
@@ -125,6 +165,8 @@ class EncryptedText(TypeDecorator):
     def process_bind_param(self, value, dialect):
         if value is None:
             return value
+        if isinstance(value, PlaintextSecret):
+            return str(value)
         return encrypt(value)
 
     def process_result_value(self, value, dialect):
@@ -284,7 +326,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
-            "script-src 'self' https://unpkg.com https://static.cloudflareinsights.com; "
+            "script-src 'self' https://static.cloudflareinsights.com; "
             "style-src 'self' 'unsafe-inline'; "
             "img-src 'self' data:; "
             "connect-src 'self' https://cloudflareinsights.com; "

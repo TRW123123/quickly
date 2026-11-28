@@ -623,6 +623,7 @@ export default function Settings() {
     try {
       const res = await api.post('/auth/api-keys', {
         name: newKeyName,
+        scopes: ['*'],
         ...(newKeyExpiry ? { expires_in_days: parseInt(newKeyExpiry, 10) } : {}),
       });
       setCreatedKey(res.key);
@@ -2078,7 +2079,7 @@ export default function Settings() {
         <section id="settings-api-keys" className="mb-10 scroll-mt-6">
           <h2 className="text-lg font-semibold mb-1 border-b pb-2">API Keys</h2>
           <p className="text-xs text-gray-500 mb-4">
-            Create keys to access the API programmatically. The full key is shown only once — copy it immediately.
+            Create keys to access the API programmatically. Keys created here get full access (scope *). The full key is shown only once — copy it immediately. Empty scopes are rejected.
           </p>
 
           {/* One-time key display */}

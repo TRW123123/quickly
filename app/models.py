@@ -58,8 +58,8 @@ class User(Base):
     oauth_provider = Column(String(32), nullable=True)   # "google" or "microsoft"
     oauth_sub = Column(String(255), nullable=True)        # provider's unique subject ID
     # Notification email sending credentials (from OAuth login, separate from campaign inboxes)
-    notif_access_token = Column(Text, nullable=True)
-    notif_refresh_token = Column(Text, nullable=True)
+    notif_access_token = Column(EncryptedText, nullable=True)
+    notif_refresh_token = Column(EncryptedText, nullable=True)
     notif_token_expiry = Column(DateTime, nullable=True)
     role = Column(String(32), default="user", nullable=False)  # admin or user (first user set explicitly to admin in router)
     is_active = Column(Boolean, default=True, nullable=False)
@@ -429,6 +429,24 @@ class EmailLog(Base):
     )
 
 
+class DirectSendEvent(Base):
+    """One reservation per manual or test send (Unibox, campaign test, SMTP test).
+
+    Counted together with ``email_log`` so those APIs share the inbox daily
+    cap, the hourly cap derived from the minimum gap, and the gap itself.
+    """
+
+    __tablename__ = "direct_send_event"
+    __table_args__ = (
+        Index("ix_direct_send_event_inbox_sent", "inbox_id", "sent_at"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    inbox_id = Column(Integer, ForeignKey("inbox.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = Column(String(32), nullable=False, default="direct")
+    sent_at = Column(DateTime, default=_utcnow, nullable=False, index=True)
+
+
 class LeadUnsubscribeToken(Base):
     """Stores a persistent unsubscribe token for each (lead, campaign) pair.
 
@@ -587,8 +605,29 @@ class AppSetting(Base):
     """
     __tablename__ = "app_setting"
     key = Column(String(255), primary_key=True, nullable=False)
-    value = Column(Text, nullable=False, default="")
+    # Encrypted at rest when QUICKLY_ENCRYPTION_KEY is set. Legacy plaintext
+    # rows still read back until migrations/20261127_encrypt_secrets_at_rest.py.
+    # ``quickly_encryption_key`` itself stays plaintext (see the listener below)
+    # so a restart can unlock the other rows.
+    value = Column(EncryptedText, nullable=False, default="")
     updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow)
+
+
+from sqlalchemy import event as _sa_event  # noqa: E402
+from app.security import PlaintextSecret as _PlaintextSecret  # noqa: E402
+
+_ENCRYPTION_KEY_SETTING = "quickly_encryption_key"
+
+
+@_sa_event.listens_for(AppSetting, "before_insert")
+@_sa_event.listens_for(AppSetting, "before_update")
+def _keep_encryption_key_plaintext(mapper, connection, target) -> None:
+    """The Fernet passphrase cannot be stored under the cipher it unlocks."""
+    if getattr(target, "key", None) != _ENCRYPTION_KEY_SETTING:
+        return
+    value = getattr(target, "value", None)
+    if isinstance(value, str) and not isinstance(value, _PlaintextSecret):
+        target.value = _PlaintextSecret(value)
 
 
 class GmailAccount(Base):
@@ -597,8 +636,8 @@ class GmailAccount(Base):
     id = Column(Integer, primary_key=True, index=True)
     inbox_id = Column(Integer, ForeignKey("inbox.id"), nullable=False, unique=True)
     google_email = Column(String(255), nullable=False)
-    access_token = Column(Text, nullable=False)
-    refresh_token = Column(Text, nullable=False)
+    access_token = Column(EncryptedText, nullable=False)
+    refresh_token = Column(EncryptedText, nullable=False)
     token_expiry = Column(DateTime, nullable=True)
     scopes = Column(String(1024), default="https://www.googleapis.com/auth/gmail.send")
     created_at = Column(DateTime, default=_utcnow)
@@ -724,8 +763,8 @@ class Office365Account(Base):
     id = Column(Integer, primary_key=True, index=True)
     inbox_id = Column(Integer, ForeignKey("inbox.id"), nullable=False, unique=True)
     microsoft_email = Column(String(255), nullable=False)
-    access_token = Column(Text, nullable=False)
-    refresh_token = Column(Text, nullable=False)
+    access_token = Column(EncryptedText, nullable=False)
+    refresh_token = Column(EncryptedText, nullable=False)
     token_expiry = Column(DateTime, nullable=True)
     scopes = Column(String(1024), default="Mail.ReadWrite Mail.Send User.Read offline_access")
     created_at = Column(DateTime, default=_utcnow)

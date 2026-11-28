@@ -267,20 +267,39 @@ app.add_middleware(
 )
 
 # ---------------------------------------------------------------------------
-# Rate limiting – 200 req/min per IP by default on all routes
+# Rate limiting – 200 req/min per trusted client IP. Login is tighter.
 # ---------------------------------------------------------------------------
-from slowapi import Limiter, _rate_limit_exceeded_handler
+from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+from slowapi.middleware import SlowAPIMiddleware
 
+from app.rate_limit import limiter
 
-def _get_real_ip(request: Request) -> str:
-    """Rate-limit key: client IP via common proxy/CDN headers, else the socket."""
-    return client_ip_from_request(request) or "unknown"
-
-
-limiter = Limiter(key_func=_get_real_ip, default_limits=["200/minute"])
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_middleware(SlowAPIMiddleware)
+
+
+class _APIKeyScopeMiddleware:
+    """Clear API-key scopes at the start of every request so they cannot leak."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        from app.auth import reset_request_api_key_scopes, set_request_api_key_scopes
+
+        token = set_request_api_key_scopes(None)
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            reset_request_api_key_scopes(token)
+
+
+app.add_middleware(_APIKeyScopeMiddleware)
 
 # ---------------------------------------------------------------------------
 # Auth router (public endpoints: login, register, setup-status, restore-setup, refresh)
@@ -296,9 +315,11 @@ app.include_router(app_oauth_router.router)
 # ---------------------------------------------------------------------------
 # Protected routers – all require authentication
 # ---------------------------------------------------------------------------
-from app.auth import get_current_user as _auth_dep
+from app.auth import get_current_user as _auth_dep, require_privileged
 
 _auth_deps = [Depends(_auth_dep)]
+_settings_deps = [Depends(require_privileged("settings"))]
+_smtp_deps = [Depends(require_privileged("smtp"))]
 
 # Gmail / Office365 OAuth: status is public; other routes set auth per-endpoint (see routers).
 # Callback routes are public – the provider's redirect carries no auth cookie.
@@ -317,13 +338,13 @@ app.include_router(office365_oauth.router)
 app.include_router(office365_oauth.callback_router)
 app.include_router(office365_webhook_router.router)
 app.include_router(schedule_router.router, dependencies=_auth_deps)
-app.include_router(settings_router.router, dependencies=_auth_deps)
+app.include_router(settings_router.router, dependencies=_settings_deps)
 app.include_router(backup_router.router, dependencies=_auth_deps)
 app.include_router(unibox_router.router, dependencies=_auth_deps)
 # Gmail Pub/Sub push endpoint is called by Google (no session cookie); it
 # validates its own shared token — see gmail_push_webhook.
 app.include_router(unibox_router.public_router)
-app.include_router(smtp_router.router, dependencies=_auth_deps)
+app.include_router(smtp_router.router, dependencies=_smtp_deps)
 app.include_router(tracking_router.router)
 app.include_router(beacon_ingest_router.router)
 app.include_router(notifications_router.router, dependencies=_auth_deps)

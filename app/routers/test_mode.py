@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.settings_manager import settings
 from app.database import get_db
 from app.app_settings import set_test_mode
+from app.auth import require_privileged
 
 log = logging.getLogger("quickly.routes")
 
@@ -28,6 +29,7 @@ class _TestModePayload(BaseModel):
 async def set_test_status(
     payload: _TestModePayload,
     db: AsyncSession = Depends(get_db),
+    _admin=Depends(require_privileged("test_mode")),
 ):
     """Enable or disable test mode.
 

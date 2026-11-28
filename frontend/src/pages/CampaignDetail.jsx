@@ -16,6 +16,7 @@ import {
   formatTimeKey,
   normalizeTimeZone,
 } from '../utils/datetime';
+import DOMPurify from 'dompurify';
 import ReactQuill from 'react-quill';
 import 'react-quill/dist/quill.snow.css';
 import {
@@ -3407,7 +3408,7 @@ function SequencesTab({ sequences, campaignId, campaign, leads, refresh }) {
                   <div>
                     <span className="text-xs font-semibold text-gray-500 uppercase tracking-wide block mb-2">Body</span>
                     {selectedSeq.is_html ? (
-                      <div className="border rounded-lg p-5 bg-white min-h-[200px]" dangerouslySetInnerHTML={{ __html: selectedSeq.body }} />
+                      <div className="border rounded-lg p-5 bg-white min-h-[200px]" dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(selectedSeq.body || '', { USE_PROFILES: { html: true }, FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'form'] }) }} />
                     ) : (
                       <pre className="border rounded-lg p-5 bg-gray-50 text-sm whitespace-pre-wrap font-sans text-gray-800 min-h-[200px]">{selectedSeq.body || '(empty)'}</pre>
                     )}
