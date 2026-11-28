@@ -164,10 +164,15 @@ async def post_backup_webhook(
     timeout: float = 120.0,
 ) -> None:
     """POST multipart file to webhook URL."""
+    from app.security import validate_webhook_url
+
+    unsafe = validate_webhook_url(url, allow_http_localhost=True)
+    if unsafe:
+        raise BackupToolError(f"Backup webhook URL refused: {unsafe}")
     headers = {}
     if authorization:
         headers["Authorization"] = authorization
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
         resp = await client.post(
             url,
             headers=headers,

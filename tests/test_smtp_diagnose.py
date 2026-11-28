@@ -799,9 +799,11 @@ async def test_diagnose_unsaved_probes_typed_credentials(monkeypatch):
     from app.routers import smtp as smtp_router
     from app.settings_manager import settings as app_settings
 
-    # The probe target is a loopback fake relay; bypass the SSRF guard the way
-    # the rest of the test suite does.
-    monkeypatch.setattr(app_settings, "test_mode", True)
+    # The probe target is a loopback fake relay. Private hosts stay blocked
+    # unless the operator opts in; test mode is not a bypass.
+    monkeypatch.delenv("SMTP_ALLOW_PRIVATE_HOSTS", raising=False)
+    monkeypatch.setenv("SMTP_ALLOW_PRIVATE_HOSTS", "true")
+    monkeypatch.setattr(app_settings, "test_mode", False)
 
     server = _FakeSmtpServer("ok").start()
     captured: dict = {}

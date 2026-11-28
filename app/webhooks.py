@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Webhook
 from app import time as time_provider
+from app.security import validate_webhook_url
 
 log = logging.getLogger("quickly.webhooks")
 
@@ -64,11 +65,16 @@ async def _post_webhook(wh: Webhook, event_type: str, data: dict[str, Any]) -> b
     event_type = _sanitize_for_webhook(event_type)
     data = _sanitize_for_webhook(data)
 
+    unsafe = validate_webhook_url(wh.url or "", allow_http_localhost=True)
+    if unsafe:
+        log.warning("webhook id=%s blocked (%s)", wh.id, unsafe)
+        return False
+
     timestamp = time_provider.utcnow().isoformat() + "Z"
     payload = {"event": event_type, "data": data, "timestamp": timestamp}
     headers = _build_headers(wh.secret)
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
             resp = await client.post(wh.url, json=payload, headers=headers)
             if resp.status_code >= 400:
                 log.warning(

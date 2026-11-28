@@ -115,10 +115,21 @@ def test_validate_rejects_private_smtp_host(monkeypatch):
     assert "private" in (validate_smtp_account_payload(p6) or "")
 
 
-def test_validate_allows_private_host_in_test_mode(monkeypatch):
+def test_validate_rejects_private_host_even_in_test_mode(monkeypatch):
+    """Test mode must not turn the SSRF guard off."""
     from app.settings_manager import settings as app_settings
 
     monkeypatch.setattr(app_settings, "test_mode", True)
+    monkeypatch.delenv("SMTP_ALLOW_PRIVATE_HOSTS", raising=False)
+    p = _valid_payload(smtp_host="127.0.0.1")
+    assert "private" in (validate_smtp_account_payload(p) or "")
+
+
+def test_validate_allows_private_host_with_explicit_flag(monkeypatch):
+    from app.settings_manager import settings as app_settings
+
+    monkeypatch.setattr(app_settings, "test_mode", False)
+    monkeypatch.setenv("SMTP_ALLOW_PRIVATE_HOSTS", "true")
     p = _valid_payload(smtp_host="127.0.0.1")
     assert validate_smtp_account_payload(p) is None
 

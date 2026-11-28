@@ -15,7 +15,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.auth import require_privileged
 from app.database import get_db
+from app.send_quota import release_direct_send, reserve_direct_send
 from app.models import GmailAccount, GmailMessage, GmailSyncState, Inbox, Office365Account, Office365Message, SmtpAccount, SmtpMessage
 from app.app_settings import get_office365_oauth_credentials
 from app.sender import SendResult, send_email
@@ -207,7 +209,11 @@ async def get_unibox_thread(
 
 
 @router.post("/send")
-async def send_unibox_email(data: UniboxSendRequest, db: AsyncSession = Depends(get_db)):
+async def send_unibox_email(
+    data: UniboxSendRequest,
+    db: AsyncSession = Depends(get_db),
+    _admin=Depends(require_privileged("send")),
+):
     inbox_row = await db.execute(select(Inbox).where(Inbox.id == data.inbox_id))
     inbox = inbox_row.scalar_one_or_none()
     if not inbox:
@@ -306,6 +312,7 @@ async def send_unibox_email(data: UniboxSendRequest, db: AsyncSession = Depends(
                 if reply_to and not references:
                     references = reply_to
 
+    reservation = await reserve_direct_send(db, inbox, "unibox")
     send_result = await asyncio.to_thread(
         send_email,
         to_email=data.to_email,
@@ -328,6 +335,7 @@ async def send_unibox_email(data: UniboxSendRequest, db: AsyncSession = Depends(
         smtp_account=smtp_account,
     )
     if not send_result:
+        await release_direct_send(db, reservation)
         raise HTTPException(status_code=502, detail="Send failed; message was not stored")
 
     if not isinstance(send_result, SendResult):

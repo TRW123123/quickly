@@ -1864,11 +1864,15 @@ class TestEmailRequest(BaseModel):
     is_html_override: bool | None = None
 
 
+from app.auth import require_privileged as _require_send_admin
+
+
 @router.post("/{campaign_id}/send-test")
 async def send_test_email(
     campaign_id: int,
     data: TestEmailRequest,
     db: AsyncSession = Depends(get_db),
+    _admin=Depends(_require_send_admin("send")),
 ):
     """Send a rendered test email to the specified address using the campaign's first inbox."""
     import asyncio
@@ -1971,7 +1975,9 @@ async def send_test_email(
         smtp_account = sa_result.scalar_one_or_none()
 
     from app.sender import send_email
+    from app.send_quota import release_direct_send, reserve_direct_send
 
+    reservation = await reserve_direct_send(db, inbox, "campaign_test")
     result = await asyncio.get_event_loop().run_in_executor(
         None,
         lambda: send_email(
@@ -1989,6 +1995,7 @@ async def send_test_email(
     )
 
     if not result:
+        await release_direct_send(db, reservation)
         raise HTTPException(500, "Failed to send test email — check inbox configuration")
 
     log.info(

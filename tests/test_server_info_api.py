@@ -1,15 +1,21 @@
 """Settings server-info endpoint (tracking / deployment hints)."""
 
+from types import SimpleNamespace
+
 from fastapi.testclient import TestClient
 
 from app.main import app
+
+
+def _admin():
+    return SimpleNamespace(id=1, role="admin", is_active=True)
 
 
 def test_server_info_includes_cname_ui_flag():
     from app.auth import get_current_user as _real_auth
 
     async def _fake_auth():
-        return object()
+        return _admin()
 
     app.dependency_overrides[_real_auth] = _fake_auth
     try:
@@ -29,7 +35,7 @@ def test_server_info_hides_cname_ui_when_prebuilt(monkeypatch):
     from app.auth import get_current_user as _real_auth
 
     async def _fake_auth():
-        return object()
+        return _admin()
 
     app.dependency_overrides[_real_auth] = _fake_auth
     try:
@@ -47,7 +53,7 @@ def test_server_info_cname_ui_override(monkeypatch):
     from app.auth import get_current_user as _real_auth
 
     async def _fake_auth():
-        return object()
+        return _admin()
 
     app.dependency_overrides[_real_auth] = _fake_auth
     try:

@@ -32,9 +32,14 @@ async def post_beacon_register_items(
     if not base or not token:
         raise RuntimeError("inbox missing beacon_base_url or beacon_setup_token")
 
+    from app.security import validate_webhook_url
+
+    unsafe = validate_webhook_url(base, allow_http_localhost=True)
+    if unsafe:
+        raise RuntimeError(f"Beacon URL refused: {unsafe}")
     url = f"{base}/api/v1/register"
     headers = {"Authorization": f"Bearer {token}"}
-    async with httpx.AsyncClient(timeout=45.0) as client:
+    async with httpx.AsyncClient(timeout=45.0, follow_redirects=False) as client:
         resp = await client.post(url, json={"items": items}, headers=headers)
         if resp.status_code >= 400:
             log.warning("beacon register HTTP %s: %s", resp.status_code, resp.text[:500])

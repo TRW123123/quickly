@@ -86,12 +86,22 @@ async def test_add_opens_setting_endpoint(session):
     log_id = log.id  # save before expiring
     await session.commit()
 
-    with TestClient(app) as client:
-        resp = client.post("/api/settings/add-opens")
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data["added"] == 1
-        assert data["total"] == 1
+    from types import SimpleNamespace
+    from app.auth import get_current_user as _real_auth
+
+    async def _admin():
+        return SimpleNamespace(id=1, role="admin", is_active=True)
+
+    app.dependency_overrides[_real_auth] = _admin
+    try:
+        with TestClient(app) as client:
+            resp = client.post("/api/settings/add-opens")
+    finally:
+        app.dependency_overrides.pop(_real_auth, None)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["added"] == 1
+    assert data["total"] == 1
 
     # expire the session cache so we read fresh data committed by the endpoint
     session.expire_all()

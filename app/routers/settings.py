@@ -42,6 +42,15 @@ from app.schemas import WebhookCreate, WebhookUpdate, WebhookResponse
 from app.webhooks import fire_webhook_event
 from app.ai_classifier import verify_ai_key, get_supported_providers, get_models_for_provider
 from app.tracking import register_pending_domain
+from app.security import validate_webhook_url
+
+
+def _require_safe_webhook_url(url: str) -> str:
+    cleaned = (url or "").strip()
+    error = validate_webhook_url(cleaned, allow_http_localhost=True)
+    if error:
+        raise HTTPException(400, error)
+    return cleaned
 
 log = logging.getLogger("quickly.settings")
 
@@ -82,7 +91,7 @@ async def create_webhook(
     if invalid:
         raise HTTPException(400, f"Invalid event types: {invalid}")
     wh = Webhook(
-        url=payload.url.strip(),
+        url=_require_safe_webhook_url(payload.url),
         secret=payload.secret,
         events=payload.events,
         active=payload.active,
@@ -111,7 +120,7 @@ async def update_webhook(
             raise HTTPException(400, f"Invalid event types: {invalid}")
     for field, value in payload.model_dump(exclude_unset=True).items():
         if field == "url" and value is not None:
-            value = value.strip()
+            value = _require_safe_webhook_url(value)
         setattr(wh, field, value)
     await db.commit()
     await db.refresh(wh)
@@ -669,33 +678,30 @@ async def verify_tracking_domain(domain: str):
     domain = domain.rstrip("/")
 
     target = f"https://{domain}/api/tracking-probe"
+    unsafe = validate_webhook_url(target, allow_http_localhost=False)
+    if unsafe:
+        return {"ok": False, "error": unsafe}
     last_error: str = ""
-    # Try twice: first with strict TLS verification, then without.
-    # The second pass catches cases where Caddy is still provisioning the cert
-    # or the caller is behind a private CA.
-    for verify_ssl in (True, False):
-        try:
-            async with httpx.AsyncClient(
-                timeout=30,
-                follow_redirects=True,
-                verify=verify_ssl,
-            ) as client:
-                resp = await client.get(target)
-            if resp.status_code == 200:
-                data = resp.json()
-                if data.get("ok"):
-                    return {"ok": True}
-                last_error = "Probe endpoint returned unexpected body"
-            else:
-                last_error = f"Probe returned HTTP {resp.status_code}"
-            # Got a real HTTP response — no point retrying without SSL
-            break
-        except httpx.ConnectError as exc:
-            last_error = f"Connection refused or DNS not resolving ({exc})"
-        except httpx.TimeoutException:
-            last_error = "Connection timed out (10 s)"
-        except Exception as exc:
-            last_error = str(exc)
+    try:
+        async with httpx.AsyncClient(
+            timeout=30,
+            follow_redirects=False,
+            verify=True,
+        ) as client:
+            resp = await client.get(target)
+        if resp.status_code == 200:
+            data = resp.json()
+            if data.get("ok"):
+                return {"ok": True}
+            last_error = "Probe endpoint returned unexpected body"
+        else:
+            last_error = f"Probe returned HTTP {resp.status_code}"
+    except httpx.ConnectError as exc:
+        last_error = f"Connection refused or DNS not resolving ({exc})"
+    except httpx.TimeoutException:
+        last_error = "Connection timed out (10 s)"
+    except Exception as exc:
+        last_error = str(exc)
 
     return {"ok": False, "error": last_error}
 

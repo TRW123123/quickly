@@ -133,7 +133,12 @@ class CustomHttpProvider(BaseVerificationProvider):
                 email, UNKNOWN, message="Invalid URL template — must contain {email}"
             )
         url = self.url_template.replace("{email}", email)
-        async with httpx.AsyncClient(follow_redirects=True) as client:
+        from app.security import validate_webhook_url
+
+        unsafe = validate_webhook_url(url, allow_http_localhost=True)
+        if unsafe:
+            return VerificationResult(email, UNKNOWN, message=f"Refused URL: {unsafe}")
+        async with httpx.AsyncClient(follow_redirects=False) as client:
             try:
                 if self.method == "POST":
                     resp = await client.post(url, timeout=15)

@@ -131,25 +131,22 @@ def _probe_tracking_domain(domain: str) -> str:
     if not domain:
         return "error"
     url = f"https://{domain}/api/tracking-probe"
-    for verify_ssl in (True, False):
-        try:
-            with httpx.Client(timeout=15, follow_redirects=True, verify=verify_ssl) as client:
-                resp = client.get(url)
-            if resp.status_code == 200:
-                try:
-                    data = resp.json()
-                    return "ok" if data.get("ok") else "error"
-                except Exception:
-                    return "error"
-            # Non-200 from server — domain reachable but not our server
-            return "error"
-        except httpx.ConnectError:
-            pass  # DNS / connection error: retry without SSL verification
-        except httpx.TimeoutException:
-            return "error"
-        except Exception:
-            pass  # SSL or other error: retry without SSL verification
-    return "error"
+    from app.security import validate_webhook_url
+
+    if validate_webhook_url(url, allow_http_localhost=False):
+        return "error"
+    try:
+        with httpx.Client(timeout=15, follow_redirects=False, verify=True) as client:
+            resp = client.get(url)
+        if resp.status_code == 200:
+            try:
+                data = resp.json()
+                return "ok" if data.get("ok") else "error"
+            except Exception:
+                return "error"
+        return "error"
+    except (httpx.ConnectError, httpx.TimeoutException, Exception):
+        return "error"
 
 
 def _fetch_beacon_health_payload(base_url: str, setup_token: str | None) -> tuple[str, dict | None]:
@@ -159,30 +156,28 @@ def _fetch_beacon_health_payload(base_url: str, setup_token: str | None) -> tupl
     if not base_url or not (setup_token or "").strip():
         return "error", None
     base = base_url.strip().rstrip("/")
+    from app.security import validate_webhook_url
+
+    if validate_webhook_url(base, allow_http_localhost=True):
+        return "error", None
     url = f"{base}/api/v1/health"
     headers = {"Authorization": f"Bearer {setup_token.strip()}"}
-    for verify_ssl in (True, False):
-        try:
-            with httpx.Client(timeout=15, follow_redirects=True, verify=verify_ssl) as client:
-                resp = client.get(url, headers=headers)
-            if resp.status_code == 200:
-                try:
-                    data = resp.json()
-                    if not data.get("ok"):
-                        return "error", None
-                    if not data.get("connected"):
-                        return "error", None
-                    return "ok", data
-                except Exception:
+    try:
+        with httpx.Client(timeout=15, follow_redirects=False, verify=True) as client:
+            resp = client.get(url, headers=headers)
+        if resp.status_code == 200:
+            try:
+                data = resp.json()
+                if not data.get("ok"):
                     return "error", None
-            return "error", None
-        except httpx.ConnectError:
-            pass
-        except httpx.TimeoutException:
-            return "error", None
-        except Exception:
-            pass
-    return "error", None
+                if not data.get("connected"):
+                    return "error", None
+                return "ok", data
+            except Exception:
+                return "error", None
+        return "error", None
+    except (httpx.ConnectError, httpx.TimeoutException, Exception):
+        return "error", None
 
 
 def _beacon_registration_actual(data: dict | None, inbox_id: int) -> int:

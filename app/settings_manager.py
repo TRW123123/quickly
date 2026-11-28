@@ -156,15 +156,18 @@ async def save_setting_to_db(db: AsyncSession, key: str, value: str) -> None:
     """Save a single setting to the database."""
     from sqlalchemy import select
     from app.models import AppSetting
-    
+    from app.security import PlaintextSecret
+
+    stored = PlaintextSecret(value) if key == "quickly_encryption_key" else value
+
     result = await db.execute(select(AppSetting).where(AppSetting.key == key))
     existing = result.scalar_one_or_none()
-    
+
     if existing:
-        existing.value = value
+        existing.value = stored
     else:
-        db.add(AppSetting(key=key, value=value))
-    
+        db.add(AppSetting(key=key, value=stored))
+
     await db.flush()
 
 
@@ -198,12 +201,77 @@ async def reload_settings(db: AsyncSession):
     log.info("Settings reloaded from database")
 
 
+async def _read_raw_setting(db: AsyncSession, key: str) -> str:
+    """Return the on-disk value, skipping EncryptedText decryption."""
+    from sqlalchemy import text
+
+    result = await db.execute(
+        text("SELECT value FROM app_setting WHERE key = :k"),
+        {"k": key},
+    )
+    row = result.first()
+    if row is None or row[0] is None:
+        return ""
+    return str(row[0])
+
+
+async def _bootstrap_encryption(db: AsyncSession) -> None:
+    """Load or create the Fernet key before any other setting is written.
+
+    Priority: ``QUICKLY_ENCRYPTION_KEY`` > plaintext key already in the
+    database > the key this process already loaded > a newly generated key.
+
+    The stored key stays plaintext. Generating a second key after another one
+    is already active would make settings written earlier in the process
+    unreadable, so an active cipher is left in place when the database has no
+    passphrase yet.
+    """
+    import os
+
+    from app.security import decrypt, encryption_is_active, init_encryption
+
+    env_enc = (os.getenv("QUICKLY_ENCRYPTION_KEY") or "").strip()
+    raw = await _read_raw_setting(db, "quickly_encryption_key")
+    if raw.startswith("gAAAAA"):
+        recovered = decrypt(raw)
+        raw = "" if not recovered or recovered == raw or recovered.startswith("gAAAAA") else recovered
+
+    generated = False
+    if env_enc:
+        final = env_enc
+    elif raw:
+        final = raw
+    elif encryption_is_active():
+        final = ""
+    else:
+        from cryptography.fernet import Fernet
+
+        final = Fernet.generate_key().decode()
+        generated = True
+
+    if not final:
+        return
+
+    if raw != final:
+        await save_setting_to_db(db, "quickly_encryption_key", final)
+        await db.commit()
+        if generated:
+            log.info("Auto-generated QUICKLY_ENCRYPTION_KEY and stored in the database.")
+    init_encryption(final)
+
+
 async def initialize_settings(db: AsyncSession):
     """Initialize settings at application startup.
     
     Loads from database if available, otherwise uses defaults.
+    Encryption is bootstrapped first so numeric settings are not read back
+    as ciphertext.
     """
+    await _bootstrap_encryption(db)
     data = await load_settings_from_db(db)
+    # The bootstrap passphrase is not an operator setting. Leaving it in `data`
+    # would make a brand-new database look populated and skip the defaults.
+    data.pop("quickly_encryption_key", None)
     
     if not data:
         # First run - save defaults to database
@@ -264,8 +332,13 @@ async def _ensure_secrets(db: AsyncSession) -> None:
     import os as _os
     import secrets as _secrets
 
+    # CLI tools call this without ``initialize_settings``. Load the Fernet key
+    # first so EncryptedText columns (SMTP passwords, tokens) decrypt.
+    await _bootstrap_encryption(db)
+
     # Fresh snapshot so we see anything written by initialize_settings above.
     data = await load_settings_from_db(db)
+    data.pop("quickly_encryption_key", None)
     changed = False
 
     # ------------------------------------------------------------------ #
@@ -293,34 +366,12 @@ async def _ensure_secrets(db: AsyncSession) -> None:
     except Exception:
         log.exception("Failed to reinitialise auth secret key.")
 
-    # ------------------------------------------------------------------ #
-    # 2.  Fernet encryption key (QUICKLY_ENCRYPTION_KEY)                  #
-    # ------------------------------------------------------------------ #
-    env_enc = _os.getenv("QUICKLY_ENCRYPTION_KEY", "")
-    db_enc = data.get("quickly_encryption_key", "")
-
-    if env_enc:
-        final_enc = env_enc
-        if not db_enc:
-            await save_setting_to_db(db, "quickly_encryption_key", env_enc)
-            changed = True
-    elif db_enc:
-        final_enc = db_enc
-    else:
-        from cryptography.fernet import Fernet
-        final_enc = Fernet.generate_key().decode()
-        await save_setting_to_db(db, "quickly_encryption_key", final_enc)
-        changed = True
-        log.info("Auto-generated QUICKLY_ENCRYPTION_KEY and stored in the database.")
-
-    try:
-        from app.security import init_encryption
-        init_encryption(final_enc)
-    except Exception:
-        log.exception("Failed to reinitialise Fernet encryption.")
+    # Fernet is bootstrapped in ``_bootstrap_encryption`` before this function
+    # reads settings. Doing it here used to replace the active key and then
+    # fail to decrypt values written moments earlier.
 
     # ------------------------------------------------------------------ #
-    # 3.  Gmail push webhook token (GMAIL_PUSH_WEBHOOK_TOKEN)             #
+    # 2.  Gmail push webhook token (GMAIL_PUSH_WEBHOOK_TOKEN)             #
     # ------------------------------------------------------------------ #
     db_token = data.get("gmail_push_webhook_token", "")
     if not db_token:
