@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.database import get_db
 from app.models import GmailAccount, GmailMessage, GmailSyncState, Inbox, Office365Account, Office365Message, SmtpAccount, SmtpMessage
 from app.app_settings import get_office365_oauth_credentials
-from app.sender import SendResult, send_email
+from app.sender import SendFailure, SendResult, _public_graph_error, send_email
 from app.time import utcnow
 from app.unibox import (
     BACKFILL_WINDOW_DAYS,
@@ -327,7 +327,25 @@ async def send_unibox_email(data: UniboxSendRequest, db: AsyncSession = Depends(
         reply_graph_message_id=reply_graph_message_id if provider == "office365" else None,
         smtp_account=smtp_account,
     )
+    if isinstance(send_result, SendFailure):
+        # SendFailure is falsy, so it used to collapse into the generic
+        # "message was not stored" detail and hide the Graph error.
+        detail = _public_graph_error(send_result.message or "", limit=800).strip()
+        if not detail:
+            detail = "Send failed; message was not stored"
+        log.error(
+            "Unibox send failed inbox_id=%s to=%s: %s",
+            data.inbox_id,
+            data.to_email,
+            detail,
+        )
+        raise HTTPException(status_code=502, detail=detail)
     if not send_result:
+        log.error(
+            "Unibox send failed inbox_id=%s to=%s: message was not stored",
+            data.inbox_id,
+            data.to_email,
+        )
         raise HTTPException(status_code=502, detail="Send failed; message was not stored")
 
     if not isinstance(send_result, SendResult):
