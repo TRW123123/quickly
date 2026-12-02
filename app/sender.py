@@ -9,6 +9,7 @@ import re
 import traceback
 import urllib.request
 import urllib.error
+import urllib.parse
 from dataclasses import dataclass
 import email.policy
 from datetime import datetime, timedelta
@@ -37,6 +38,7 @@ except Exception:  # pragma: no cover - optional dependency
 
 from app.settings_manager import settings
 from app import time as time_provider
+from app.deliverability import html_to_plain, plaintext_only
 from app.models import GmailAccount, Office365Account, SmtpAccount
 from app.routers.gmail_oauth import refresh_access_token  # needed for token refresh when sending via gmail
 from app.routers.office365_oauth import refresh_access_token as refresh_office365_token
@@ -974,6 +976,64 @@ def _log_office365_call(
         log.warning("Could not write to office365 log file at %s", _O365_LOG_PATH)
 
 
+def _graph_message_url(message_id: str, suffix: str = "") -> str:
+    """URL for one Graph message. The id is percent-encoded.
+
+    Graph ids can contain ``/`` and ``=``. A raw ``/`` would add a path
+    segment, so every id is encoded before it is placed in the URL.
+    """
+    encoded = urllib.parse.quote(message_id, safe="")
+    url = f"https://graph.microsoft.com/v1.0/me/messages/{encoded}"
+    if suffix:
+        return f"{url}/{suffix.lstrip('/')}"
+    return url
+
+
+_BEARER_SECRET_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9\-._~+/=]+")
+_JSON_SECRET_RE = re.compile(
+    r"(?i)(\"(?:access_token|refresh_token|id_token|client_secret|password)\"\s*:\s*\")[^\"]*\""
+)
+_EQ_SECRET_RE = re.compile(
+    r"(?i)\b(access_token|refresh_token|id_token|client_secret|password)\s*=\s*\S+"
+)
+_JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
+
+
+def _redact_secrets(text: str) -> str:
+    """Remove bearer tokens, token fields, and JWTs from a provider error."""
+    cleaned = _BEARER_SECRET_RE.sub("Bearer [redacted]", text or "")
+    cleaned = _JSON_SECRET_RE.sub(lambda m: m.group(1) + '[redacted]"', cleaned)
+    cleaned = _EQ_SECRET_RE.sub(lambda m: f"{m.group(1)}=[redacted]", cleaned)
+    return _JWT_RE.sub("[redacted]", cleaned)
+
+
+def _public_graph_error(err_body: str, *, limit: int = 400) -> str:
+    """Graph error text safe to log and to return from the Unibox API.
+
+    Prefers ``error.code`` and ``error.message`` when the body is Graph JSON.
+    Tokens are stripped either way.
+    """
+    text = _redact_secrets(err_body or "").strip()
+    extracted = text
+    try:
+        data = json.loads(text)
+    except Exception:
+        data = None
+    if isinstance(data, dict):
+        err = data.get("error")
+        if isinstance(err, dict):
+            code = str(err.get("code") or "").strip()
+            message = _redact_secrets(str(err.get("message") or "")).strip()
+            if code and message:
+                extracted = f"{code}: {message}"
+            else:
+                extracted = code or message or extracted
+    extracted = " ".join(extracted.split())
+    if len(extracted) > limit:
+        extracted = extracted[:limit].rstrip()
+    return extracted
+
+
 def _send_via_office365(
     to_email: str,
     subject: str,
@@ -993,12 +1053,18 @@ def _send_via_office365(
     reply_graph_message_id: Optional[str] = None,
     retry_on_auth_fail: bool = True,
 ) -> Optional[SendResult | SendFailure]:
-    """Send one email via Microsoft Graph API using raw MIME format.
+    """Send one email via Microsoft Graph.
 
-    Both send paths (new message and reply) POST or PUT raw MIME so that
-    standard RFC headers — List-Unsubscribe, List-Unsubscribe-Post, In-Reply-To,
-    References, etc. — are transmitted verbatim without any Graph API
-    restriction on header names.
+    New messages (and replies that only have a local surrogate id) use
+    ``sendMail`` with base64 MIME and ``Content-Type: text/plain``, so RFC
+    headers such as List-Unsubscribe are preserved.
+
+    Replies to a real Graph message use ``createReply``, then PATCH the
+    draft's JSON body (plain text or HTML), then ``send``.  ``createReply``
+    is what sets Outlook's conversationIndex, so the reply stays in the same
+    thread.  A raw MIME PUT to the draft ``$value`` endpoint is not a
+    supported way to set that body (Graph returns
+    ``ErrorMimeContentInvalidBase64String``).
     """
     if not office365_account:
         log.error("Office 365 send: no account provided for %s", from_email)
@@ -1021,24 +1087,26 @@ def _send_via_office365(
         and not reply_graph_message_id.startswith("local-")
     )
 
-    # Build the MIME message once — same path as Gmail, so List-Unsubscribe,
-    # List-Unsubscribe-Post, In-Reply-To, References etc. are all set as
-    # normal RFC 2822 headers without any provider-specific workaround.
+    # Fallback RFC Message-ID if SentItems lookup does not return one.
+    # MIME itself is built only for sendMail (below).  Replies do not upload
+    # RFC822; they PATCH a JSON body onto the createReply draft.
     message_id = make_msgid()
-    mime_msg = _build_email_message(
-        to_email=to_email,
-        subject=subject,
-        body=body,
-        from_email=from_email,
-        from_name=from_name,
-        reply_to_msg_id=reply_to_msg_id,
-        references=references,
-        is_html=is_html,
-        message_id=message_id,
-        list_unsubscribe_url=list_unsubscribe_url,
-        list_unsubscribe_one_click=list_unsubscribe_one_click,
-    )
-    raw_mime: bytes = mime_msg.as_bytes()
+    raw_mime: bytes | None = None
+    if not use_reply_api:
+        mime_msg = _build_email_message(
+            to_email=to_email,
+            subject=subject,
+            body=body,
+            from_email=from_email,
+            from_name=from_name,
+            reply_to_msg_id=reply_to_msg_id,
+            references=references,
+            is_html=is_html,
+            message_id=message_id,
+            list_unsubscribe_url=list_unsubscribe_url,
+            list_unsubscribe_one_click=list_unsubscribe_one_click,
+        )
+        raw_mime = mime_msg.as_bytes()
 
     def _do_json(url: str, payload: bytes, method: str = "POST") -> tuple[int, bytes]:
         req = urllib.request.Request(
@@ -1066,46 +1134,91 @@ def _send_via_office365(
         with urllib.request.urlopen(req, timeout=30) as r:
             return r.getcode(), r.read()
 
+    def _delete_orphan_draft(orphan_id: str) -> None:
+        """Drop a reply draft that was created but never sent.
+
+        Graph leaves the createReply draft in Drafts when a later PATCH or
+        send fails.  Delete failures are logged and do not hide the original
+        send error.
+        """
+        req = urllib.request.Request(
+            _graph_message_url(orphan_id),
+            headers={"Authorization": f"Bearer {access_token}"},
+            method="DELETE",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                resp.read()
+            log.info("Deleted orphan Office 365 reply draft %s", orphan_id)
+        except Exception as del_exc:
+            log.warning(
+                "Failed to delete orphan Office 365 reply draft %s: %s",
+                orphan_id,
+                _public_graph_error(str(del_exc)) or str(del_exc)[:300],
+            )
+
     send_time = time_provider.utcnow()
     _log_office365_call(to_email, from_email, subject, conversation_id=conversation_id)
 
+    draft_id: str | None = None
     try:
         if use_reply_api:
-            # ── Graph Reply API (3-step): createReply → upload MIME → send ──
-            # Step 1: create a reply draft so Graph assigns the correct
-            # conversationIndex (the binary Outlook threading blob).
-            create_url = (
-                f"https://graph.microsoft.com/v1.0/me/messages/"
-                f"{reply_graph_message_id}/createReply"
-            )
-            _, create_body = _do_json(create_url, b"{}")
-            draft = json.loads(create_body)
-            draft_id = draft["id"]
-            draft_conv_id = draft.get("conversationId") or conversation_id
-
-            # Step 2: replace the draft content with our full MIME payload.
-            # Using $value with Content-Type: message/rfc822 sets all RFC
-            # headers (including List-Unsubscribe-Post) while the server-side
-            # conversationId / conversationIndex assigned in step 1 are
-            # preserved as message-object properties.
-            _do_mime(
-                f"https://graph.microsoft.com/v1.0/me/messages/{draft_id}/$value",
-                raw_mime,
-                method="PUT",
-                content_type="message/rfc822",
-            )
-
-            # Step 3: send the draft.
-            _do_json(
-                f"https://graph.microsoft.com/v1.0/me/messages/{draft_id}/send",
+            # ── Graph Reply API: createReply → PATCH JSON body → send ──
+            # createReply assigns conversationId / conversationIndex (the
+            # binary Outlook threading blob).  PATCH then sets the exact
+            # body.  Do not PUT /$value: that endpoint is not how a draft's
+            # content is updated, and a raw RFC822 body is rejected with
+            # ErrorMimeContentInvalidBase64String.
+            _, create_body = _do_json(
+                _graph_message_url(reply_graph_message_id or "", "createReply"),
                 b"{}",
             )
+            draft = json.loads(create_body)
+            raw_draft_id = draft.get("id") if isinstance(draft, dict) else None
+            if not raw_draft_id:
+                raise RuntimeError("Office 365 createReply did not return a draft id")
+            draft_id = str(raw_draft_id)
+            draft_conv_id = (
+                draft.get("conversationId") if isinstance(draft, dict) else None
+            ) or conversation_id
 
+            # Same plain-text switch as _build_email_message: when
+            # QUICKLY_PLAINTEXT_ONLY is on (the default), an HTML body is
+            # flattened to text before it is sent.
+            reply_content = body
+            reply_is_html = bool(is_html)
+            if reply_is_html and plaintext_only():
+                reply_content = html_to_plain(_strip_html_document_wrapper(reply_content))
+                reply_is_html = False
+            patch_body: dict[str, Any] = {
+                "body": {
+                    "contentType": "HTML" if reply_is_html else "Text",
+                    "content": reply_content if reply_content is not None else "",
+                },
+            }
+            if to_email:
+                patch_body["toRecipients"] = [
+                    {"emailAddress": {"address": to_email}},
+                ]
+            if subject:
+                patch_body["subject"] = subject
+            _do_json(
+                _graph_message_url(draft_id),
+                json.dumps(patch_body, ensure_ascii=False).encode("utf-8"),
+                method="PATCH",
+            )
+            _do_json(
+                _graph_message_url(draft_id, "send"),
+                b"{}",
+            )
             sent_conversation_id = draft_conv_id
+            # Send succeeded; the item is no longer an orphan draft.
+            draft_id = None
         else:
             # ── sendMail with raw MIME (new conversation / local-surrogate) ──
             # Graph's sendMail MIME endpoint requires Content-Type: text/plain
             # with the request body as base64-encoded MIME (not raw bytes).
+            assert raw_mime is not None
             _do_mime(
                 "https://graph.microsoft.com/v1.0/me/sendMail",
                 base64.b64encode(raw_mime),
@@ -1145,65 +1258,87 @@ def _send_via_office365(
         except Exception:
             pass
         status_code = e.code
+        public_error = _public_graph_error(err_body)
         _log_office365_call(
             to_email, from_email, subject,
             conversation_id=conversation_id,
             status=f"ERROR {status_code}",
-            error=err_body[:500],
+            error=public_error,
         )
-        log.error("Office 365 Graph API error %s: %s", status_code, err_body[:300])
+        log.error("Office 365 Graph API error %s: %s", status_code, public_error)
+
+        refreshed = None
+        if (
+            status_code in (401, 403)
+            and retry_on_auth_fail
+            and office365_account.refresh_token
+        ):
+            _cid = office365_client_id or settings.office365_client_id
+            _csec = office365_client_secret or settings.office365_client_secret
+            _tid = office365_tenant_id or settings.office365_tenant_id
+            refreshed = refresh_office365_token(office365_account, _cid, _csec, _tid)
+            if refreshed:
+                # Nested requests close over access_token, so the orphan-draft
+                # delete and the retry both use the new token.
+                access_token = office365_account.access_token or access_token
+
+        if draft_id:
+            orphan_id = draft_id
+            draft_id = None
+            _delete_orphan_draft(orphan_id)
 
         if status_code == 400:
             return SendFailure(
                 error_type="bounce",
-                message=f"Microsoft rejected the message (400): {err_body[:300]}",
+                message=f"Microsoft rejected the message (400): {public_error}",
             )
         if status_code in (401, 403):
-            if retry_on_auth_fail and office365_account.refresh_token:
-                _cid = office365_client_id or settings.office365_client_id
-                _csec = office365_client_secret or settings.office365_client_secret
-                _tid = office365_tenant_id or settings.office365_tenant_id
-                refreshed = refresh_office365_token(office365_account, _cid, _csec, _tid)
-                if refreshed:
-                    return _send_via_office365(
-                        to_email=to_email,
-                        subject=subject,
-                        body=body,
-                        from_email=from_email,
-                        from_name=from_name,
-                        reply_to_msg_id=reply_to_msg_id,
-                        references=references,
-                        is_html=is_html,
-                        office365_account=office365_account,
-                        conversation_id=conversation_id,
-                        list_unsubscribe_url=list_unsubscribe_url,
-                        list_unsubscribe_one_click=list_unsubscribe_one_click,
-                        office365_client_id=office365_client_id,
-                        office365_client_secret=office365_client_secret,
-                        office365_tenant_id=office365_tenant_id,
-                        reply_graph_message_id=reply_graph_message_id,
-                        retry_on_auth_fail=False,
-                    )
+            if refreshed:
+                return _send_via_office365(
+                    to_email=to_email,
+                    subject=subject,
+                    body=body,
+                    from_email=from_email,
+                    from_name=from_name,
+                    reply_to_msg_id=reply_to_msg_id,
+                    references=references,
+                    is_html=is_html,
+                    office365_account=office365_account,
+                    conversation_id=conversation_id,
+                    list_unsubscribe_url=list_unsubscribe_url,
+                    list_unsubscribe_one_click=list_unsubscribe_one_click,
+                    office365_client_id=office365_client_id,
+                    office365_client_secret=office365_client_secret,
+                    office365_tenant_id=office365_tenant_id,
+                    reply_graph_message_id=reply_graph_message_id,
+                    retry_on_auth_fail=False,
+                )
             err_type = "auth_failed" if status_code == 401 else "permission_denied"
             return SendFailure(
                 error_type=err_type,
-                message=f"Microsoft auth/permission error ({status_code}): {err_body[:300]}",
+                message=f"Microsoft auth/permission error ({status_code}): {public_error}",
             )
         if status_code == 404:
             return SendFailure(
                 error_type="invalid_recipient",
-                message=f"Microsoft 404 — resource not found: {err_body[:300]}",
+                message=f"Microsoft 404 — resource not found: {public_error}",
             )
-        # 429 / 5xx are transient
+        # 429 / 5xx are transient.  The sanitized Graph text is already logged;
+        # returning None keeps campaign retries on this path.
         return None
     except Exception as e:
+        if draft_id:
+            orphan_id = draft_id
+            draft_id = None
+            _delete_orphan_draft(orphan_id)
+        public_error = _public_graph_error(str(e))
         _log_office365_call(
             to_email, from_email, subject,
             conversation_id=conversation_id,
             status="ERROR",
-            error=str(e),
+            error=public_error,
         )
-        log.error("Office 365 Graph API error: %s", e)
+        log.error("Office 365 Graph API error: %s", public_error)
         return None
 
 
