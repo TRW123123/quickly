@@ -155,7 +155,7 @@ async def test_check_results():
     assert "role" in res["kontakt@acme.com"].flags
     assert "role" in res["no-reply@acme.com"].flags
     a = res["max@nomx-a.de"]
-    assert a.status == "valid" and a.flags == ["no_mx"] and a.skip_reason is None
+    assert a.status == "risky" and a.flags == ["no_mx"] and a.skip_reason is None
     d = res["max@dead-domain.de"]
     assert d.status == "invalid" and "no_mx" in d.flags and d.skip_reason == "invalid"
     u = res["max@flaky.de"]
@@ -200,7 +200,7 @@ def _assert_policy(added_emails, session_leads):
     by_email = {l.email: l for l in session_leads}
     assert "max@dead-domain.de" not in by_email and "max@mailinator.com" not in by_email
     assert by_email["info@firma.de"].email_check_flags == "role"
-    assert by_email["info@firma.de"].email_check_status == "valid"
+    assert by_email["info@firma.de"].email_check_status == "risky"  # role address: risky, but still imported (default policy: send)
     assert by_email["max@nomx-a.de"].email_check_flags == "no_mx"
     assert by_email["max@flaky.de"].email_check_status == "unknown"
     assert by_email["max@firma.de"].email_checked_at is not None

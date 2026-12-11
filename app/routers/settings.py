@@ -1303,3 +1303,34 @@ async def test_custom_email_verification(
 
     return {"results": results}
 
+
+
+# ── Pre-send address check (app/send_precheck.py) ────────────────────────────
+
+class _EmailPrecheckSettings(BaseModel):
+    risky_policy: str  # "send" | "skip"
+
+
+@router.get("/email-precheck")
+async def get_email_precheck_settings(db: AsyncSession = Depends(get_db)):
+    """Policy for risky / catch-all addresses at send time (invalid is always skipped)."""
+    from app.app_settings import RISKY_POLICIES, get_email_precheck_risky_policy
+
+    return {
+        "risky_policy": await get_email_precheck_risky_policy(db),
+        "policies": list(RISKY_POLICIES),
+    }
+
+
+@router.put("/email-precheck")
+async def save_email_precheck_settings(
+    payload: _EmailPrecheckSettings, db: AsyncSession = Depends(get_db)
+):
+    from app.app_settings import EMAIL_PRECHECK_RISKY_POLICY, RISKY_POLICIES, put_setting as _put
+
+    policy = (payload.risky_policy or "").strip().lower()
+    if policy not in RISKY_POLICIES:
+        raise HTTPException(status_code=400, detail=f"risky_policy must be one of {list(RISKY_POLICIES)}")
+    await _put(db, EMAIL_PRECHECK_RISKY_POLICY, policy)
+    await db.commit()
+    return {"risky_policy": policy}

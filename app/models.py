@@ -165,11 +165,15 @@ class Lead(Base):
     email_verification_result = Column(JSON, nullable=True, default=None)
     # Detected email hosting provider (e.g. "Google Workspace", "Office 365") via MX lookup
     provider = Column(String(64), nullable=True, default=None, index=True)
-    # Free import-time address check (app/email_check.py): valid | invalid | unknown,
+    # Free import-time address check (app/email_check.py): valid | risky | invalid | catch_all | unknown,
     # flags comma-separated (role, disposable, no_mx, syntax), NULL = never checked.
     email_check_status = Column(String(16), nullable=True, default=None)
     email_check_flags = Column(String(64), nullable=True, default=None)
     email_checked_at = Column(DateTime, nullable=True, default=None)
+    # Why the status was set (e.g. "role address") and a corrected address for typo
+    # domains.  Status is now valid | risky | invalid | catch_all | unknown.
+    email_check_reason = Column(String(255), nullable=True, default=None)
+    email_check_suggestion = Column(String(255), nullable=True, default=None)
     created_at = Column(DateTime, default=_utcnow)
     campaign_leads = relationship("CampaignLead", back_populates="lead", cascade="all, delete-orphan")
     email_logs = relationship("EmailLog", back_populates="lead")
