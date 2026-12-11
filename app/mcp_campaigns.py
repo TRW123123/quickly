@@ -10,6 +10,10 @@ Inbox tools: ``get_reply_thread`` (read the full conversation with a lead) and
 ``approved_by_safak``; every attempt is audited in ``campaign_start_log`` with
 action ``send_reply``).
 
+``update_campaign_inboxes`` changes a campaign's sending inboxes through the same core as
+``PATCH /api/campaigns/{id}`` (``replace_campaign_inboxes``); needs ``approved_by_safak``,
+audited with action ``update_campaign_inboxes``.
+
 Safety rules baked in here:
 - ``create_campaign`` always creates a paused campaign (draft), whatever is passed.
 - ``start_campaign`` / ``resume_campaign`` only act when ``approved_by_safak`` is
@@ -121,7 +125,7 @@ async def _caller_identity(ctx: Context | None, db: AsyncSession) -> dict:
 
 
 def _schedule_global_recalc() -> None:
-    """Rebuild the queue after a pause-state change (same as PATCH /api/campaigns/{id})."""
+    """Rebuild the queue after a pause-state or inbox change (same as PATCH /api/campaigns/{id})."""
     from app.routers.schedule import run_recalculate_all_in_new_session
 
     try:
@@ -1045,6 +1049,166 @@ async def send_reply_core(
             "thread_id": sent.get("thread_id"), "followups_stopped_by": stopped_by}
 
 
+# ---------------------------------------------------------------------------
+# update_campaign_inboxes
+# ---------------------------------------------------------------------------
+
+# Never assign these mailboxes to a campaign (same admin mailbox send_reply refuses).
+_ASSIGN_BLOCKED_INBOXES = _SEND_BLOCKED_INBOXES
+_INBOX_MODES = ("replace", "add")
+
+
+def _inbox_list(inboxes: list[Inbox]) -> list[dict]:
+    return [{"id": i.id, "email": i.email} for i in inboxes]
+
+
+def _audit_inboxes(db: AsyncSession, *, campaign_id, approved, caller: dict, result: str) -> None:
+    """Persist one audit row (``campaign_start_log``, action ``update_campaign_inboxes``) and log it."""
+    result = result[:2000]
+    log.info("MCP update_campaign_inboxes campaign_id=%s approved=%s caller=%s: %s",
+             campaign_id, approved, caller.get("user"), result)
+    db.add(
+        CampaignStartLog(
+            campaign_id=campaign_id if isinstance(campaign_id, int) and not isinstance(campaign_id, bool) else None,
+            action="update_campaign_inboxes",
+            approved_by_safak=approved if isinstance(approved, bool) else None,
+            api_key_id=caller.get("api_key_id"),
+            user=caller.get("user"),
+            result=result,
+        )
+    )
+
+
+async def update_campaign_inboxes_core(
+    db: AsyncSession,
+    campaign_id: Any,
+    inbox_ids: Any,
+    approved_by_safak: Any,
+    dry_run: bool = False,
+    mode: Any = "replace",
+    caller: dict | None = None,
+) -> dict:
+    """Change a campaign's sending inboxes (same write path as PATCH /api/campaigns/{id}).
+
+    ``mode="replace"``: ``inbox_ids`` is the complete new list (order = position).
+    ``mode="add"``: keep the current inboxes and append the given ones not yet assigned.
+    Always writes one audit row. Returns ``{"ok": bool, ...}`` (never raises ToolError);
+    ``recalculation_needed`` tells the caller to schedule the global queue recalculation
+    after committing.
+    """
+    from app.routers.campaigns import replace_campaign_inboxes
+
+    caller = caller or {}
+    prefix = "dry_run " if dry_run else ""
+    state: dict = {"old": None, "new": None}
+
+    def _lists() -> str:
+        return f"old={state['old']} new={state['new']} requested={json.dumps(inbox_ids, default=str)[:300]}"
+
+    def _fail(msg: str) -> dict:
+        _audit_inboxes(db, campaign_id=campaign_id, approved=approved_by_safak, caller=caller,
+                       result=f"{prefix}rejected: {msg} | {_lists()}")
+        return {"ok": False, "dry_run": bool(dry_run), "campaign_id": campaign_id, "error": msg}
+
+    if approved_by_safak is not True:
+        return _fail(f"approved_by_safak must be true (got {json.dumps(approved_by_safak, default=str)})")
+    if not isinstance(campaign_id, int) or isinstance(campaign_id, bool):
+        return _fail("campaign_id must be an integer")
+    mode = mode or "replace"
+    if mode not in _INBOX_MODES:
+        return _fail(f"mode must be one of {list(_INBOX_MODES)}")
+    if not isinstance(inbox_ids, list) or not inbox_ids:
+        return _fail("inbox_ids must be a non-empty list of integers")
+    if any(not isinstance(i, int) or isinstance(i, bool) for i in inbox_ids):
+        return _fail("inbox_ids must contain only integers")
+    dupes = sorted({i for i in inbox_ids if inbox_ids.count(i) > 1})
+    if dupes:
+        return _fail(f"duplicate inbox ids: {dupes}")
+
+    campaign = await db.get(Campaign, campaign_id)
+    if campaign is None:
+        return _fail("campaign not found")
+    current = list(
+        (
+            await db.execute(
+                select(Inbox)
+                .join(CampaignInbox, CampaignInbox.inbox_id == Inbox.id)
+                .where(CampaignInbox.campaign_id == campaign_id)
+                .order_by(CampaignInbox.position, CampaignInbox.inbox_id)
+            )
+        ).scalars()
+    )
+    old_ids = [i.id for i in current]
+    state["old"] = old_ids
+
+    requested = {i.id: i for i in (await db.execute(select(Inbox).where(Inbox.id.in_(inbox_ids)))).scalars()}
+    missing = [i for i in inbox_ids if i not in requested]
+    if missing:
+        return _fail(f"unknown inbox ids: {missing}")
+    blocked = [requested[i].email for i in inbox_ids
+               if (requested[i].email or "").strip().lower() in _ASSIGN_BLOCKED_INBOXES]
+    if blocked:
+        return _fail(f"inbox {', '.join(blocked)} must never be assigned to a campaign")
+    # "Active" = what queue_logic._fetch_campaign_scheduling_data and send_slot_job use:
+    # Inbox.paused is False. Manual pause, deliverability auto-pause and auth failures
+    # (expired OAuth / SMTP login, see app/jobs.py) all set paused=True.
+    inactive = [
+        {"id": i, "email": requested[i].email,
+         "reason": f"auto-paused: {requested[i].auto_pause_reason}" if requested[i].auto_paused_at
+         else "paused (manually or after auth/token failure)"}
+        for i in inbox_ids if requested[i].paused
+    ]
+    if inactive:
+        return _fail(f"inactive (paused) inboxes: {json.dumps(inactive, default=str)}")
+
+    if mode == "add":
+        new_ids = old_ids + [i for i in inbox_ids if i not in old_ids]
+    else:
+        new_ids = list(inbox_ids)
+    state["new"] = new_ids
+    by_id = {i.id: i for i in current} | requested
+    added = [i for i in new_ids if i not in old_ids]
+    removed = [i for i in old_ids if i not in new_ids]
+    changed = new_ids != old_ids  # order counts: position drives slot assignment
+    has_leads = (
+        await db.execute(select(CampaignLead.id).where(CampaignLead.campaign_id == campaign_id).limit(1))
+    ).first() is not None
+    out: dict = {
+        "ok": True,
+        "dry_run": bool(dry_run),
+        "mode": mode,
+        "campaign": {"id": campaign.id, "name": campaign.name,
+                     "status": "paused" if campaign.paused else "active", "paused": bool(campaign.paused)},
+        "current_inboxes": _inbox_list(current),
+        "new_inboxes": _inbox_list([by_id[i] for i in new_ids]),
+        "added": _inbox_list([by_id[i] for i in added]),
+        "removed": _inbox_list([by_id[i] for i in removed]),
+        "changed": changed,
+    }
+    summary = f"old={old_ids} new={new_ids} added={added} removed={removed} mode={mode}"
+    if not changed:
+        _audit_inboxes(db, campaign_id=campaign_id, approved=True, caller=caller,
+                       result=f"{prefix}unchanged: {summary}")
+        out["recalculation_needed"] = False
+        if dry_run:
+            out["would_recalculate"] = False
+        await db.flush()
+        return out
+    if dry_run:
+        _audit_inboxes(db, campaign_id=campaign_id, approved=True, caller=caller,
+                       result=f"dry_run ok: would update {summary} recalc={has_leads}")
+        out.update({"would_recalculate": has_leads, "recalculation_needed": False})
+        await db.flush()
+        return out
+
+    needs_recalc = await replace_campaign_inboxes(db, campaign_id, new_ids)
+    _audit_inboxes(db, campaign_id=campaign_id, approved=True, caller=caller,
+                   result=f"updated: {summary} recalc={needs_recalc}")
+    await db.flush()
+    out["recalculation_needed"] = needs_recalc
+    return out
+
+
 async def pause_campaign_core(db: AsyncSession, campaign_id: int) -> dict:
     campaign = await db.get(Campaign, campaign_id)
     if campaign is None:
@@ -1296,4 +1460,52 @@ async def send_reply(
             await db.rollback()
             log.exception("MCP send_reply failed")
             return _dump({"error": "internal error"})
+    return _dump(data)
+
+
+@leads_mcp.tool()
+async def update_campaign_inboxes(
+    ctx: Context,
+    campaign_id: int,
+    inbox_ids: Annotated[
+        Any,
+        Field(description="Inbox ids (integers, no duplicates). mode=replace: the COMPLETE new list in send "
+                          "order; mode=add: inboxes to append.",
+              json_schema_extra={"type": "array", "items": {"type": "integer"}}),
+    ],
+    approved_by_safak: Annotated[Any, _APPROVAL_FIELD],
+    dry_run: bool = False,
+    mode: Annotated[str, Field(description='"replace" (default) or "add"')] = "replace",
+) -> str:
+    """Change the sending inboxes of a campaign (same as editing inboxes in the UI; PATCH
+    /api/campaigns/{id}). Default mode=replace: inbox_ids is the complete new list, e.g. current
+    [11,13,14,15] + 5,6,10,12 -> inbox_ids=[5,6,10,11,12,13,14,15]. mode=add keeps current inboxes and
+    appends new ones. Requires approved_by_safak=true (also for dry_run). Every id must exist and be
+    active (not paused); the admin mailbox is refused. After a change the queue is rebuilt (if the
+    campaign has leads). Limits/sending behaviour are unchanged. dry_run=true only shows campaign,
+    status, current/new/added/removed inboxes and whether a recalculation would run.
+    Every attempt is logged."""
+    caller: dict = {}
+    async with _adb.AsyncSessionLocal() as db:
+        try:
+            caller = await _caller_identity(ctx, db)
+            data = await update_campaign_inboxes_core(
+                db, campaign_id, inbox_ids, approved_by_safak, bool(dry_run), mode, caller
+            )
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            log.exception("MCP update_campaign_inboxes failed")
+            try:
+                _audit_inboxes(db, campaign_id=campaign_id, approved=approved_by_safak, caller=caller,
+                               result=f"{'dry_run ' if dry_run else ''}error: internal error | "
+                                      f"requested={json.dumps(inbox_ids, default=str)[:300]} mode={mode}")
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                log.exception("MCP update_campaign_inboxes: could not write audit row")
+            return _dump({"ok": False, "campaign_id": campaign_id, "error": "internal error"})
+    if data.get("recalculation_needed"):
+        _schedule_global_recalc()
+        data["recalculation_scheduled"] = True
     return _dump(data)
