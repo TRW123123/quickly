@@ -14,10 +14,25 @@ Three steps, all local or plain DNS:
 3. Flags: disposable domains (bundled list ``app/data/disposable_domains.txt``)
    and role addresses (info@, kontakt@, noreply@ ...).
 
-Policy at import (see ``EmailCheckResult.skip_reason``):
+4. Typos: well-known mistyped freemail domains (gmial.com ...) are flagged
+   ``typo_domain`` with a corrected address as ``suggestion`` (never auto-applied).
+
+Stored status (``Lead.email_check_status``):
+  * ``invalid``   bad syntax, or neither MX nor A/AAAA (domain accepts no mail)
+  * ``risky``     deliverable on paper but likely to bounce / be unwanted: typo
+                  domain, disposable domain, role address (except hiring
+                  mailboxes like jobs@, karriere@, bewerbung@), no MX (A fallback)
+  * ``catch_all`` domain accepts every recipient (only known from an external
+                  verification result; the free check cannot detect it, see
+                  docs/email-precheck.md)
+  * ``unknown``   DNS failed (timeout/SERVFAIL).  Never treated as invalid.
+  * ``valid``     none of the above
+
+Policy at import (see ``EmailCheckResult.skip_reason``, unchanged):
   * invalid syntax, or neither MX nor A/AAAA -> skip, reported as ``invalid``
   * disposable domain                         -> skip, reported as ``disposable``
   * role address                              -> import, flagged ``role``
+Policy at send time: app/send_precheck.py.
 
 This module only does DNS lookups.  It never connects to a mail server and
 never sends anything.
@@ -42,11 +57,17 @@ log = logging.getLogger("quickly.email_check")
 STATUS_VALID = "valid"
 STATUS_INVALID = "invalid"
 STATUS_UNKNOWN = "unknown"
+STATUS_RISKY = "risky"
+STATUS_CATCH_ALL = "catch_all"
+# Statuses the "risky" policy (send / skip) applies to.
+RISKY_STATUSES = frozenset({STATUS_RISKY, STATUS_CATCH_ALL})
 
 FLAG_ROLE = "role"
 FLAG_DISPOSABLE = "disposable"
 FLAG_NO_MX = "no_mx"
 FLAG_SYNTAX = "syntax"
+FLAG_TYPO = "typo_domain"
+FLAG_HIRING = "hiring"  # role mailbox that is WANTED for job applications (jobs@, karriere@ ...)
 
 # Domain lookup outcomes
 DOMAIN_MX = "mx"            # MX record(s) present
@@ -198,6 +219,75 @@ def is_role_address(email_or_local: str) -> bool:
     return _role_key(local) in _ROLE_KEYS
 
 
+# Hiring mailboxes are the target of initiative applications: still flagged
+# ``role`` (so counts stay comparable) but additionally ``hiring`` and never risky.
+HIRING_LOCAL_PARTS: frozenset[str] = frozenset(
+    {
+        "jobs", "job", "karriere", "karrieren", "bewerbung", "bewerbungen",
+        "career", "careers", "recruiting", "recruitment", "recruit", "hr",
+        "personal", "personalabteilung", "ausbildung", "stellen", "stellenangebote",
+        "talent", "talents", "humanresources", "application", "applications",
+        "apply", "bewerber",
+    }
+)
+_HIRING_KEYS = frozenset(re.sub(r"[-_.]", "", r) for r in HIRING_LOCAL_PARTS)
+
+
+def is_hiring_address(email_or_local: str) -> bool:
+    s = normalize_email(email_or_local)
+    local = s.split("@", 1)[0] if "@" in s else s
+    if not local:
+        return False
+    return local.split("+", 1)[0] in HIRING_LOCAL_PARTS or _role_key(local) in _HIRING_KEYS
+
+
+# Mistyped freemail / big-provider domains -> intended domain.  Deliberately a
+# static list (no fuzzy matching): real domains such as gmx.at must never match.
+TYPO_DOMAINS: dict[str, str] = {
+    # gmail
+    "gmial.com": "gmail.com", "gmai.com": "gmail.com", "gmaill.com": "gmail.com",
+    "gamil.com": "gmail.com", "gmali.com": "gmail.com", "gmail.co": "gmail.com",
+    "gmail.con": "gmail.com", "gmail.cm": "gmail.com", "gmail.om": "gmail.com",
+    "gnail.com": "gmail.com", "gmeil.com": "gmail.com",
+    "gimail.com": "gmail.com", "gmailcom.com": "gmail.com", "googlemail.con": "googlemail.com",
+    # gmx
+    "gmx.dee": "gmx.de", "gmx.ed": "gmx.de", "gmx.d": "gmx.de", "gmx.con": "gmx.de",
+    "gmx.nett": "gmx.net", "gmx.ne": "gmx.net", "gmx.et": "gmx.net", "gxm.de": "gmx.de",
+    "gmz.de": "gmx.de",
+    # web.de
+    "web.dee": "web.de", "web.d": "web.de", "web.ed": "web.de", "wbe.de": "web.de",
+    "web.con": "web.de", "webde.de": "web.de",
+    # t-online
+    "t-onlien.de": "t-online.de", "t-oline.de": "t-online.de", "t-onine.de": "t-online.de",
+    "tonline.de": "t-online.de", "t-online.dee": "t-online.de", "t-online.ed": "t-online.de",
+    "t-online.con": "t-online.de",
+    # hotmail / outlook / live
+    "hotmial.com": "hotmail.com", "hotmai.com": "hotmail.com", "hotmal.com": "hotmail.com",
+    "hotmail.con": "hotmail.com", "hotmail.co": "hotmail.com", "hotmil.com": "hotmail.com",
+    "homail.com": "hotmail.com", "hotmail.dee": "hotmail.de", "hotmail.ed": "hotmail.de",
+    "outlok.com": "outlook.com", "outloo.com": "outlook.com", "outlook.con": "outlook.com",
+    "outlook.co": "outlook.com", "outlook.dee": "outlook.de", "outlook.ed": "outlook.de",
+    "outllok.com": "outlook.com", "live.con": "live.com", "live.dee": "live.de",
+    # yahoo
+    "yahooo.com": "yahoo.com", "yaho.com": "yahoo.com", "yahoo.con": "yahoo.com",
+    "yahoo.co": "yahoo.com", "yhoo.com": "yahoo.com", "yahou.com": "yahoo.com",
+    "yahoo.dee": "yahoo.de", "yahho.com": "yahoo.com", "yaoo.com": "yahoo.com",
+    # icloud / others
+    "iclou.com": "icloud.com", "icloud.con": "icloud.com", "iclod.com": "icloud.com",
+    "icoud.com": "icloud.com", "freenet.dee": "freenet.de", "freent.de": "freenet.de",
+    "aol.con": "aol.com", "protonmail.con": "protonmail.com", "proton.con": "proton.me",
+    "online.dee": "online.de", "arcor.dee": "arcor.de", "posteo.dee": "posteo.de",
+    "mail.dee": "mail.de", "1und1.dee": "1und1.de",
+}
+
+
+def typo_correction(email_or_domain: str) -> str | None:
+    """Corrected domain (``gmail.com``) for a known typo domain, else None."""
+    s = normalize_email(email_or_domain)
+    domain = s.rsplit("@", 1)[1] if "@" in s else s
+    return TYPO_DOMAINS.get(domain.rstrip("."))
+
+
 # ── DNS ──────────────────────────────────────────────────────────────────────
 _cache: dict[str, tuple[str, float]] = {}
 
@@ -281,6 +371,7 @@ class EmailCheckResult:
     status: str
     flags: list[str] = field(default_factory=list)
     reason: str = ""
+    suggestion: str | None = None  # corrected address for typo domains
 
     @property
     def skip_reason(self) -> str | None:
@@ -297,6 +388,7 @@ class EmailCheckResult:
             "status": self.status,
             "flags": list(self.flags),
             "reason": self.reason,
+            "suggestion": self.suggestion,
             "import": self.skip_reason is None,
         }
 
@@ -307,16 +399,32 @@ def _evaluate(email: str, domain_result: str | None) -> EmailCheckResult:
         return EmailCheckResult(e, STATUS_INVALID, [FLAG_SYNTAX], "invalid syntax")
     local, domain = split_email(e)  # type: ignore[misc]
     flags: list[str] = []
+    risky: list[str] = []  # reasons that make the address "risky"
+    suggestion: str | None = None
     if is_role_address(local):
         flags.append(FLAG_ROLE)
+        if is_hiring_address(local):
+            flags.append(FLAG_HIRING)  # wanted for applications: not risky
+        else:
+            risky.append("role address")
     if is_disposable_domain(domain):
         flags.append(FLAG_DISPOSABLE)
+        risky.append("disposable domain")
+    fixed = typo_correction(domain)
+    if fixed:
+        flags.append(FLAG_TYPO)
+        suggestion = f"{local}@{fixed}"
+        risky.append(f"probable typo, did you mean {suggestion}?")
     if domain_result == DOMAIN_NONE:
         flags.append(FLAG_NO_MX)
-        return EmailCheckResult(e, STATUS_INVALID, flags, "domain accepts no mail (no MX, no A/AAAA)")
+        return EmailCheckResult(
+            e, STATUS_INVALID, flags, "domain accepts no mail (no MX, no A/AAAA)", suggestion
+        )
     if domain_result == DOMAIN_A:
         flags.append(FLAG_NO_MX)
-        return EmailCheckResult(e, STATUS_VALID, flags, "no MX, A record fallback")
+        risky.append("no MX record, A record fallback")
+    if risky:
+        return EmailCheckResult(e, STATUS_RISKY, flags, "; ".join(risky), suggestion)
     if domain_result == DOMAIN_MX:
         return EmailCheckResult(e, STATUS_VALID, flags, "")
     return EmailCheckResult(e, STATUS_UNKNOWN, flags, "DNS lookup failed")
@@ -365,6 +473,8 @@ def apply_to_lead(lead, result: EmailCheckResult, now: datetime | None = None) -
     """Persist a check result on a ``Lead`` row."""
     lead.email_check_status = result.status
     lead.email_check_flags = ",".join(result.flags) if result.flags else None
+    lead.email_check_reason = (result.reason or None) and result.reason[:255]
+    lead.email_check_suggestion = result.suggestion[:255] if result.suggestion else None
     lead.email_checked_at = now or utcnow()
 
 
@@ -372,6 +482,7 @@ def summarize(results: Iterable[EmailCheckResult]) -> dict:
     """Counts and addresses per category, for import responses."""
     buckets: dict[str, list[str]] = {
         "invalid": [], "disposable": [], "role": [], "no_mx": [], "unknown": [],
+        "risky": [], "typo_domain": [],
     }
     for r in results:
         if r.status == STATUS_INVALID:
@@ -384,4 +495,8 @@ def summarize(results: Iterable[EmailCheckResult]) -> dict:
             buckets["no_mx"].append(r.email)
         if r.status == STATUS_UNKNOWN:
             buckets["unknown"].append(r.email)
+        if r.status in RISKY_STATUSES:
+            buckets["risky"].append(r.email)
+        if FLAG_TYPO in r.flags:
+            buckets["typo_domain"].append(r.email)
     return {k: {"count": len(v), "emails": v} for k, v in buckets.items()}

@@ -72,6 +72,21 @@ async def put_setting(db: AsyncSession, key: str, value: str) -> None:
     await db.flush()
 
 
+# Pre-send address check ---------------------------------------------------------
+
+EMAIL_PRECHECK_RISKY_POLICY = "email_precheck_risky_policy"
+RISKY_POLICIES = ("send", "skip")
+
+
+async def get_email_precheck_risky_policy(db: AsyncSession) -> str:
+    """``send`` (default, behaviour unchanged) or ``skip`` for risky / catch-all addresses.
+
+    Clearly invalid addresses are always skipped, whatever this says.
+    """
+    raw = (await get_setting(db, EMAIL_PRECHECK_RISKY_POLICY) or "send").strip().lower()
+    return raw if raw in RISKY_POLICIES else "send"
+
+
 # Google OAuth convenience -----------------------------------------------------
 
 async def get_google_oauth_credentials(db: AsyncSession | None = None) -> tuple[str, str]:
