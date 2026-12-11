@@ -501,8 +501,31 @@ class ReplyInbox(Base):
     classification_source = Column(String(16), nullable=True)
     is_positive = Column(Boolean, nullable=True)
     status = Column(String(16), nullable=False, default="neu", index=True)
+    # Mobile app (app/push.py): set once a push was claimed for this row, so a
+    # reply is announced at most once.  NULL = not announced yet.
+    push_notified_at = Column(DateTime, nullable=True)
+    # Free-text note written from the mobile app.
+    note = Column(Text, nullable=True)
     created_at = Column(DateTime, default=_utcnow, nullable=False)
     updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
+
+
+class PushSubscription(Base):
+    """One Web Push subscription (one device/browser) of a Quickly user.
+
+    ``endpoint`` is unique: re-subscribing the same device updates the row.
+    Rows are deleted automatically when the push service answers 404/410.
+    """
+    __tablename__ = "push_subscription"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, nullable=False, index=True)
+    endpoint = Column(Text, nullable=False, unique=True)
+    p256dh = Column(String(255), nullable=False)
+    auth = Column(String(255), nullable=False)
+    user_agent = Column(String(255), nullable=True)
+    created_at = Column(DateTime, default=_utcnow, nullable=False)
+    last_success_at = Column(DateTime, nullable=True)
+    last_error = Column(Text, nullable=True)
 
 
 class CrmLead(Base):

@@ -1,0 +1,6 @@
+# Signing key and build output of the Android app: never commit
+*.keystore
+*.jks
+build/
+app-release-*.apk
+app-release-*.aab
