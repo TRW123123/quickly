@@ -208,6 +208,14 @@ async def get_unibox_thread(
 
 @router.post("/send")
 async def send_unibox_email(data: UniboxSendRequest, db: AsyncSession = Depends(get_db)):
+    return await perform_unibox_send(data, db)
+
+
+async def perform_unibox_send(data: UniboxSendRequest, db: AsyncSession) -> dict:
+    """Core of ``POST /api/unibox/send`` (shared with the MCP ``send_reply`` tool).
+
+    Raises ``HTTPException`` on failure; commits ``db`` on success.
+    """
     inbox_row = await db.execute(select(Inbox).where(Inbox.id == data.inbox_id))
     inbox = inbox_row.scalar_one_or_none()
     if not inbox:

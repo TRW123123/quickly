@@ -5,6 +5,11 @@ database directly; MCP authentication is already enforced by ``_MCPAuthASGI`` be
 any tool runs. Business logic lives in ``*_core`` functions that take a session so it
 can be tested without an HTTP round trip.
 
+Inbox tools: ``get_reply_thread`` (read the full conversation with a lead) and
+``send_reply`` (answer in the original thread via the Unibox send path; needs
+``approved_by_safak``; every attempt is audited in ``campaign_start_log`` with
+action ``send_reply``).
+
 Safety rules baked in here:
 - ``create_campaign`` always creates a paused campaign (draft), whatever is passed.
 - ``start_campaign`` / ``resume_campaign`` only act when ``approved_by_safak`` is
@@ -22,10 +27,11 @@ import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone
+from email.utils import parseaddr
 from typing import Annotated, Any
 
 from mcp.server.fastmcp import Context
-from pydantic import Field
+from pydantic import Field, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.requests import Request
@@ -558,6 +564,7 @@ async def list_replies_core(
     campaign_id: int | None = None,
     since: str | None = None,
     limit: int = 20,
+    unanswered_only: bool = False,
 ) -> dict:
     limit = max(1, min(int(limit or 20), 200))
     since_dt = _parse_since(since)
@@ -575,9 +582,16 @@ async def list_replies_core(
         stmt = stmt.where(LeadReply.campaign_id == campaign_id)
     if since_dt is not None:
         stmt = stmt.where(LeadReply.replied_at >= since_dt)
-    stmt = stmt.order_by(LeadReply.replied_at.desc(), LeadReply.id.desc()).limit(limit)
+    stmt = stmt.order_by(LeadReply.replied_at.desc(), LeadReply.id.desc())
+    if not unanswered_only:
+        stmt = stmt.limit(limit)
     items = []
     for reply, lead, campaign, cl in (await db.execute(stmt)).all():
+        if unanswered_only:
+            if len(items) >= limit:
+                break
+            if not await _is_unanswered(db, lead, reply):
+                continue
         msg = await _reply_message(db, (lead.email or "").lower(), reply.replied_at)
         items.append(
             {
@@ -592,6 +606,443 @@ async def list_replies_core(
             }
         )
     return {"count": len(items), "replies": items}
+
+
+
+# ---------------------------------------------------------------------------
+# Inbox tools: get_reply_thread / send_reply / unanswered filter
+# ---------------------------------------------------------------------------
+
+# Mailboxes that send_reply must never send from (hard refusal, case-insensitive).
+_SEND_BLOCKED_INBOXES = frozenset({"safaktepecik@stautomatisierung.onmicrosoft.com"})
+_BODY_CAP = 50_000
+_RE_PREFIX = re.compile(r"^\s*(re|aw|antw|sv|vs|fwd?|wg)\s*:", re.IGNORECASE)
+
+
+def _addr(value: str | None) -> str:
+    return (parseaddr(value or "")[1] or (value or "")).strip().lower()
+
+
+def _naive_utc(dt: datetime | None) -> datetime | None:
+    if dt is not None and dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+def _json_addrs(raw: str | None) -> str:
+    try:
+        data = json.loads(raw or "[]")
+        if isinstance(data, list):
+            return ", ".join(str(x) for x in data)
+    except Exception:
+        pass
+    return raw or ""
+
+
+def _cap(text: str | None) -> tuple[str, bool]:
+    text = text or ""
+    return (text[:_BODY_CAP], True) if len(text) > _BODY_CAP else (text, False)
+
+
+async def _lead_thread_messages(db: AsyncSession, lead: Lead) -> dict:
+    """Merge everything known about the conversation(s) with ``lead``, oldest first.
+
+    Sources: our campaign mails (``email_log``), plus the provider mirrors (Gmail / Office 365
+    / SMTP) for every thread that holds a campaign mail or a message from the lead. Read-only.
+    Returns ``{"messages": [...], "threads": {(inbox_id, thread_id): {...}}}``; each message has a
+    private ``_dt`` (naive UTC datetime) used for sorting/comparison.
+    """
+    from app.unibox import _strip_html_tags
+
+    email = (lead.email or "").strip().lower()
+    logs = (
+        await db.execute(select(EmailLog).where(EmailLog.lead_id == lead.id).order_by(EmailLog.sent_at, EmailLog.id))
+    ).scalars().all()
+    campaign_names = {
+        c.id: c.name
+        for c in (await db.execute(select(Campaign).where(Campaign.id.in_({l.campaign_id for l in logs} or {0})))).scalars()
+    }
+    log_by_rfc = {l.message_id: l for l in logs if l.message_id}
+    thread_campaign: dict[tuple[int, str], int] = {}
+    keys: set[tuple[int, str]] = set()
+    for l in logs:
+        if l.inbox_id and l.thread_id:
+            keys.add((l.inbox_id, l.thread_id))
+            thread_campaign.setdefault((l.inbox_id, l.thread_id), l.campaign_id)
+
+    pat = f"%{email}%"
+    for iid, tid in (
+        await db.execute(
+            select(Office365Message.inbox_id, Office365Message.conversation_id).where(
+                func.lower(Office365Message.from_address).like(pat)
+            )
+        )
+    ).all():
+        keys.add((iid, tid))
+    for iid, tid in (
+        await db.execute(
+            select(SmtpMessage.inbox_id, SmtpMessage.thread_key).where(
+                func.lower(SmtpMessage.from_address).like(pat), SmtpMessage.direction == "received"
+            )
+        )
+    ).all():
+        keys.add((iid, tid))
+    for iid, tid, hj in (
+        await db.execute(
+            select(GmailMessage.inbox_id, GmailMessage.thread_id, GmailMessage.headers_json).where(
+                func.lower(GmailMessage.headers_json).like(pat)
+            )
+        )
+    ).all():
+        if email in _addr(_gmail_header(hj, "from")):
+            keys.add((iid, tid))
+
+    inbox_ids = {k[0] for k in keys} | {l.inbox_id for l in logs if l.inbox_id}
+    inboxes = {
+        i.id: i for i in (await db.execute(select(Inbox).where(Inbox.id.in_(inbox_ids or {0})))).scalars()
+    }
+
+    out: list[dict] = []
+
+    def _add(*, inbox_id, thread_id, provider, pmid, dt, frm, to, subject, body, complete, rfc, irt, refs):
+        inbox = inboxes.get(inbox_id)
+        inbox_email = (inbox.email or "").lower() if inbox else ""
+        sender = _addr(frm)
+        lg = log_by_rfc.get(rfc) if rfc else None
+        if sender == email:
+            direction, kind = "inbound", "lead_reply"
+        elif sender and sender == inbox_email:
+            direction, kind = "outbound", ("campaign" if lg else "manual_reply")
+        else:
+            direction, kind = "other", "other"
+        cid = lg.campaign_id if lg else thread_campaign.get((inbox_id, thread_id))
+        body_text, truncated = _cap(body)
+        out.append(
+            {
+                "_dt": _naive_utc(dt),
+                "direction": direction,
+                "kind": kind,
+                "date": _naive_utc(dt),
+                "from": frm or "",
+                "to": to or "",
+                "subject": subject or "",
+                "body": body_text,
+                "body_truncated": truncated,
+                "body_complete": bool(complete),
+                "message_id": rfc or None,
+                "in_reply_to": irt or None,
+                "references": refs or None,
+                "provider": provider,
+                "provider_message_id": pmid,
+                "thread_id": thread_id,
+                "inbox_id": inbox_id,
+                "inbox_email": inbox.email if inbox else None,
+                "campaign": {"id": cid, "name": campaign_names.get(cid)} if cid else None,
+            }
+        )
+
+    for inbox_id, thread_id in sorted(keys):
+        inbox = inboxes.get(inbox_id)
+        provider = (inbox.provider if inbox else None) or "gmail"
+        if provider == "office365":
+            rows = (
+                await db.execute(
+                    select(Office365Message).where(
+                        Office365Message.inbox_id == inbox_id, Office365Message.conversation_id == thread_id
+                    )
+                )
+            ).scalars().all()
+            for m in rows:
+                plain = m.body_plain or _strip_html_tags(m.body_html or "")
+                _add(inbox_id=inbox_id, thread_id=thread_id, provider=provider, pmid=m.message_id,
+                     dt=m.received_at, frm=m.from_address, to=_json_addrs(m.to_addresses), subject=m.subject,
+                     body=plain, complete=bool(plain), rfc=m.internet_message_id, irt=None, refs=None)
+        elif provider == "smtp":
+            rows = (
+                await db.execute(
+                    select(SmtpMessage).where(SmtpMessage.inbox_id == inbox_id, SmtpMessage.thread_key == thread_id)
+                )
+            ).scalars().all()
+            for m in rows:
+                plain = m.body_plain or _strip_html_tags(m.body_html or "")
+                _add(inbox_id=inbox_id, thread_id=thread_id, provider=provider, pmid=m.message_id,
+                     dt=m.received_at, frm=m.from_address, to=_json_addrs(m.to_addresses), subject=m.subject,
+                     body=plain, complete=bool(plain), rfc=m.rfc_message_id, irt=m.in_reply_to, refs=None)
+        else:
+            rows = (
+                await db.execute(
+                    select(GmailMessage).where(GmailMessage.inbox_id == inbox_id, GmailMessage.thread_id == thread_id)
+                )
+            ).scalars().all()
+            for m in rows:
+                hj = m.headers_json or "[]"
+                fetched = bool(m.body_fetched and (m.body_plain or "").strip())
+                _add(inbox_id=inbox_id, thread_id=thread_id, provider="gmail", pmid=m.message_id,
+                     dt=datetime.fromtimestamp(m.internal_date / 1000, timezone.utc) if m.internal_date else None,
+                     frm=_gmail_header(hj, "from"), to=_gmail_header(hj, "to"), subject=_gmail_header(hj, "subject"),
+                     body=m.body_plain if fetched else (m.snippet or ""), complete=fetched,
+                     rfc=_gmail_header(hj, "message-id"), irt=_gmail_header(hj, "in-reply-to"),
+                     refs=_gmail_header(hj, "references"))
+
+    # Dedupe by RFC Message-ID (O365 keeps a local-<hash> surrogate next to the synced copy).
+    by_rfc: dict[str, dict] = {}
+    deduped: list[dict] = []
+    for m in out:
+        rfc = m["message_id"]
+        if rfc and rfc in by_rfc:
+            prev = by_rfc[rfc]
+            if str(prev["provider_message_id"]).startswith("local-") and not str(m["provider_message_id"]).startswith("local-"):
+                deduped[deduped.index(prev)] = m
+                by_rfc[rfc] = m
+            continue
+        if rfc:
+            by_rfc[rfc] = m
+        deduped.append(m)
+    out = deduped
+
+    # Campaign mails not (yet) mirrored in the provider tables.
+    for l in logs:
+        if l.message_id and l.message_id in by_rfc:
+            continue
+        inbox = inboxes.get(l.inbox_id)
+        body_text, truncated = _cap(l.body)
+        out.append(
+            {
+                "_dt": _naive_utc(l.sent_at), "direction": "outbound", "kind": "campaign",
+                "date": _naive_utc(l.sent_at), "from": inbox.email if inbox else "", "to": lead.email,
+                "subject": l.subject or "", "body": body_text, "body_truncated": truncated,
+                "body_complete": l.body is not None, "message_id": l.message_id or None,
+                "in_reply_to": None, "references": None, "provider": inbox.provider if inbox else None,
+                "provider_message_id": None, "thread_id": l.thread_id, "inbox_id": l.inbox_id,
+                "inbox_email": inbox.email if inbox else None,
+                "campaign": {"id": l.campaign_id, "name": campaign_names.get(l.campaign_id)},
+            }
+        )
+
+    out.sort(key=lambda m: (m["_dt"] or datetime.min, m["direction"] != "outbound"))
+    threads = {
+        k: {
+            "inbox_id": k[0],
+            "inbox_email": inboxes[k[0]].email if k[0] in inboxes else None,
+            "provider": (inboxes[k[0]].provider if k[0] in inboxes else None) or "gmail",
+            "thread_id": k[1],
+            "campaign_id": thread_campaign.get(k),
+        }
+        for k in sorted(keys)
+    }
+    return {"messages": out, "threads": threads}
+
+
+def _public_message(m: dict) -> dict:
+    return {k: v for k, v in m.items() if k != "_dt"}
+
+
+async def _is_unanswered(db: AsyncSession, lead: Lead, reply: LeadReply) -> bool:
+    """True if no manual (non-campaign) outbound message follows the lead's latest reply."""
+    msgs = (await _lead_thread_messages(db, lead))["messages"]
+    inbound = [m["_dt"] for m in msgs if m["direction"] == "inbound" and m["_dt"]]
+    ref = max(inbound) if inbound else _naive_utc(reply.replied_at)
+    if ref is None:
+        return True
+    return not any(m["kind"] == "manual_reply" and m["_dt"] and m["_dt"] > ref for m in msgs)
+
+
+async def get_reply_thread_core(
+    db: AsyncSession, reply_id: int | None = None, lead_id: int | None = None
+) -> dict:
+    if reply_id is None and lead_id is None:
+        raise ToolError("provide reply_id or lead_id")
+    replies: list[LeadReply] = []
+    if reply_id is not None:
+        reply = await db.get(LeadReply, int(reply_id))
+        if reply is None:
+            raise ToolError(f"reply {reply_id} not found")
+        if lead_id is not None and int(lead_id) != reply.lead_id:
+            raise ToolError("reply_id does not belong to lead_id")
+        replies = [reply]
+        lead_id = reply.lead_id
+    else:
+        replies = list(
+            (
+                await db.execute(
+                    select(LeadReply).where(LeadReply.lead_id == int(lead_id)).order_by(LeadReply.replied_at, LeadReply.id)
+                )
+            ).scalars()
+        )
+    lead = await db.get(Lead, int(lead_id))
+    if lead is None:
+        raise ToolError(f"lead {lead_id} not found")
+    data = await _lead_thread_messages(db, lead)
+    msgs = data["messages"]
+    if reply_id is not None:
+        cid = replies[0].campaign_id
+        msgs = [m for m in msgs if m["campaign"] is None or m["campaign"]["id"] == cid]
+    camp_names = {
+        c.id: c.name
+        for c in (await db.execute(select(Campaign).where(Campaign.id.in_({r.campaign_id for r in replies} or {0})))).scalars()
+    }
+    return {
+        "lead": {"id": lead.id, "email": lead.email, "name": lead.name or ""},
+        "replies": [
+            {"reply_id": r.id, "replied_at": r.replied_at,
+             "campaign": {"id": r.campaign_id, "name": camp_names.get(r.campaign_id)}}
+            for r in replies
+        ],
+        "threads": list(data["threads"].values()),
+        "message_count": len(msgs),
+        "messages": [_public_message(m) for m in msgs],
+    }
+
+
+def _reply_subject(original: str | None) -> str:
+    original = (original or "").strip()
+    if not original:
+        return "Re:"
+    return original if _RE_PREFIX.match(original) else f"Re: {original}"
+
+
+def _audit_send(db: AsyncSession, *, reply_id, campaign_id, approved, caller: dict, result: str) -> None:
+    """Persist one audit row (``campaign_start_log``, action ``send_reply``) and log it."""
+    result = result[:2000]
+    log.info("MCP send_reply reply_id=%s approved=%s caller=%s: %s", reply_id, approved, caller.get("user"), result)
+    db.add(
+        CampaignStartLog(
+            campaign_id=campaign_id if isinstance(campaign_id, int) else None,
+            action="send_reply",
+            approved_by_safak=approved if isinstance(approved, bool) else None,
+            api_key_id=caller.get("api_key_id"),
+            user=caller.get("user"),
+            result=result,
+        )
+    )
+
+
+def _body_preview(body: Any, n: int = 80) -> str:
+    text = " ".join(str(body or "").split())
+    return f"{text[:n]}{'…' if len(text) > n else ''} ({len(str(body or ''))} chars)"
+
+
+async def send_reply_core(
+    db: AsyncSession,
+    reply_id: Any,
+    body: Any,
+    approved_by_safak: Any,
+    subject: str | None = None,
+    dry_run: bool = False,
+    caller: dict | None = None,
+) -> dict:
+    """Answer a lead reply in the original thread from the same inbox (Unibox send path).
+
+    Always writes one audit row. Returns ``{"ok": bool, ...}`` (never raises ToolError).
+    """
+    from fastapi import HTTPException
+
+    from app.routers.unibox import UniboxSendRequest, perform_unibox_send
+
+    caller = caller or {}
+    approved = approved_by_safak is True
+    camp_id: int | None = None
+    prefix = f"{'dry_run ' if dry_run else ''}"
+
+    def _fail(msg: str) -> dict:
+        _audit_send(db, reply_id=reply_id, campaign_id=camp_id, approved=approved_by_safak, caller=caller,
+                    result=f"{prefix}rejected: {msg} | body={_body_preview(body)}")
+        return {"ok": False, "dry_run": bool(dry_run), "reply_id": reply_id, "error": msg}
+
+    if not approved:
+        return _fail(f"approved_by_safak must be true (got {json.dumps(approved_by_safak, default=str)})")
+    if not isinstance(reply_id, int) or isinstance(reply_id, bool):
+        return _fail("reply_id must be an integer")
+    if not isinstance(body, str) or not body.strip():
+        return _fail("body must be a non-empty string")
+    reply = await db.get(LeadReply, reply_id)
+    if reply is None:
+        return _fail("reply not found")
+    camp_id = reply.campaign_id
+    lead = await db.get(Lead, reply.lead_id)
+    campaign = await db.get(Campaign, reply.campaign_id)
+    if lead is None or not (lead.email or "").strip():
+        return _fail("lead not found or has no email")
+
+    data = await _lead_thread_messages(db, lead)
+    msgs = data["messages"]
+    # Target: newest message from the lead (prefer this reply's campaign), else newest campaign mail.
+    inbound = [m for m in msgs if m["direction"] == "inbound"]
+    pref = [m for m in inbound if m["campaign"] is None or m["campaign"]["id"] == reply.campaign_id]
+    target = (pref or inbound or [None])[-1]
+    if target is None:
+        sent = [m for m in msgs if m["kind"] == "campaign" and m["thread_id"] and m["inbox_id"]
+                and m["campaign"] and m["campaign"]["id"] == reply.campaign_id]
+        target = (sent or [None])[-1]
+    if target is None or not target["inbox_id"] or not target["thread_id"]:
+        return _fail("no thread/inbox found for this reply (nothing synced yet?)")
+
+    inbox = await db.get(Inbox, target["inbox_id"])
+    if inbox is None:
+        return _fail("sending inbox not found")
+    if (inbox.email or "").strip().lower() in _SEND_BLOCKED_INBOXES:
+        return _fail(f"sending from inbox {inbox.email} is blocked")
+
+    final_subject = (subject or "").strip() or _reply_subject(target["subject"])
+    thread_msgs = [m for m in msgs if m["inbox_id"] == inbox.id and m["thread_id"] == target["thread_id"]]
+    latest_rfc = next((m for m in reversed(thread_msgs) if m["message_id"]), None)
+    graph_target = next(
+        (m for m in reversed(thread_msgs)
+         if m["provider_message_id"] and not str(m["provider_message_id"]).startswith("local-")),
+        None,
+    )
+    plan = {
+        "from_inbox": {"id": inbox.id, "email": inbox.email, "provider": inbox.provider or "gmail"},
+        "to": lead.email,
+        "subject": final_subject,
+        "thread_id": target["thread_id"],
+        "in_reply_to": latest_rfc["message_id"] if latest_rfc else None,
+        "references": latest_rfc["message_id"] if latest_rfc and inbox.provider != "office365" else None,
+        "graph_reply_to_message_id": graph_target["provider_message_id"] if graph_target and inbox.provider == "office365" else None,
+        "campaign": {"id": reply.campaign_id, "name": campaign.name if campaign else None},
+        "body_preview": _body_preview(body, 200),
+    }
+    if dry_run:
+        _audit_send(db, reply_id=reply_id, campaign_id=camp_id, approved=True, caller=caller,
+                    result=f"dry_run ok: inbox={inbox.email} to={lead.email} subject={final_subject!r} | body={_body_preview(body)}")
+        return {"ok": True, "dry_run": True, "sent": False, "reply_id": reply_id, "plan": plan}
+
+    try:
+        req = UniboxSendRequest(
+            inbox_id=inbox.id, to_email=lead.email, subject=final_subject, body=body,
+            thread_id=target["thread_id"], is_html=False,
+        )
+    except ValidationError as exc:
+        return _fail(f"invalid request: {exc.errors()[0].get('msg', 'validation error')}")
+    try:
+        sent = await perform_unibox_send(req, db)
+    except HTTPException as exc:
+        return _fail(f"send failed ({exc.status_code}): {str(exc.detail)[:300]}")
+    except Exception:
+        log.exception("MCP send_reply failed")
+        return _fail("send failed (internal error)")
+
+    # Stop automatic follow-ups. stop_on_reply (default true) already skips this lead because the
+    # LeadReply row exists (app/jobs.py send_slot_job, app/campaign_lead_status.py); if the campaign
+    # disabled it, pause the enrollment with the existing sending_paused flag the queue honours.
+    stopped_by = "stop_on_reply"
+    if campaign is not None and not campaign.stop_on_reply:
+        cl = (
+            await db.execute(
+                select(CampaignLead).where(
+                    CampaignLead.lead_id == lead.id, CampaignLead.campaign_id == reply.campaign_id
+                )
+            )
+        ).scalar_one_or_none()
+        if cl is not None:
+            cl.sending_paused = True
+        stopped_by = "sending_paused"
+    _audit_send(db, reply_id=reply_id, campaign_id=camp_id, approved=True, caller=caller,
+                result=f"sent: inbox={inbox.email} to={lead.email} subject={final_subject!r} thread={sent.get('thread_id')} | body={_body_preview(body)}")
+    await db.flush()
+    return {"ok": True, "dry_run": False, "sent": True, "reply_id": reply_id, "plan": plan,
+            "message_id": sent.get("message_id"), "rfc_message_id": sent.get("rfc_message_id"),
+            "thread_id": sent.get("thread_id"), "followups_stopped_by": stopped_by}
 
 
 async def pause_campaign_core(db: AsyncSession, campaign_id: int) -> dict:
@@ -747,10 +1198,26 @@ async def list_replies(
     campaign_id: int | None = None,
     since: str | None = None,
     limit: int = 20,
+    unanswered_only: bool = False,
 ) -> str:
     """Latest replies (newest first) with lead, campaign, date, subject, snippet and AI classification.
-    Filters: campaign_id, since (ISO date/datetime, UTC). limit max 200."""
-    return await _run(list_replies_core, campaign_id, since, limit)
+    Each item's `reply_id` is the id used by get_reply_thread / send_reply.
+    Filters: campaign_id, since (ISO date/datetime, UTC). limit max 200.
+    unanswered_only=true: only replies where no manual (Unibox/send_reply) answer was sent after the
+    lead's latest message."""
+    return await _run(list_replies_core, campaign_id, since, limit, unanswered_only)
+
+
+@leads_mcp.tool()
+async def get_reply_thread(ctx: Context, reply_id: int | None = None, lead_id: int | None = None) -> str:
+    """Full conversation with a lead, oldest first: our campaign mails, the lead's replies and manual
+    (Unibox/send_reply) answers. Per message: direction (inbound/outbound), kind (lead_reply/campaign/
+    manual_reply), date, from, to, subject, body (text; body_complete=false means only the Gmail
+    snippet is synced), message_id / in_reply_to / references (RFC), provider_message_id (Graph/Gmail id),
+    thread_id, inbox_id + inbox_email, campaign.
+    reply_id = the `reply_id` field returned by list_replies (the lead_reply row id); with reply_id the
+    history is limited to that reply's campaign. Alternatively pass lead_id for the lead's whole history."""
+    return await _run(get_reply_thread_core, reply_id, lead_id)
 
 
 @leads_mcp.tool()
@@ -803,3 +1270,30 @@ async def resume_campaign(
     """Resume a paused campaign (paused=false, queue rebuilt). Requires approved_by_safak=true.
     Every attempt is logged."""
     return await _start_tool(ctx, campaign_id, "resume", approved_by_safak)
+
+
+@leads_mcp.tool()
+async def send_reply(
+    ctx: Context,
+    reply_id: int,
+    body: str,
+    approved_by_safak: Annotated[Any, _APPROVAL_FIELD],
+    subject: str | None = None,
+    dry_run: bool = False,
+) -> str:
+    """Answer a lead's reply in the ORIGINAL thread from the same inbox (same path as the Unibox send).
+    reply_id = `reply_id` from list_replies. Requires approved_by_safak=true (anything else is rejected,
+    nothing is sent). subject defaults to "Re: <original subject>". body is plain text.
+    dry_run=true only shows sender inbox, recipient, subject and threading target; sends nothing.
+    Sending from the admin mailbox is refused. After a real send the lead gets no further automatic
+    sequence follow-ups. Every attempt is logged."""
+    async with _adb.AsyncSessionLocal() as db:
+        try:
+            caller = await _caller_identity(ctx, db)
+            data = await send_reply_core(db, reply_id, body, approved_by_safak, subject, bool(dry_run), caller)
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            log.exception("MCP send_reply failed")
+            return _dump({"error": "internal error"})
+    return _dump(data)
