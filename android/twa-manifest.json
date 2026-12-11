@@ -17,8 +17,12 @@
   "appVersion": "1",
   "appVersionCode": 1,
   "minSdkVersion": 24,
-  "signingKey": { "path": "./quickly-release.keystore", "alias": "quickly" },
+  "signingKey": {
+    "path": "./quickly-release.keystore",
+    "alias": "quickly"
+  },
   "fallbackType": "customtabs",
   "orientation": "portrait",
-  "enableSiteSettingsShortcut": false
+  "enableSiteSettingsShortcut": false,
+  "splashScreenFadeOutDuration": 300
 }

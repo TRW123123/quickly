@@ -106,7 +106,11 @@ bubblewrap init --manifest=https://quickly.136.92.29.163.sslip.io/manifest.webma
 bubblewrap build
 ```
 
-Beim ersten Lauf fragt Bubblewrap nach JDK/Android-SDK und lädt sie selbst. Den Schlüsselspeicher (`*.keystore`,
+Stolpersteine beim Bau (Windows): Bubblewrap 1.x verlangt Build-Tools 36.1.0 und im SDK-Ordner einen Ordner `tools`
+(leer anlegen genügt). Fehlt `splashScreenFadeOutDuration` im Manifest, bricht Gradle ab (ist in der Vorlage gesetzt).
+Danach `gradlew assembleRelease`, mit `zipalign` ausrichten und mit `apksigner` signieren.
+
+Beim ersten Lauf fragt Bubblewrap nach JDK/Android-SDK. Den Schlüsselspeicher (`*.keystore`,
 bleibt auf deinem PC, nie ins Repo) und sein Passwort sicher aufbewahren. Dann den Fingerabdruck holen:
 
 ```bash
@@ -167,3 +171,6 @@ zwei in `test_schedule_api`, `test_settings_api`); dieselben 6 schlagen auch auf
   mit Beispieldaten). Bitte beim ersten Durchlauf aufmerksam sein.
 - Push kommt nach dem Abgleich (bis ca. 12 Minuten, meist früher), nicht in der Sekunde der Mail.
 - Antwortentext im Verlauf ist reiner Text (keine Bilder, kein HTML), das ist Absicht.
+
+Die Fingerabdruck-Zeile für die erste, bereits gebaute APK (Schlüssel liegt nur auf Safaks PC):
+`ANDROID_CERT_SHA256=8E:E0:6A:FF:5D:48:16:26:59:DC:F3:1C:94:22:A6:D1:A5:67:EE:5E:8E:C5:9B:48:FB:62:49:AE:52:5B:86:E4`
