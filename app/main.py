@@ -52,9 +52,11 @@ from app.routers import system_health as system_health_router
 from app.routers import analytics as analytics_router
 from app.routers import blocklist as blocklist_router
 from app.routers import reply_inbox as reply_inbox_router
+from app.routers import mobile as mobile_router
 from app.routers import crm_leads as crm_leads_router
 from app.jobs import run_send_job, run_slot_scan_job, last_send_job_run, last_send_job_sent_count, run_telemetry_heartbeat_job
 from app.unibox import queue_sync_for_all_inboxes, run_unibox_sync_job
+from app.push import run_mobile_push_job
 from app.reply_inbox import SYNC_INTERVAL_MINUTES as REPLY_INBOX_INTERVAL_MINUTES, run_reply_inbox_sync_job
 from app.crm_leads import SYNC_INTERVAL_MINUTES as CRM_LEADS_INTERVAL_MINUTES, run_crm_leads_sync_job
 from app import time as time_provider
@@ -134,6 +136,17 @@ async def lifespan(app: FastAPI):
             "interval",
             minutes=REPLY_INBOX_INTERVAL_MINUTES,
             id="sync_reply_inbox",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+        )
+        # Mobile app: announce new replies via Web Push / Telegram (app/push.py).
+        # Runs the same read-only reply-inbox sync first.  Never sends or answers mail.
+        schedule.add_job(
+            run_mobile_push_job,
+            "interval",
+            minutes=2,
+            id="mobile_push",
             replace_existing=True,
             max_instances=1,
             coalesce=True,
@@ -332,6 +345,7 @@ app.include_router(system_health_router.router, dependencies=_auth_deps)
 app.include_router(analytics_router.router, dependencies=_auth_deps)
 app.include_router(blocklist_router.router, dependencies=_auth_deps)
 app.include_router(reply_inbox_router.router, dependencies=_auth_deps)
+app.include_router(mobile_router.router, dependencies=_auth_deps)
 app.include_router(crm_leads_router.router, dependencies=_auth_deps)
 
 # lightweight public utility for MX-based provider detection
@@ -407,6 +421,56 @@ async def darkmode_init_js():
     )
 
 
+# ── PWA / Android app files ─────────────────────────────────────────────────
+# The service worker and manifest must live at fixed root paths.  Only this
+# whitelist is served, so the SPA catch-all never answers them with index.html.
+_PWA_FILES = {
+    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json", "no-cache"),
+    "/sw.js": ("sw.js", "application/javascript", "no-cache"),
+}
+
+
+def _pwa_file_response(name: str, media_type: str, cache: str):
+    path = BASE_DIR / "frontend" / "dist" / name
+    if not path.is_file():
+        raise HTTPException(status_code=404)
+    return FileResponse(str(path), media_type=media_type, headers={"Cache-Control": cache})
+
+
+def _register_pwa_routes() -> None:
+    for url, (name, media_type, cache) in _PWA_FILES.items():
+        async def _handler(_name=name, _mt=media_type, _cache=cache):
+            return _pwa_file_response(_name, _mt, _cache)
+
+        app.add_api_route(url, _handler, methods=["GET"], include_in_schema=False)
+
+
+_register_pwa_routes()
+
+
+@app.get("/.well-known/assetlinks.json", include_in_schema=False)
+async def android_assetlinks():
+    """Digital Asset Links: lets the Android app (Trusted Web Activity) open this site
+    without a browser address bar.  Needs ANDROID_PACKAGE_NAME and ANDROID_CERT_SHA256
+    (the signing certificate of the APK); empty list otherwise."""
+    package = _os.getenv("ANDROID_PACKAGE_NAME", "").strip()
+    prints = [p.strip() for p in _os.getenv("ANDROID_CERT_SHA256", "").split(",") if p.strip()]
+    body = []
+    if package and prints:
+        body.append({
+            "relation": ["delegate_permission/common.handle_all_urls"],
+            "target": {"namespace": "android_app", "package_name": package, "sha256_cert_fingerprints": prints},
+        })
+    return JSONResponse(body, headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/icons/{icon_name}", include_in_schema=False)
+async def pwa_icon(icon_name: str):
+    if not _re_icon.fullmatch(icon_name):
+        raise HTTPException(status_code=404)
+    return _pwa_file_response(f"icons/{icon_name}", "image/png", "public, max-age=86400")
+
+
 @app.get("/", response_class=FileResponse)
 async def index(request: Request):
     # ── Custom tracking domain guard (same logic as the SPA catch-all) ────
@@ -428,6 +492,8 @@ async def index(request: Request):
 
 
 import re as _re
+
+_re_icon = _re.compile(r"[a-z0-9_-]+\.png")
 
 # Reject any path that looks like a probe for sensitive files or a traversal.
 # This ensures scanners get 404 instead of the SPA shell (200), which would

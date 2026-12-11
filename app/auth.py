@@ -45,7 +45,13 @@ if not SECRET_KEY:
 
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
-REFRESH_TOKEN_EXPIRE_DAYS = 7
+# Lifetime of the "stay logged in" cookie.  Each refresh issues a fresh one, so a
+# phone that opens the app at least once in this window never has to log in again.
+# Set QUICKLY_REFRESH_DAYS=90 in .env for a long-lived device session.
+try:
+    REFRESH_TOKEN_EXPIRE_DAYS = max(1, min(int(os.getenv("QUICKLY_REFRESH_DAYS", "7")), 365))
+except ValueError:
+    REFRESH_TOKEN_EXPIRE_DAYS = 7
 
 # ---------------------------------------------------------------------------
 # Password hashing (bcrypt directly – passlib is unmaintained and breaks on bcrypt>=4)

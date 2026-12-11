@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import (
     ACCESS_TOKEN_EXPIRE_MINUTES,
+    REFRESH_TOKEN_EXPIRE_DAYS,
     create_access_token,
     create_refresh_token,
     decode_token,
@@ -346,7 +347,7 @@ async def login(data: LoginRequest, response: Response, db: AsyncSession = Depen
         httponly=True,
         secure=True,
         samesite="lax",
-        max_age=7 * 24 * 60 * 60,  # 7 days
+        max_age=REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
         path="/api/auth",
     )
     # Also set the access token as an httpOnly cookie so logged-in browsers
@@ -391,7 +392,7 @@ async def refresh_token(request: Request, response: Response, db: AsyncSession =
         httponly=True,
         secure=True,
         samesite="lax",
-        max_age=7 * 24 * 60 * 60,
+        max_age=REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
         path="/api/auth",
     )
     # Rotate the access token cookie; clear legacy path="/api" so it cannot shadow the new one

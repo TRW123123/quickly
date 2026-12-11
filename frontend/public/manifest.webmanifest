@@ -1,0 +1,18 @@
+{
+  "name": "Quickly",
+  "short_name": "Quickly",
+  "description": "Antworten auf Kaltmails lesen und beantworten",
+  "id": "/m/replies",
+  "start_url": "/m/replies",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f9fafb",
+  "theme_color": "#14b8a6",
+  "lang": "de",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

@@ -15,6 +15,10 @@ import Leads from './pages/Leads';
 import LeadDetail from './pages/LeadDetail';
 import Notifications from './pages/Notifications';
 import Login from './pages/Login';
+import MobileLayout from './pages/mobile/MobileLayout';
+import MobileReplies from './pages/mobile/MobileReplies';
+import MobileReplyDetail from './pages/mobile/MobileReplyDetail';
+import MobileSettings from './pages/mobile/MobileSettings';
 import { api } from './api';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import SplashScreen from './components/SplashScreen';
@@ -52,6 +56,14 @@ function AppRoutes() {
       <Route path="/login" element={
         user ? <Navigate to="/" replace /> : <Login />
       } />
+      {/* Phone app (installable PWA / Android app): own shell, no desktop sidebar */}
+      <Route path="/m" element={<ProtectedRoute><MobileLayout /></ProtectedRoute>}>
+        <Route index element={<Navigate to="/m/replies" replace />} />
+        <Route path="replies" element={<MobileReplies />} />
+        <Route path="replies/:id" element={<MobileReplyDetail />} />
+        <Route path="settings" element={<MobileSettings />} />
+        <Route path="*" element={<Navigate to="/m/replies" replace />} />
+      </Route>
       <Route path="/*" element={
         <ProtectedRoute>
           <Layout>

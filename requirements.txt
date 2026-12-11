@@ -25,3 +25,4 @@ cryptography>=41.0
 slowapi>=0.1.9
 dnspython>=2.8
 mcp>=1.2,<2  # v1 API (FastMCP); v2 renamed it to MCPServer
+pywebpush>=2.0  # Web Push (mobile app notifications)

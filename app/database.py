@@ -323,6 +323,28 @@ async def _run_migrations(conn) -> None:
         )
     )
 
+    # 2026-12-11: mobile app.  Additive and nullable, so older code ignores it.
+    # Down migration: scripts/migrations/mobile_push_down.sql
+    await conn.execute(
+        text("ALTER TABLE reply_inbox ADD COLUMN IF NOT EXISTS push_notified_at TIMESTAMP WITHOUT TIME ZONE NULL")
+    )
+    await conn.execute(text("ALTER TABLE reply_inbox ADD COLUMN IF NOT EXISTS note TEXT NULL"))
+    # Rows that exist before the app is deployed must never trigger a push.
+    once_push = await conn.execute(
+        text(
+            """
+            INSERT INTO _app_schema_migrations (id)
+            VALUES ('20261211_mobile_push_backfill')
+            ON CONFLICT (id) DO NOTHING
+            RETURNING id
+            """
+        )
+    )
+    if once_push.fetchone() is not None:
+        await conn.execute(
+            text("UPDATE reply_inbox SET push_notified_at = created_at WHERE push_notified_at IS NULL")
+        )
+
     # 2026-11-20: at most one email_log row per sequence step (see
     # ensure_email_log_step_unique_index).  Runs in a SAVEPOINT so an
     # unexpected failure is logged instead of aborting startup.
