@@ -493,6 +493,24 @@ async def delete_campaign(campaign_id: int, db: AsyncSession = Depends(get_db)):
     return {"ok": True}
 
 
+async def replace_campaign_inboxes(db: AsyncSession, campaign_id: int, inbox_ids: List[int]) -> bool:
+    """Replace a campaign's sending inboxes (``campaign_inbox`` rows, order = ``position``).
+
+    Shared by ``PATCH /api/campaigns/{id}`` and the MCP tool ``update_campaign_inboxes``.
+    Does not validate ``inbox_ids`` and does not commit. Returns True when the caller must
+    trigger a global queue recalculation after committing (the campaign has enrolled leads);
+    the recalculation runs globally so other campaigns can use freed capacity too.
+    """
+    await db.execute(delete(CampaignInbox).where(CampaignInbox.campaign_id == campaign_id))
+    await db.flush()
+    for pos, inbox_id in enumerate(inbox_ids):
+        db.add(CampaignInbox(campaign_id=campaign_id, inbox_id=inbox_id, position=pos))
+    await db.flush()
+    log.info("Campaign %s inbox list changed; triggering queue recalculation", campaign_id)
+    cl_res = await db.execute(select(CampaignLead.id).where(CampaignLead.campaign_id == campaign_id))
+    return bool(cl_res.all())
+
+
 @router.patch("/{campaign_id}", response_model=CampaignResponse)
 async def update_campaign(
     campaign_id: int,
@@ -510,18 +528,7 @@ async def update_campaign(
     if data.inbox_ids is not None:
         # if not data.inbox_ids:
         #     raise HTTPException(400, "At least one inbox required")
-        await db.execute(delete(CampaignInbox).where(CampaignInbox.campaign_id == campaign_id))
-        await db.flush()
-        for pos, inbox_id in enumerate(data.inbox_ids):
-            db.add(CampaignInbox(campaign_id=campaign_id, inbox_id=inbox_id, position=pos))
-        await db.flush()
-        # Recalculate queue since inbox assignments changed
-        log.info("Campaign %s inbox list changed; triggering queue recalculation", campaign_id)
-        # gather all campaign lead ids; run full recalculation to ensure
-        # other campaigns can take advantage of capacity changes too
-        cl_res = await db.execute(select(CampaignLead.id).where(CampaignLead.campaign_id == campaign_id))
-        cl_ids = [r[0] for r in cl_res.all()]
-        if cl_ids:
+        if await replace_campaign_inboxes(db, campaign_id, data.inbox_ids):
             needs_global_recalc = True
 
     schedule_changed = False

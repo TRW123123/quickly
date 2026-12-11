@@ -56,10 +56,21 @@ These tools work directly on the database (same auth gate as above) and return J
 | `pause_campaign` | `campaign_id` | Sets `paused=true` and rebuilds the queue. No approval needed. |
 | `start_campaign` | `campaign_id`, **`approved_by_safak`** (required) | Starts a draft/paused campaign. |
 | `resume_campaign` | `campaign_id`, **`approved_by_safak`** (required) | Resumes a paused campaign. |
+| `update_campaign_inboxes` | `campaign_id`, `inbox_ids` (list of integers), **`approved_by_safak`** (required), `dry_run?` (default `false`), `mode?` (`replace` default / `add`) | Changes the campaign's sending inboxes. See below. |
+
+**Changing sending inboxes.** `update_campaign_inboxes` uses the same code path as editing inboxes in the UI (`PATCH /api/campaigns/{id}` → `replace_campaign_inboxes` in `app/routers/campaigns.py`): the campaign's `campaign_inbox` rows are replaced (order = `position`) and, if the campaign has enrolled leads, the global queue recalculation is scheduled (same `run_recalculate_all_in_new_session` as the UI). Per-inbox/per-domain limits and sending behaviour are not touched.
+
+- `mode="replace"` (default): `inbox_ids` is the **complete** new list. Example — campaign 5 sends via 11, 13, 14, 15 and should additionally use 5, 6, 10, 12:
+  `update_campaign_inboxes(campaign_id=5, inbox_ids=[5,6,10,11,12,13,14,15], approved_by_safak=true, dry_run=true)` → check the preview → repeat with `dry_run=false`.
+- `mode="add"`: keeps the current inboxes and appends the given ones that are not assigned yet (e.g. `inbox_ids=[5,6,10,12]`).
+- Requires `approved_by_safak` = JSON `true`, **also for `dry_run`**.
+- Validation (nothing is written on failure): campaign exists; `inbox_ids` is a non-empty list of unique integers; every id exists; every id is active, i.e. `inbox.paused = false` — this is what the queue (`queue_logic._fetch_campaign_scheduling_data`) and the send job use; manual pause, deliverability auto-pause and auth failures (expired OAuth / SMTP login) all set `paused = true`; the admin mailbox `SafakTepecik@STAutomatisierung.onmicrosoft.com` (case-insensitive) is always refused.
+- Result: `campaign` (`id`, `name`, `status`), `current_inboxes`, `new_inboxes`, `added`, `removed` (each `[{id, email}]`), `changed`, `recalculation_needed` / `recalculation_scheduled`; with `dry_run=true` additionally `would_recalculate`. Same list in the same order → `changed: false`, nothing written. Errors: `{"ok": false, "error": "…"}`.
+- Every attempt is audited in `campaign_start_log` with `action = update_campaign_inboxes` and a `result` such as `updated: old=[…] new=[…] added=[…] removed=[…]`, `dry_run ok: …`, `unchanged: …`, `rejected: …`, `error: internal error`.
 
 **Starting a campaign.** Quickly has no separate status column: a campaign sends when `paused=false` (the scheduler and send job skip paused campaigns). `start_campaign` and `resume_campaign` therefore both set `paused=false` and trigger the same global queue recalculation as the UI toggle. `start_campaign` and `resume_campaign` only act when `approved_by_safak` is the JSON boolean `true`; anything else (`false`, `"true"`, `1`, `null`) is rejected without effect. Both also refuse campaigns without sequence steps or without an inbox. Omitting the parameter fails schema validation before the tool runs.
 
-**Audit log.** Every start/resume attempt that reaches the tool — approved or rejected — is written to the table `campaign_start_log` (`campaign_id`, `action` = `start`/`resume`, `approved_by_safak` (`NULL` if a non-boolean was sent), `api_key_id` and `user` of the caller when resolvable, `result` such as `started`, `resumed`, `unchanged: campaign already active`, `rejected: …`, `created_at`).
+**Audit log.** Every start/resume attempt (and every `send_reply` / `update_campaign_inboxes` attempt, with their own `action` values) that reaches the tool — approved or rejected — is written to the table `campaign_start_log` (`campaign_id`, `action` = `start`/`resume`, `approved_by_safak` (`NULL` if a non-boolean was sent), `api_key_id` and `user` of the caller when resolvable, `result` such as `started`, `resumed`, `unchanged: campaign already active`, `rejected: …`, `created_at`).
 
 ### Blocklist
 
