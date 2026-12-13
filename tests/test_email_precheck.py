@@ -1,11 +1,14 @@
 """Pre-send address check (app/email_check.py, app/send_precheck.py) and the
 recheck_campaign_leads MCP tool.  DNS is always mocked; no network, no mail."""
+import inspect
 import json
 
 import pytest
 from sqlalchemy import func, select
 
 import app.email_check as ec
+
+_ORIGINAL_DNS_LOOKUP = inspect.getattr_static(ec, "_dns_lookup")
 from app.app_settings import EMAIL_PRECHECK_RISKY_POLICY, put_setting
 from app.mcp_campaigns import recheck_campaign_leads_core
 from app.mcp_leads import leads_mcp
@@ -45,8 +48,98 @@ async def test_statuses_and_reasons():
     assert r["max@nomx.example"].status == "risky"
     assert r["max@flaky.example"].status == "unknown"  # DNS failure is never invalid
     t = r["max@gmial.com"]
-    assert t.status == "risky" and t.suggestion == "max@gmail.com" and "typo_domain" in t.flags
-    assert r["x@mailinator.com"].status == "risky" and r["x@mailinator.com"].skip_reason == "disposable"
+    assert t.status == "invalid" and t.suggestion == "max@gmail.com" and "typo_domain" in t.flags
+    assert r["x@mailinator.com"].status == "invalid" and r["x@mailinator.com"].skip_reason == "disposable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("local", ["noreply", "no-reply", "No.Reply", "do-not-reply", "postmaster", "abuse", "mailer-daemon", "bounces"])
+async def test_blocked_role_addresses_are_hard_invalid(local):
+    res = await ec.check_email(f"{local}@firma.de")
+    assert res.status == "invalid"
+    assert "role" in res.flags and "blocked_role" in res.flags
+    assert res.skip_reason == "invalid"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad,expected",
+    [
+        ("max@gmal.com", "max@gmail.com"),
+        ("max@gamil.com", "max@gmail.com"),
+        ("max@gmail.cmo", "max@gmail.com"),
+        ("max@gmail.co", "max@gmail.com"),
+        ("max@gmx.fe", "max@gmx.de"),
+        ("max@gxm.de", "max@gmx.de"),
+        ("max@gmxx.de", "max@gmx.de"),
+        ("max@web.fe", "max@web.de"),
+        ("max@wbe.de", "max@web.de"),
+        ("max@webb.de", "max@web.de"),
+        ("max@t-onine.de", "max@t-online.de"),
+        ("max@t-online.fe", "max@t-online.de"),
+        ("max@icluod.com", "max@icloud.com"),
+        ("max@outlok.com", "max@outlook.com"),
+        ("max@outolok.com", "max@outlook.com"),
+        ("max@yaho.com", "max@yahoo.com"),
+        ("max@hotmal.com", "max@hotmail.com"),
+        ("max@frenet.de", "max@freenet.de"),
+        ("max@posto.de", "max@posteo.de"),
+        ("max@posteo.fe", "max@posteo.de"),
+        ("max@protn.me", "max@proton.me"),
+        ("max@proton.ne", "max@proton.me"),
+    ],
+)
+async def test_levenshtein_typo_detection_hard_invalid(bad, expected):
+    res = await ec.check_email(bad)
+    assert res.status == "invalid", (bad, res)
+    assert "typo_domain" in res.flags
+    assert res.suggestion == expected
+
+
+@pytest.mark.asyncio
+async def test_idn_and_punycode_validation():
+    good_idn = await ec.check_email("max@müller.de")
+    good_ace = await ec.check_email("max@xn--mller-kva.de")
+    bad_ace = await ec.check_email("max@xn--invalid---.de")
+    empty_ace = await ec.check_email("max@xn--.de")
+    assert good_idn.status == "valid"
+    assert good_ace.status == "valid"
+    assert bad_ace.status == "invalid" and "syntax" in bad_ace.flags
+    assert empty_ace.status == "invalid" and "syntax" in empty_ace.flags
+
+
+def test_disposable_blocklist_has_community_coverage():
+    lst = ec.disposable_domains()
+    assert len(lst) >= 3000
+    assert "mailinator.com" in lst and "yopmail.com" in lst
+    for safe in ("gmail.com", "gmx.de", "web.de", "t-online.de", "icloud.com", "outlook.com", "posteo.de", "proton.me"):
+        assert safe not in lst
+
+
+@pytest.mark.asyncio
+async def test_null_mx_rfc7505_and_sinkhole_mx_are_invalid(monkeypatch):
+    import dns.asyncresolver
+    import dns.name
+
+    class _MXRec:
+        def __init__(self, pref, host):
+            self.preference = pref
+            self.exchange = dns.name.from_text(host)
+
+    monkeypatch.setattr(ec, "_dns_lookup", _ORIGINAL_DNS_LOOKUP)
+
+    async def _fake_resolve(self, qname, rdtype="A", *a, **k):
+        if str(qname) == "nullmx.example" and rdtype == "MX":
+            return [_MXRec(0, ".")]
+        if str(qname) == "sinkhole.example" and rdtype == "MX":
+            return [_MXRec(10, "localhost.")]
+        return [_MXRec(10, "mx.firma.de.")]
+
+    monkeypatch.setattr(dns.asyncresolver.Resolver, "resolve", _fake_resolve)
+    ec.clear_cache()
+    assert (await ec.check_email("a@nullmx.example")).status == "invalid"
+    assert (await ec.check_email("a@sinkhole.example")).status == "invalid"
+    assert (await ec.check_email("a@firma.de")).status == "valid"
 
 
 @pytest.mark.asyncio
@@ -64,8 +157,12 @@ async def test_role_typo_unknown_domain_combination_is_risky_not_unknown():
 
 @pytest.mark.asyncio
 async def test_real_domains_next_to_typos_untouched():
-    for good in ("a@gmx.at", "a@gmx.ch", "a@gmail.com", "a@web.de"):
-        assert (await ec.check_email(good)).status == "valid"
+    for good in (
+        "a@gmx.at", "a@gmx.ch", "a@gmx.eu", "a@gmx.net", "a@gmail.com", "a@web.de",
+        "a@outlook.de", "a@hotmail.de", "a@yahoo.de", "a@posteo.eu", "a@proton.de",
+        "a@email.com", "a@ymail.com", "a@bmx.de", "a@med.de", "a@poster.de",
+    ):
+        assert (await ec.check_email(good)).status == "valid", good
 
 
 @pytest.mark.asyncio
@@ -119,6 +216,20 @@ async def test_invalid_is_not_sent_but_marked(session, sent):  # noqa: F811
     assert lead.email_check_status == "invalid" and "no mail" in lead.email_check_reason
     assert await _slots(session) == 0
     assert (await session.get(Lead, lead.id)) is not None  # nothing deleted
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_email", ["max@gmial.com", "x@mailinator.com", "noreply@firma.de", "postmaster@firma.de", "abuse@firma.de", "mailer-daemon@firma.de"])
+async def test_typo_disposable_and_blocked_role_never_sent_even_under_default_send_policy(session, sent, bad_email):  # noqa: F811
+    _, slot = await _setup_slot(session, "Hallo")
+    cl, lead = await _lead_and_cl(session, slot, bad_email)
+    await jobs_mod.send_slot_job(slot.id)
+    assert sent == []
+    await session.refresh(cl)
+    await session.refresh(lead)
+    assert cl.sending_paused is True
+    assert lead.email_check_status == "invalid"
+    assert await _slots(session) == 0
 
 
 @pytest.mark.asyncio
@@ -211,9 +322,9 @@ async def test_recheck_dry_run_changes_nothing(session):
     camp, cls = await _campaign_with(session, EMAILS)
     out = await recheck_campaign_leads_core(session, camp.id, True)  # dry_run default true
     assert out["ok"] and out["dry_run"] is True and out["checked"] == 5
-    assert out["counts"] == {"valid": 2, "risky": 2, "catch_all": 0, "invalid": 1, "unknown": 0}
-    assert out["would_pause_sending"] == 1 and out["recalculation_needed"] is False
-    assert any(s.get("suggestion") == "max@gmail.com" for s in out["samples"]["risky"])
+    assert out["counts"] == {"valid": 2, "risky": 1, "catch_all": 0, "invalid": 2, "unknown": 0}
+    assert out["would_pause_sending"] == 2 and out["recalculation_needed"] is False
+    assert any(s.get("suggestion") == "max@gmail.com" for s in out["samples"]["invalid"])
     leads = (await session.execute(select(Lead))).scalars().all()
     assert all(l.email_check_status is None for l in leads)
     assert all(not cl.sending_paused for cl in cls)
@@ -223,19 +334,20 @@ async def test_recheck_dry_run_changes_nothing(session):
 async def test_recheck_apply_pauses_invalid_only_by_default(session):
     camp, cls = await _campaign_with(session, EMAILS)
     out = await recheck_campaign_leads_core(session, camp.id, True, dry_run=False)
-    assert out["ok"] and out["paused_sending"] == 1 and out["recalculation_needed"] is True
+    assert out["ok"] and out["paused_sending"] == 2 and out["recalculation_needed"] is True
     await session.flush()
-    paused = [cl for cl in cls if cl.sending_paused]
-    assert len(paused) == 1 and paused[0].id == cls[2].id
+    paused = {cl.id for cl in cls if cl.sending_paused}
+    assert paused == {cls[2].id, cls[3].id}
     by = {l.email: l for l in (await session.execute(select(Lead))).scalars().all()}
     assert by["x@dead.example"].email_check_status == "invalid"
+    assert by["max@gmial.com"].email_check_status == "invalid"
     assert by["max@gmial.com"].email_check_suggestion == "max@gmail.com"
     assert by["jobs@firma.de"].email_check_status == "valid"
     assert len(by) == 5  # nothing deleted
 
     await put_setting(session, EMAIL_PRECHECK_RISKY_POLICY, "skip")
     out = await recheck_campaign_leads_core(session, camp.id, True, dry_run=False)
-    assert out["paused_sending"] == 2  # the two risky ones; invalid was already paused
+    assert out["paused_sending"] == 1  # the one remaining risky address (info@firma.de)
 
 
 @pytest.mark.asyncio

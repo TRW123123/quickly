@@ -30,9 +30,9 @@ Leads, nicht-importierte Wege (manuell/CRM/UI) wurden nie geprüft.
 | Option | Entscheidung |
 |---|---|
 | MX/A-Lookup mit Cache | vorhanden; jetzt zusätzlich vor jedem Versand genutzt (Cache fängt Wiederholungen ab) |
-| Tippfehler-Domains mit Korrekturvorschlag | **neu**, statische Liste (kein Fuzzy-Match, damit `gmx.at` nie trifft); Status `risky`, Vorschlag wird nie automatisch angewendet |
-| Wegwerf-Domains | vorhanden; jetzt `risky` mit Grund (Import überspringt sie weiter) |
-| Rollenadressen | **neu** als Risiko, mit Ausnahme-Liste für Bewerbungen: `jobs, job, karriere(n), bewerbung(en), career(s), recruiting, recruitment, hr, personal, personalabteilung, ausbildung, stellen, talent, application(s), apply, bewerber` bekommen Flag `role,hiring` und sind **nicht** riskant |
+| Tippfehler-Domains mit Korrekturvorschlag | **neu**, statische Liste + Damerau-Levenshtein-Distanz ≤ 1 auf Top-DACH-/Global-Provider (`gmail.com`, `gmx.de`, `web.de`, `t-online.de`, `icloud.com`, `outlook.com`, `yahoo.com`, `hotmail.com`, `freenet.de`, `posteo.de`, `proton.me`), mit Schutzliste für echte Nachbar-Domains (`gmx.at`, `gmx.ch`, `email.com`, `poster.de` …); Status **`invalid`** (hart geblockt, auch bei Policy `send`), Vorschlag wird nie automatisch angewendet |
+| Wegwerf-Domains | gebündelte Community-Blocklist `disposable-email-domains` (GitHub, >11.000 Domains, Update via `scripts/update_disposable_domains.py`); Status **`invalid`** (hart geblockt bei Import und Versand) |
+| Rollenadressen | **neu** dreigeteilt: (1) unzustellbare/Bounce-Fallen (`noreply@`, `no-reply@`, `postmaster@`, `abuse@`, `mailer-daemon@`, `do-not-reply@`, `bounces@`) → Flag `role,blocked_role`, Status **`invalid`** (hart geblockt); (2) normale Geschäfts-Rollen (`info@`, `kontakt@`, `management@`) → Status `risky`; (3) Bewerbungs-Postfächer (`jobs@`, `karriere@`, `bewerbung@`, `hr@`, …) → Flag `role,hiring`, Status **`valid`** |
 | Bounce-/Sperrliste | war schon global (alle Kampagnen); unverändert, bleibt vor der neuen Prüfung maßgeblich |
 | Catch-all | siehe unten: nur über das Ergebnis der optionalen externen Verifikation |
 | SMTP-RCPT-Probe | **bewusst weggelassen**, siehe unten |
@@ -64,8 +64,8 @@ Ohne SMTP-Probe nicht erkennbar. Der Status `catch_all` wird gesetzt, wenn die e
 
 | Status | Bedeutung |
 |---|---|
-| `invalid` | Syntax falsch oder Domain nimmt keine Mail an (NXDOMAIN, Null-MX, weder MX noch A/AAAA) |
-| `risky` | Tippfehler-Domain, Wegwerf-Domain, Rollenadresse (außer Bewerbungs-Postfächer), kein MX (nur A-Fallback) |
+| `invalid` | Syntax/IDN/Punycode falsch, Domain nimmt keine Mail an (NXDOMAIN, Null-MX RFC 7505 `MX 0 .`, Sinkhole-MX, weder MX noch A/AAAA), Wegwerf-Domain, Tippfehler-Domain oder hart geblockte System-/No-Reply-Rolle (`noreply@`, `postmaster@`, `abuse@`, `mailer-daemon@`) |
+| `risky` | Geschäfts-Rollenadresse (`info@`, `kontakt@`, außer Bewerbungs-Postfächer) oder kein MX (nur A/AAAA-Fallback) |
 | `catch_all` | nur aus externer Verifikation (s. o.) |
 | `unknown` | DNS-Fehler/Timeout. Nie ungültig, wird immer gesendet |
 | `valid` | nichts davon |

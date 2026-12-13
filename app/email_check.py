@@ -1,40 +1,50 @@
-"""Free, self-built address check for lead import (no paid service).
+"""Free, self-built address check for lead import and pre-send (no paid service).
 
-Three steps, all local or plain DNS:
+Four steps, all local or plain DNS:
 
-1. Syntax: a pragmatic RFC 5321/5322 subset (dot-atom local part, LDH domain
-   labels, alphabetic TLD, length limits).  Internationalised domains are
-   accepted when they encode to IDNA.
-2. Domain: MX lookup via dnspython.  Without an MX record the domain's A/AAAA
+1. Syntax & IDN/Punycode: a pragmatic RFC 5321/5322 subset (dot-atom local part,
+   LDH domain labels, alphabetic or xn-- TLD, length limits). Internationalised
+   domains are encoded via IDNA and Punycode labels are round-trip validated.
+2. Domain: MX lookup via dnspython. Without an MX record the domain's A/AAAA
    record is the implicit mail host (RFC 5321 section 5.1), so the address is
-   still deliverable but flagged ``no_mx``.  A "null MX" (RFC 7505, a single
-   ``0 .`` record) or a non-existent domain means the domain accepts no mail.
-   DNS timeouts and server failures are reported as ``unknown`` and never as
-   invalid.  Results are cached per domain.
-3. Flags: disposable domains (bundled list ``app/data/disposable_domains.txt``)
-   and role addresses (info@, kontakt@, noreply@ ...).
-
-4. Typos: well-known mistyped freemail domains (gmial.com ...) are flagged
-   ``typo_domain`` with a corrected address as ``suggestion`` (never auto-applied).
+   still deliverable but flagged ``no_mx``. A "null MX" (RFC 7505, ``MX 0 .``),
+   sinkhole MX (``localhost``/``0.0.0.0``), or a non-existent domain means the
+   domain accepts no mail. DNS timeouts and server failures are reported as
+   ``unknown`` and never as invalid. Results are cached per domain.
+3. Disposable & role flags: bundled community blocklist
+   ``app/data/disposable_domains.txt`` (synced from disposable-email-domains on
+   GitHub via ``scripts/update_disposable_domains.py``) and role addresses.
+   Unmailable system/noreply role addresses (``noreply@``, ``no-reply@``,
+   ``postmaster@``, ``abuse@``, ``mailer-daemon@``, ...) are hard-blocked as
+   ``invalid``. Business role addresses (``info@``, ``kontakt@``) are ``risky``,
+   and hiring addresses (``jobs@``, ``karriere@``, ``bewerbung@``) are ``valid``.
+4. Typos: static typo map + Damerau-Levenshtein distance <= 1 against top DACH
+   and global mail providers (``gmail.com``, ``gmx.de``, ``web.de``,
+   ``t-online.de``, ``icloud.com``, ``outlook.com``, ``yahoo.com``,
+   ``hotmail.com``, ``freenet.de``, ``posteo.de``, ``proton.me``, ...). Flagged
+   ``typo_domain`` with ``suggestion`` (never auto-applied) and hard-blocked as
+   ``invalid``.
 
 Stored status (``Lead.email_check_status``):
-  * ``invalid``   bad syntax, or neither MX nor A/AAAA (domain accepts no mail)
-  * ``risky``     deliverable on paper but likely to bounce / be unwanted: typo
-                  domain, disposable domain, role address (except hiring
-                  mailboxes like jobs@, karriere@, bewerbung@), no MX (A fallback)
+  * ``invalid``   bad syntax/IDN, domain accepts no mail (NXDOMAIN / Null-MX /
+                  neither MX nor A/AAAA), disposable domain, typo domain, or
+                  hard-blocked role address (noreply/postmaster/abuse/daemon)
+  * ``risky``     deliverable on paper but elevated bounce/complaint risk:
+                  business role address (except hiring mailboxes like jobs@,
+                  karriere@, bewerbung@), or no MX (A/AAAA fallback)
   * ``catch_all`` domain accepts every recipient (only known from an external
                   verification result; the free check cannot detect it, see
                   docs/email-precheck.md)
-  * ``unknown``   DNS failed (timeout/SERVFAIL).  Never treated as invalid.
+  * ``unknown``   DNS failed (timeout/SERVFAIL). Never treated as invalid.
   * ``valid``     none of the above
 
-Policy at import (see ``EmailCheckResult.skip_reason``, unchanged):
-  * invalid syntax, or neither MX nor A/AAAA -> skip, reported as ``invalid``
+Policy at import (see ``EmailCheckResult.skip_reason``):
   * disposable domain                         -> skip, reported as ``disposable``
-  * role address                              -> import, flagged ``role``
+  * invalid (syntax, no mail, typo, blocked role) -> skip, reported as ``invalid``
+  * business role address                     -> import, flagged ``role``
 Policy at send time: app/send_precheck.py.
 
-This module only does DNS lookups.  It never connects to a mail server and
+This module only does DNS lookups. It never connects to a mail server and
 never sends anything.
 """
 from __future__ import annotations
@@ -63,6 +73,7 @@ STATUS_CATCH_ALL = "catch_all"
 RISKY_STATUSES = frozenset({STATUS_RISKY, STATUS_CATCH_ALL})
 
 FLAG_ROLE = "role"
+FLAG_BLOCKED_ROLE = "blocked_role"  # noreply/postmaster/abuse/mailer-daemon -> hard-blocked (invalid)
 FLAG_DISPOSABLE = "disposable"
 FLAG_NO_MX = "no_mx"
 FLAG_SYNTAX = "syntax"
@@ -94,10 +105,23 @@ def normalize_email(email: str) -> str:
 
 
 def _ascii_domain(domain: str) -> str | None:
+    d = (domain or "").strip().lower()
+    if not d or any(ch.isspace() or ord(ch) < 32 for ch in d):
+        return None
     try:
-        return domain.encode("idna").decode("ascii").lower()
+        ascii_domain = d.encode("idna").decode("ascii").lower()
     except (UnicodeError, ValueError):
         return None
+    # Round-trip any Punycode (xn--) labels to catch malformed ACE strings.
+    for lbl in ascii_domain.split("."):
+        if lbl.startswith("xn--"):
+            if len(lbl) <= 4:
+                return None
+            try:
+                lbl.encode("ascii").decode("idna")
+            except (UnicodeError, ValueError):
+                return None
+    return ascii_domain
 
 
 def split_email(email: str) -> tuple[str, str] | None:
@@ -154,6 +178,7 @@ def is_disposable_domain(domain: str) -> bool:
     d = (domain or "").strip().lower().rstrip(".")
     if not d:
         return False
+    d = _ascii_domain(d) or d
     lst = disposable_domains()
     if d in lst:
         return True
@@ -206,7 +231,30 @@ def _role_key(local: str) -> str:
     return re.sub(r"[-_.]", "", base)
 
 
-_ROLE_KEYS = frozenset(re.sub(r"[-_.]", "", r) for r in ROLE_LOCAL_PARTS)
+# Unmailable / bounce-trap / complaint-trap system role mailboxes.
+# Hard-blocked as ``invalid`` regardless of ``email_precheck_risky_policy``.
+BLOCKED_ROLE_LOCAL_PARTS: frozenset[str] = frozenset(
+    {
+        "noreply", "no-reply", "donotreply", "do-not-reply", "dontreply",
+        "dont-reply", "postmaster", "abuse", "mailer-daemon", "mailerdaemon",
+        "daemon", "bounce", "bounces", "devnull",
+        "bitbucket", "bit-bucket", "autoreply", "auto-reply", "unattended",
+        "nichtantworten", "nicht-antworten", "keineantwort", "keine-antwort",
+    }
+)
+_BLOCKED_ROLE_KEYS = frozenset(re.sub(r"[-_.]", "", r) for r in BLOCKED_ROLE_LOCAL_PARTS)
+
+_ROLE_KEYS = frozenset(re.sub(r"[-_.]", "", r) for r in ROLE_LOCAL_PARTS) | _BLOCKED_ROLE_KEYS
+
+
+def is_blocked_role_address(email_or_local: str) -> bool:
+    s = normalize_email(email_or_local)
+    local = s.split("@", 1)[0] if "@" in s else s
+    if not local:
+        return False
+    if local.split("+", 1)[0] in BLOCKED_ROLE_LOCAL_PARTS:
+        return True
+    return _role_key(local) in _BLOCKED_ROLE_KEYS
 
 
 def is_role_address(email_or_local: str) -> bool:
@@ -214,7 +262,8 @@ def is_role_address(email_or_local: str) -> bool:
     local = s.split("@", 1)[0] if "@" in s else s
     if not local:
         return False
-    if local.split("+", 1)[0] in ROLE_LOCAL_PARTS:
+    base = local.split("+", 1)[0]
+    if base in ROLE_LOCAL_PARTS or base in BLOCKED_ROLE_LOCAL_PARTS:
         return True
     return _role_key(local) in _ROLE_KEYS
 
@@ -241,22 +290,92 @@ def is_hiring_address(email_or_local: str) -> bool:
     return local.split("+", 1)[0] in HIRING_LOCAL_PARTS or _role_key(local) in _HIRING_KEYS
 
 
-# Mistyped freemail / big-provider domains -> intended domain.  Deliberately a
-# static list (no fuzzy matching): real domains such as gmx.at must never match.
+# Real major global / DACH mail providers and legitimate near-neighbor domains
+# that must NEVER be flagged as typos by Levenshtein distance matching.
+KNOWN_VALID_DOMAINS: frozenset[str] = frozenset(
+    {
+        "gmail.com", "googlemail.com",
+        "gmx.de", "gmx.net", "gmx.at", "gmx.ch", "gmx.com", "gmx.org", "gmx.eu",
+        "gmx.info", "gmx.biz", "gmx.es", "gmx.fr", "gmx.co.uk", "gmx.us", "gmx.li",
+        "web.de", "t-online.de", "t-online.com",
+        "icloud.com", "me.com", "mac.com",
+        "outlook.com", "outlook.de", "outlook.at", "outlook.ch", "outlook.fr",
+        "outlook.es", "outlook.it", "outlook.co.uk",
+        "hotmail.com", "hotmail.de", "hotmail.at", "hotmail.ch", "hotmail.fr",
+        "hotmail.co.uk",
+        "live.com", "live.de", "live.at", "live.ch", "msn.com",
+        "yahoo.com", "yahoo.de", "yahoo.at", "yahoo.ch", "yahoo.fr", "yahoo.co.uk",
+        "ymail.com",
+        "freenet.de",
+        "posteo.de", "posteo.net", "posteo.at", "posteo.ch", "posteo.org",
+        "posteo.eu", "posteo.be", "posteo.se", "posteo.me", "posteo.nl",
+        "posteo.es", "posteo.fr", "posteo.it", "posteo.co.uk",
+        "proton.me", "proton.de", "protonmail.com", "protonmail.ch", "pm.me",
+        "aol.com", "aol.de", "online.de", "arcor.de", "vodafone.de", "telekom.de",
+        "mail.de", "1und1.de", "ionos.de", "strato.de", "mailbox.org",
+        "tutanota.com", "tuta.io", "tuta.com", "fastmail.com", "zoho.com",
+        "zohomail.eu", "bluewin.ch", "aon.at", "chello.at", "magenta.de",
+        "email.com", "email.de", "ok.de",
+        # Legitimate non-provider domains within edit distance 1 of providers
+        "poster.de", "posten.de", "wahoo.com", "ucloud.com", "ecloud.com",
+        "photon.me", "qmail.com",
+    }
+)
+
+# Top DACH + global providers checked with Damerau-Levenshtein distance <= 1.
+# Long distinctive providers (>= 5 char SLD) allow any 1-edit (insert/delete/sub/transpose)
+# on the SLD; short 3-char SLDs (gmx, web) only allow transposition/insertion on SLD
+# to avoid false positives on unrelated real 3-letter German business domains (e.g. bmx.de).
+TOP_PROVIDER_DOMAINS: tuple[str, ...] = (
+    "gmail.com",
+    "googlemail.com",
+    "gmx.de",
+    "gmx.net",
+    "web.de",
+    "t-online.de",
+    "icloud.com",
+    "outlook.com",
+    "outlook.de",
+    "yahoo.com",
+    "yahoo.de",
+    "hotmail.com",
+    "hotmail.de",
+    "freenet.de",
+    "posteo.de",
+    "proton.me",
+    "protonmail.com",
+)
+
+# Real active ccTLDs/gTLDs excluded from same-SLD TLD fuzzy matching so valid
+# regional variants (e.g. outlook.be, hotmail.se, web.com) are not false-flagged.
+# Notorious typo TLDs (.co, .cm, .om, .ne, .et, .con, .cmo, .dee, .ed, .fe, ...)
+# are intentionally NOT in this set and ARE caught.
+_SAFE_ALT_TLDS: frozenset[str] = frozenset(
+    {
+        "at", "ch", "de", "eu", "fr", "es", "it", "nl", "be", "se", "dk",
+        "ie", "uk", "pl", "cz", "no", "fi", "pt", "com", "net", "org", "io",
+        "info", "biz",
+    }
+)
+
+# Mistyped freemail / big-provider domains -> intended domain.
+# Static table covers common multi-edit / special typos; dynamic Damerau-Levenshtein <= 1
+# catches remaining single-edit typos against TOP_PROVIDER_DOMAINS.
 TYPO_DOMAINS: dict[str, str] = {
     # gmail
     "gmial.com": "gmail.com", "gmai.com": "gmail.com", "gmaill.com": "gmail.com",
     "gamil.com": "gmail.com", "gmali.com": "gmail.com", "gmail.co": "gmail.com",
     "gmail.con": "gmail.com", "gmail.cm": "gmail.com", "gmail.om": "gmail.com",
-    "gnail.com": "gmail.com", "gmeil.com": "gmail.com",
+    "gnail.com": "gmail.com", "gmeil.com": "gmail.com", "gmail.cmo": "gmail.com",
     "gimail.com": "gmail.com", "gmailcom.com": "gmail.com", "googlemail.con": "googlemail.com",
     # gmx
     "gmx.dee": "gmx.de", "gmx.ed": "gmx.de", "gmx.d": "gmx.de", "gmx.con": "gmx.de",
+    "gmx.co": "gmx.de", "gmxde.de": "gmx.de",
     "gmx.nett": "gmx.net", "gmx.ne": "gmx.net", "gmx.et": "gmx.net", "gxm.de": "gmx.de",
     "gmz.de": "gmx.de",
     # web.de
     "web.dee": "web.de", "web.d": "web.de", "web.ed": "web.de", "wbe.de": "web.de",
-    "web.con": "web.de", "webde.de": "web.de",
+    "web.con": "web.de", "web.co": "web.de", "webde.de": "web.de",
     # t-online
     "t-onlien.de": "t-online.de", "t-oline.de": "t-online.de", "t-onine.de": "t-online.de",
     "tonline.de": "t-online.de", "t-online.dee": "t-online.de", "t-online.ed": "t-online.de",
@@ -281,11 +400,82 @@ TYPO_DOMAINS: dict[str, str] = {
 }
 
 
+def _damerau_levenshtein_is_1(a: str, b: str) -> bool:
+    """Return True iff the optimal string alignment (Damerau-Levenshtein) distance is 1."""
+    if a == b:
+        return False
+    la, lb = len(a), len(b)
+    if abs(la - lb) > 1:
+        return False
+    if la == lb:
+        diffs = [i for i in range(la) if a[i] != b[i]]
+        if len(diffs) == 1:
+            return True
+        if len(diffs) == 2:
+            i, j = diffs
+            return j == i + 1 and a[i] == b[j] and a[j] == b[i]
+        return False
+    # Insertion or deletion of exactly 1 character
+    short, long_ = (a, b) if la < lb else (b, a)
+    i = j = 0
+    skipped = False
+    while i < len(short) and j < len(long_):
+        if short[i] == long_[j]:
+            i += 1
+            j += 1
+        elif not skipped:
+            skipped = True
+            j += 1
+        else:
+            return False
+    return True
+
+
+def _is_adjacent_transposition(a: str, b: str) -> bool:
+    if len(a) != len(b) or a == b:
+        return False
+    diffs = [i for i in range(len(a)) if a[i] != b[i]]
+    if len(diffs) != 2:
+        return False
+    i, j = diffs
+    return j == i + 1 and a[i] == b[j] and a[j] == b[i]
+
+
+def _is_single_insertion(candidate: str, target: str) -> bool:
+    return len(candidate) == len(target) + 1 and _damerau_levenshtein_is_1(candidate, target)
+
+
 def typo_correction(email_or_domain: str) -> str | None:
-    """Corrected domain (``gmail.com``) for a known typo domain, else None."""
+    """Corrected domain (``gmail.com``) for a typo domain, else None."""
     s = normalize_email(email_or_domain)
-    domain = s.rsplit("@", 1)[1] if "@" in s else s
-    return TYPO_DOMAINS.get(domain.rstrip("."))
+    domain = (s.rsplit("@", 1)[1] if "@" in s else s).rstrip(".")
+    if not domain or domain in KNOWN_VALID_DOMAINS:
+        return None
+    static_hit = TYPO_DOMAINS.get(domain)
+    if static_hit:
+        return static_hit
+
+    parts = domain.split(".")
+    if len(parts) != 2:
+        return None
+    sld, tld = parts
+
+    for target in TOP_PROVIDER_DOMAINS:
+        t_sld, t_tld = target.split(".")
+        # 1. Same TLD, typo in provider SLD
+        if tld == t_tld:
+            if len(t_sld) >= 5:
+                if _damerau_levenshtein_is_1(sld, t_sld):
+                    return target
+            else:
+                # Short 3-char providers (gmx, web): only transposition or extra char
+                # so real unrelated 3-letter German domains (e.g. bmx.de, med.de) stay valid.
+                if _is_adjacent_transposition(sld, t_sld) or _is_single_insertion(sld, t_sld):
+                    return target
+        # 2. Same provider SLD, typo in TLD (excluding known valid alt ccTLDs/gTLDs)
+        elif sld == t_sld and tld not in _SAFE_ALT_TLDS and _damerau_levenshtein_is_1(tld, t_tld):
+            return target
+    return None
 
 
 # ── DNS ──────────────────────────────────────────────────────────────────────
@@ -314,9 +504,12 @@ async def _dns_lookup(domain: str) -> str:
 
     try:
         answer = await resolver.resolve(domain, "MX")
-        hosts = [str(r.exchange).rstrip(".") for r in answer]
-        if hosts and all(h == "" for h in hosts):
-            return DOMAIN_NONE  # null MX (RFC 7505): domain accepts no mail
+        hosts = [str(r.exchange).rstrip(".").lower() for r in answer]
+        # RFC 7505 Null MX (MX 0 .) or sinkhole-only MX targets mean domain accepts no mail.
+        if any(getattr(r, "preference", None) == 0 and str(r.exchange).rstrip(".") == "" for r in answer):
+            return DOMAIN_NONE
+        if hosts and all(h in ("", "localhost", "0.0.0.0", "127.0.0.1") for h in hosts):
+            return DOMAIN_NONE
         return DOMAIN_MX
     except dns.resolver.NXDOMAIN:
         return DOMAIN_NONE
@@ -376,10 +569,10 @@ class EmailCheckResult:
     @property
     def skip_reason(self) -> str | None:
         """Why the import policy skips this address (None = import)."""
-        if self.status == STATUS_INVALID:
-            return "invalid"
         if FLAG_DISPOSABLE in self.flags:
             return "disposable"
+        if self.status == STATUS_INVALID:
+            return "invalid"
         return None
 
     def to_dict(self) -> dict:
@@ -399,9 +592,14 @@ def _evaluate(email: str, domain_result: str | None) -> EmailCheckResult:
         return EmailCheckResult(e, STATUS_INVALID, [FLAG_SYNTAX], "invalid syntax")
     local, domain = split_email(e)  # type: ignore[misc]
     flags: list[str] = []
-    risky: list[str] = []  # reasons that make the address "risky"
+    invalid_reasons: list[str] = []  # hard-blocked regardless of risky_policy
+    risky: list[str] = []            # reasons that make the address "risky"
     suggestion: str | None = None
-    if is_role_address(local):
+    if is_blocked_role_address(local):
+        flags.append(FLAG_ROLE)
+        flags.append(FLAG_BLOCKED_ROLE)
+        invalid_reasons.append("blocked system/noreply role address")
+    elif is_role_address(local):
         flags.append(FLAG_ROLE)
         if is_hiring_address(local):
             flags.append(FLAG_HIRING)  # wanted for applications: not risky
@@ -409,20 +607,20 @@ def _evaluate(email: str, domain_result: str | None) -> EmailCheckResult:
             risky.append("role address")
     if is_disposable_domain(domain):
         flags.append(FLAG_DISPOSABLE)
-        risky.append("disposable domain")
+        invalid_reasons.append("disposable domain")
     fixed = typo_correction(domain)
     if fixed:
         flags.append(FLAG_TYPO)
         suggestion = f"{local}@{fixed}"
-        risky.append(f"probable typo, did you mean {suggestion}?")
+        invalid_reasons.append(f"probable typo, did you mean {suggestion}?")
     if domain_result == DOMAIN_NONE:
         flags.append(FLAG_NO_MX)
-        return EmailCheckResult(
-            e, STATUS_INVALID, flags, "domain accepts no mail (no MX, no A/AAAA)", suggestion
-        )
-    if domain_result == DOMAIN_A:
+        invalid_reasons.append("domain accepts no mail (no MX, no A/AAAA)")
+    elif domain_result == DOMAIN_A:
         flags.append(FLAG_NO_MX)
         risky.append("no MX record, A record fallback")
+    if invalid_reasons:
+        return EmailCheckResult(e, STATUS_INVALID, flags, "; ".join(invalid_reasons), suggestion)
     if risky:
         return EmailCheckResult(e, STATUS_RISKY, flags, "; ".join(risky), suggestion)
     if domain_result == DOMAIN_MX:
@@ -481,16 +679,18 @@ def apply_to_lead(lead, result: EmailCheckResult, now: datetime | None = None) -
 def summarize(results: Iterable[EmailCheckResult]) -> dict:
     """Counts and addresses per category, for import responses."""
     buckets: dict[str, list[str]] = {
-        "invalid": [], "disposable": [], "role": [], "no_mx": [], "unknown": [],
-        "risky": [], "typo_domain": [],
+        "invalid": [], "disposable": [], "role": [], "blocked_role": [],
+        "no_mx": [], "unknown": [], "risky": [], "typo_domain": [],
     }
     for r in results:
-        if r.status == STATUS_INVALID:
+        if r.status == STATUS_INVALID and FLAG_DISPOSABLE not in r.flags:
             buckets["invalid"].append(r.email)
         if FLAG_DISPOSABLE in r.flags:
             buckets["disposable"].append(r.email)
         if FLAG_ROLE in r.flags:
             buckets["role"].append(r.email)
+        if FLAG_BLOCKED_ROLE in r.flags:
+            buckets["blocked_role"].append(r.email)
         if FLAG_NO_MX in r.flags:
             buckets["no_mx"].append(r.email)
         if r.status == STATUS_UNKNOWN:

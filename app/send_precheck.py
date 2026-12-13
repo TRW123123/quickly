@@ -3,9 +3,11 @@
 Builds on the free check in ``app/email_check.py`` (syntax, MX/A with a per-domain
 DNS cache, disposable, typo, role) and decides what the sender does:
 
-* ``invalid``  -> never sent.  The enrollment is marked ``sending_paused`` (the
-  repo's existing "do not send" flag; slots are dropped, nothing is deleted) and
-  the lead keeps ``email_check_status/reason`` so the UI shows why.
+* ``invalid``  -> never sent (syntax/IDN, NXDOMAIN/Null-MX, disposable domain,
+  typo domain, or hard-blocked noreply/postmaster/abuse/mailer-daemon role).
+  The enrollment is marked ``sending_paused`` (the repo's existing "do not send"
+  flag; slots are dropped, nothing is deleted) and the lead keeps
+  ``email_check_status/reason`` so the UI shows why.
 * ``risky`` / ``catch_all`` -> sent by default.  With setting
   ``email_precheck_risky_policy = skip`` they are skipped like ``invalid``.
 * ``unknown`` (DNS timeout / SERVFAIL) -> always sent, never marked invalid.
