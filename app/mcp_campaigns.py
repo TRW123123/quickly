@@ -10,6 +10,9 @@ Inbox tools: ``get_reply_thread`` (read the full conversation with a lead) and
 ``approved_by_safak``; every attempt is audited in ``campaign_start_log`` with
 action ``send_reply``).
 
+``recheck_campaign_leads`` re-runs the free address check on a campaign's open leads (dry_run default true;
+needs ``approved_by_safak``; audited, never deletes).
+
 ``update_campaign_inboxes`` changes a campaign's sending inboxes through the same core as
 ``PATCH /api/campaigns/{id}`` (``replace_campaign_inboxes``); needs ``approved_by_safak``,
 audited with action ``update_campaign_inboxes``.
@@ -1504,6 +1507,166 @@ async def update_campaign_inboxes(
             except Exception:
                 await db.rollback()
                 log.exception("MCP update_campaign_inboxes: could not write audit row")
+            return _dump({"ok": False, "campaign_id": campaign_id, "error": "internal error"})
+    if data.get("recalculation_needed"):
+        _schedule_global_recalc()
+        data["recalculation_scheduled"] = True
+    return _dump(data)
+
+
+# ---------------------------------------------------------------------------
+# recheck_campaign_leads
+# ---------------------------------------------------------------------------
+
+_RECHECK_SAMPLE = 50  # addresses listed per category in the report
+
+
+def _audit_recheck(db: AsyncSession, *, campaign_id, approved, caller: dict, result: str) -> None:
+    result = result[:2000]
+    log.info("MCP recheck_campaign_leads campaign_id=%s approved=%s caller=%s: %s",
+             campaign_id, approved, caller.get("user"), result)
+    db.add(
+        CampaignStartLog(
+            campaign_id=campaign_id if isinstance(campaign_id, int) and not isinstance(campaign_id, bool) else None,
+            action="recheck_campaign_leads",
+            approved_by_safak=approved if isinstance(approved, bool) else None,
+            api_key_id=caller.get("api_key_id"),
+            user=caller.get("user"),
+            result=result,
+        )
+    )
+
+
+async def recheck_campaign_leads_core(
+    db: AsyncSession,
+    campaign_id: Any,
+    approved_by_safak: Any,
+    dry_run: Any = True,
+    caller: dict | None = None,
+) -> dict:
+    """Run the free address check (app/email_check.py) over the open leads of a campaign.
+
+    ``dry_run`` (default true) only reports.  Otherwise the result is stored on each lead
+    (status/flags/reason/suggestion) and enrollments that the send-time rules would skip
+    (invalid always; risky/catch_all when the policy is ``skip``) get ``sending_paused`` and
+    lose their queue slots.  Nothing is deleted; leads that already completed, bounced,
+    unsubscribed or replied-out are left alone.  Always audited.  Returns ``{"ok": bool, ...}``.
+    """
+    from sqlalchemy import delete as _sql_delete
+
+    from app.app_settings import get_email_precheck_risky_policy
+    from app.email_check import apply_to_lead, check_emails
+    from app.models import QueueSlot
+    from app.send_precheck import decide, overlay_known_catch_all
+
+    caller = caller or {}
+    dry = dry_run is not False  # anything but an explicit false stays a dry run
+    prefix = "dry_run " if dry else ""
+
+    def _fail(msg: str) -> dict:
+        _audit_recheck(db, campaign_id=campaign_id, approved=approved_by_safak, caller=caller,
+                       result=f"{prefix}rejected: {msg}")
+        return {"ok": False, "dry_run": dry, "campaign_id": campaign_id, "error": msg}
+
+    if approved_by_safak is not True:
+        return _fail(f"approved_by_safak must be true (got {json.dumps(approved_by_safak, default=str)})")
+    if not isinstance(campaign_id, int) or isinstance(campaign_id, bool):
+        return _fail("campaign_id must be an integer")
+    campaign = await db.get(Campaign, campaign_id)
+    if campaign is None:
+        return _fail("campaign not found")
+
+    rows = (
+        await db.execute(
+            select(CampaignLead, Lead)
+            .join(Lead, Lead.id == CampaignLead.lead_id)
+            .where(
+                CampaignLead.campaign_id == campaign_id,
+                CampaignLead.enrollment_status.in_(("active", "contacted")),
+            )
+            .order_by(CampaignLead.id)
+        )
+    ).all()
+    policy = await get_email_precheck_risky_policy(db)
+    checks = await check_emails(lead.email for _cl, lead in rows)
+
+    counts = {"valid": 0, "risky": 0, "catch_all": 0, "invalid": 0, "unknown": 0}
+    samples: dict[str, list[dict]] = {k: [] for k in counts}
+    to_pause: list[tuple[CampaignLead, Lead]] = []
+    for cl, lead in rows:
+        res = overlay_known_catch_all(lead, checks[lead.email.strip().lower()])
+        counts[res.status] = counts.get(res.status, 0) + 1
+        if res.status != "valid" and len(samples.setdefault(res.status, [])) < _RECHECK_SAMPLE:
+            item = {"lead_id": lead.id, "email": lead.email, "reason": res.reason}
+            if res.suggestion:
+                item["suggestion"] = res.suggestion
+            samples[res.status].append(item)
+        skip, _why = decide(res.status, policy)
+        if not dry:
+            apply_to_lead(lead, res)
+            if skip and not cl.sending_paused:
+                to_pause.append((cl, lead))
+        elif skip and not cl.sending_paused:
+            to_pause.append((cl, lead))
+
+    if not dry and to_pause:
+        cl_ids = [cl.id for cl, _ in to_pause]
+        for cl, _lead in to_pause:
+            cl.sending_paused = True
+        for i in range(0, len(cl_ids), 500):
+            await db.execute(_sql_delete(QueueSlot).where(QueueSlot.campaign_lead_id.in_(cl_ids[i:i + 500])))
+
+    summary = (
+        f"{prefix}checked={len(rows)} " + " ".join(f"{k}={v}" for k, v in counts.items())
+        + f" policy={policy} {'would_pause' if dry else 'paused'}={len(to_pause)}"
+    )
+    _audit_recheck(db, campaign_id=campaign_id, approved=approved_by_safak, caller=caller, result=summary)
+    return {
+        "ok": True,
+        "dry_run": dry,
+        "campaign_id": campaign_id,
+        "checked": len(rows),
+        "counts": counts,
+        "risky_policy": policy,
+        ("would_pause_sending" if dry else "paused_sending"): len(to_pause),
+        "paused_leads": [{"lead_id": lead.id, "email": lead.email} for _cl, lead in to_pause[:_RECHECK_SAMPLE]],
+        "samples": {k: v for k, v in samples.items() if v},
+        "recalculation_needed": bool(not dry and to_pause),
+    }
+
+
+@leads_mcp.tool()
+async def recheck_campaign_leads(
+    ctx: Context,
+    campaign_id: int,
+    approved_by_safak: Annotated[Any, _APPROVAL_FIELD],
+    dry_run: bool = True,
+) -> str:
+    """Re-run the free address check (syntax, MX/A DNS lookup, disposable domains, typo domains with
+    correction suggestion, role addresses; jobs@/karriere@/bewerbung@ are NOT risky) over the open
+    leads (enrollment active/contacted) of a campaign. Status per lead: valid | risky | invalid |
+    catch_all | unknown (DNS failure, never treated as invalid). Default dry_run=true only reports
+    counts and samples with reasons. dry_run=false stores status/reason/suggestion on the leads and
+    pauses sending for the enrollments the send rules skip: invalid always, risky/catch_all only if
+    the setting email_precheck_risky_policy is "skip" (default "send"). Nothing is deleted; no mail is
+    sent; no mail server is contacted (DNS only). Requires approved_by_safak=true (also for dry_run).
+    Every attempt is logged."""
+    caller: dict = {}
+    async with _adb.AsyncSessionLocal() as db:
+        try:
+            caller = await _caller_identity(ctx, db)
+            data = await recheck_campaign_leads_core(db, campaign_id, approved_by_safak, dry_run, caller)
+            await db.commit()
+        except Exception:
+            await db.rollback()
+            log.exception("MCP recheck_campaign_leads failed")
+            try:
+                _audit_recheck(db, campaign_id=campaign_id, approved=approved_by_safak, caller=caller,
+                               result=f"{'dry_run ' if dry_run else ''}error: internal error")
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                log.exception("MCP recheck_campaign_leads: could not write audit row")
             return _dump({"ok": False, "campaign_id": campaign_id, "error": "internal error"})
     if data.get("recalculation_needed"):
         _schedule_global_recalc()

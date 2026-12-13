@@ -45,6 +45,7 @@ from app.app_settings import get_google_oauth_credentials, get_office365_oauth_c
 from app import time as time_provider
 from app.queue_logic import _parse_time, compute_effective_daily_limit
 from app.campaign_lead_status import campaign_lead_may_receive_sends
+from app.send_precheck import precheck_for_send
 from app.deliverability import (
     content_violation,
     html_to_plain,
@@ -193,6 +194,20 @@ async def _handle_blocklisted_lead(
         "reason": f"blocklist: {match}",
         "timestamp": time_provider.utcnow().isoformat() + "Z",
     })
+
+
+async def _precheck_skips_lead(session: AsyncSession, cl: CampaignLead, lead: Lead) -> bool:
+    """Pre-send address check (app/send_precheck.py).  True = do not send.
+
+    The enrollment is marked ``sending_paused`` and all its queue slots are dropped
+    (the lead, its history and its mails stay).  Fails open: errors mean "send".
+    """
+    from sqlalchemy import delete as _sql_delete
+
+    skip, _why = await precheck_for_send(session, cl, lead)
+    if skip:
+        await session.execute(_sql_delete(QueueSlot).where(QueueSlot.campaign_lead_id == cl.id))
+    return skip
 
 
 async def _update_enrollment_after_send(session: AsyncSession, cl: CampaignLead, campaign: Campaign, sequence: Sequence) -> None:
@@ -564,6 +579,9 @@ async def run_send_job():
                 if blocked_by:
                     await _handle_blocklisted_lead(session, slot, cl, lead, campaign, blocked_by)
                     blocklisted_cl_ids.add(cl.id)
+                    continue
+                if await _precheck_skips_lead(session, cl, lead):
+                    blocklisted_cl_ids.add(cl.id)  # slots already dropped, skip the rest
                     continue
                 if campaign.stop_on_reply:
                     reply_check = await session.execute(
@@ -1389,6 +1407,11 @@ async def send_slot_job(slot_id: int) -> None:
         blocked_by = await is_blocklisted(session, lead.email)
         if blocked_by:
             await _handle_blocklisted_lead(session, slot, cl, lead, campaign, blocked_by)
+            await session.commit()
+            return
+
+        # ── Pre-send address check (invalid / risky per setting) ────────
+        if await _precheck_skips_lead(session, cl, lead):
             await session.commit()
             return
 

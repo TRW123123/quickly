@@ -113,6 +113,8 @@ def _lead_to_response(
         email_verification_status=lead.email_verification_status,
         email_check_status=getattr(lead, "email_check_status", None),
         email_check_flags=getattr(lead, "email_check_flags", None),
+        email_check_reason=getattr(lead, "email_check_reason", None),
+        email_check_suggestion=getattr(lead, "email_check_suggestion", None),
         created_at=lead.created_at,
         campaigns=camps,
         interactions=interactions or [],

@@ -279,6 +279,10 @@ async def _run_migrations(conn) -> None:
         "ALTER TABLE lead ADD COLUMN IF NOT EXISTS email_check_status VARCHAR(16) NULL",
         "ALTER TABLE lead ADD COLUMN IF NOT EXISTS email_check_flags VARCHAR(64) NULL",
         "ALTER TABLE lead ADD COLUMN IF NOT EXISTS email_checked_at TIMESTAMP WITHOUT TIME ZONE NULL",
+        # 2026-12-11: pre-send address check, reason + typo suggestion
+        # (app/send_precheck.py).  Down migration: scripts/migrations/email_precheck_down.sql
+        "ALTER TABLE lead ADD COLUMN IF NOT EXISTS email_check_reason VARCHAR(255) NULL",
+        "ALTER TABLE lead ADD COLUMN IF NOT EXISTS email_check_suggestion VARCHAR(255) NULL",
         # 2026-11-14: weekly warm-up mode + deliverability auto-stop (app/warmup.py).
         # Existing rows get 'weekly', so every inbox that still ramps follows the
         # weekly schedule from its ramp_up_started_at (fallback created_at).

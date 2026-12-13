@@ -64,9 +64,11 @@ class LeadResponse(BaseModel):
     provider: Optional[str] = None
     # valid | invalid | pending | null (other provider values may still appear in DB)
     email_verification_status: Optional[str] = None
-    # Free import-time check (app/email_check.py): valid | invalid | unknown; flags comma-separated
+    # Free import-time check (app/email_check.py): valid | risky | invalid | catch_all | unknown; flags comma-separated
     email_check_status: Optional[str] = None
     email_check_flags: Optional[str] = None
+    email_check_reason: Optional[str] = None
+    email_check_suggestion: Optional[str] = None
     created_at: datetime
     campaigns: List["LeadCampaignInfo"] = []
     # Populated on GET /api/leads/{id} only: merged outbound sends + inbound mirror/reply markers
