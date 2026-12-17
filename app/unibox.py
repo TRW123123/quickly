@@ -1534,62 +1534,76 @@ def _fetch_smtp_new_messages(
     last_uid: int,
     cap: int = _SMTP_SYNC_FETCH_CAP,
 ) -> tuple[int | None, list[tuple[int, bytes]]]:
-    """Blocking IMAP fetch of messages with UID greater than *last_uid*.
+    """Fetch an oldest-first prefix, stopping at an unconfirmed IMAP gap.
 
-    Returns ``(uidvalidity, [(uid, rfc822_bytes), ...])``. Raises on
-    connection/auth errors so the caller can surface them.
+    The caller advances its durable checkpoint to the last returned UID, so
+    a newer successful fetch must not hide an older transient failure.
     """
+    import re as _re
+
     from app.smtp_utils import _imap_connect, smtp_timeout_seconds
 
     client = _imap_connect(account, timeout=smtp_timeout_seconds(default=15.0))
-    try:
-        typ, data = client.status("INBOX", "(UIDVALIDITY UIDNEXT)")
-        current_validity: int | None = uidvalidity
-        try:
-            status_raw = (data[0] or b"").decode("utf-8", errors="ignore") if data else ""
-            import re as _re
 
-            m = _re.search(r"UIDVALIDITY\s+(\d+)", status_raw)
-            if m:
-                current_validity = int(m.group(1))
+    def read_validity() -> int | None:
+        typ, data = client.status("INBOX", "(UIDVALIDITY UIDNEXT)")
+        if typ != "OK" or not data or not isinstance(data[0], bytes):
+            return None
+        match = _re.search(rb"\bUIDVALIDITY\s+(\d+)", data[0])
+        return int(match.group(1)) if match else None
+
+    def confirmed_disappeared(uid: int, observed_validity: int | None) -> bool:
+        if observed_validity is None:
+            return False
+        try:
+            typ, data = client.uid("search", None, f"UID {uid}:{uid}")
+            # imaplib returns [b""] for an empty successful SEARCH. Missing
+            # or malformed response data is not proof of an expunge.
+            if typ != "OK" or not data or len(data) != 1 or not isinstance(data[0], bytes) or data[0].strip():
+                return False
+            return read_validity() == observed_validity
         except Exception:
-            pass
+            return False
+
+    try:
+        observed_validity = read_validity()
+        current_validity = observed_validity if observed_validity is not None else uidvalidity
         if current_validity != uidvalidity:
-            # Mailbox was recreated (or first sync) — fetch from scratch.
             last_uid = 0
 
         typ, uid_data = client.uid("search", None, f"UID {int(last_uid) + 1}:*")
         if typ != "OK":
             return current_validity, []
         uid_bytes = uid_data[0] if uid_data else b""
-        uids = [int(u) for u in uid_bytes.split() if u.isdigit()]
-        # Only process genuinely-new UIDs (RFC 3501 `last+1:*` can re-return
-        # the highest existing message) and, when over the cap, keep the
-        # NEWEST ones so a busy INBOX cannot starve fresh reply detection.
-        uids = sorted(u for u in uids if u > int(last_uid))
+        uids = [int(u) for u in uid_bytes.split() if u.isdigit() and int(u) > int(last_uid)]
+        uids = sorted(set(uids))
         cap = max(1, cap)
         if len(uids) > cap:
-            deferred = len(uids) - cap
             log.warning(
-                "SMTP sync: %d new UIDs beyond fetch cap %d — deferring the oldest %d "
-                "(next sync continues); watch for chronic backlog",
-                deferred, cap, deferred,
+                "SMTP sync: %d new UIDs beyond fetch cap %d — leaving the newest %d for the next poll",
+                len(uids), cap, len(uids) - cap,
             )
-            uids = uids[-cap:]
+            uids = uids[:cap]
 
         out: list[tuple[int, bytes]] = []
         for uid in uids:
             try:
                 typ, fetched = client.uid("fetch", str(uid), "(RFC822)")
             except Exception:
-                log.warning("SMTP sync: fetch failed for UID %s", uid)
-                continue
-            if typ != "OK" or not fetched:
-                continue
-            for part in fetched:
-                if isinstance(part, tuple) and len(part) == 2 and isinstance(part[1], (bytes, bytearray)):
-                    out.append((uid, bytes(part[1])))
-                    break
+                typ, fetched = "NO", None
+            raw = None
+            if typ == "OK" and fetched:
+                for part in fetched:
+                    if isinstance(part, tuple) and len(part) == 2 and isinstance(part[1], (bytes, bytearray)) and part[1]:
+                        raw = bytes(part[1])
+                        break
+            if raw is not None:
+                out.append((uid, raw))
+            elif confirmed_disappeared(uid, observed_validity):
+                log.info("SMTP sync: UID %s no longer exists in this mailbox", uid)
+            else:
+                log.warning("SMTP sync: stopping before unresolved UID %s; the next poll retries", uid)
+                break
         return current_validity, out
     finally:
         try:
