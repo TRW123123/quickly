@@ -2,16 +2,21 @@
 import os
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from app.auth import get_current_user
+from app.database import get_db
+from app.settings_manager import settings
+from app.time import offset_days
+from app.command_center_quickly import campaign_allowlist, dispatch_statement, utc_window
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 from app.command_center_lab import is_publishable_key, rpc_endpoint, summarize_recent_clicks
 
 router = APIRouter(prefix="/api/command-center", tags=["command-center"])
 
 
-@router.get("/profilfoto/daily")
-async def profilfoto_daily(request: Request, response: Response, user=Depends(get_current_user)):
+def require_owner(request: Request, response: Response, user):
     # Default deny; the dedicated user ID is configured server-side, never in the browser.
     bearer = request.headers.get("authorization", "")
     if (
@@ -21,6 +26,11 @@ async def profilfoto_daily(request: Request, response: Response, user=Depends(ge
     ):
         raise HTTPException(status_code=404, detail="Nicht gefunden")
     response.headers["Cache-Control"] = "private, no-store"
+
+
+@router.get("/profilfoto/daily")
+async def profilfoto_daily(request: Request, response: Response, user=Depends(get_current_user)):
+    require_owner(request, response, user)
     url = os.getenv("COMMAND_CENTER_LAB_SUPABASE_URL", "")
     key = os.getenv("COMMAND_CENTER_LAB_PUBLISHABLE_KEY", "")
     if not url or not is_publishable_key(key):
@@ -33,3 +43,32 @@ async def profilfoto_daily(request: Request, response: Response, user=Depends(ge
         return summarize_recent_clicks(upstream.json())
     except (ValueError, TypeError, KeyError, httpx.HTTPError):
         return {"status": "error", "value": None}
+
+@router.get("/quickly/dispatches")
+async def quickly_dispatches(
+    request: Request,
+    response: Response,
+    hours: int = Query(6),
+    user=Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    require_owner(request, response, user)
+    try:
+        start, end = utc_window(hours)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Zeitraum: 4 oder 6 Stunden") from None
+    ids = campaign_allowlist(os.getenv("COMMAND_CENTER_QUICKLY_CAMPAIGN_IDS", ""))
+    if not ids:
+        return {"status": "disconnected", "value": None}
+    if settings.test_mode or offset_days() != 0:
+        return {"status": "partial", "value": None}
+    try:
+        covered, dispatches = (await db.execute(dispatch_statement(ids, start, end))).one()
+    except SQLAlchemyError:
+        return {"status": "error", "value": None}
+    if covered != len(ids):
+        return {"status": "partial", "value": None}
+    return {
+        "status": "fresh", "value": dispatches, "hours": hours,
+        "start": start.isoformat() + "Z", "end": end.isoformat() + "Z",
+    }

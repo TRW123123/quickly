@@ -3,6 +3,8 @@ import { api } from '../../api';
 import CommandCenter from './CommandCenter';
 
 export default function ConnectedCommandCenter({ surface }) {
+  const [hours, setHours] = useState(6);
+  const [dispatch, setDispatch] = useState(null);
   const [dailyLab, setDailyLab] = useState({ status: 'loading', value: null });
   useEffect(() => {
     let current = true;
@@ -13,5 +15,14 @@ export default function ConnectedCommandCenter({ surface }) {
       });
     return () => { current = false; };
   }, []);
-  return <CommandCenter surface={surface} dailyLab={dailyLab} />;
+  useEffect(() => {
+    let current = true;
+    api.get(`/command-center/quickly/dispatches?hours=${hours}`)
+      .then(data => { if (current) setDispatch({ selectedHours: hours, data }); })
+      .catch(error => { if (current) setDispatch({ selectedHours: hours, data: { status: error.status === 404 ? "disconnected" : "error" } }); });
+    return () => { current = false; };
+  }, [hours]);
+  return <CommandCenter surface={surface} dailyLab={dailyLab} dispatch={dispatch} onWindowChange={(value) => {
+    if (value !== hours) { setDispatch(null); setHours(value); }
+  }} />;
 }

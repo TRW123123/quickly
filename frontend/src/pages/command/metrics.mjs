@@ -1,3 +1,5 @@
+import { overviewWindow } from '../mobile/overviewWindow.mjs';
+
 const definitions = [
   ['crm','CRM','Pipeline und Aktivitäten',[
     ['open','Offene Chancen','Anzahl','Bestand offener Chancen am Ende des Zeitfensters.'],
@@ -5,7 +7,7 @@ const definitions = [
     ['due','Fällige Nachfassaktionen','Anzahl','Noch offene, fällige Aufgaben am Ende des Zeitfensters.'],
   ]],
   ['quickly','Quickly','Mail-Kampagnen und Eingänge',[
-    ['sent','Gesendete E-Mails','Anzahl','Ausgänge nach tatsächlichem Versandzeitpunkt.'],
+    ['sent','Erfasste Kampagnenversände','Anzahl','Protokollierte Kampagnenversände mit Anbieter-ID. Keine Zustellbestätigung.'],
     ['replies','Menschliche Antworten','Anzahl','Neue menschliche Antworten nach Nachrichtenzeitpunkt, ohne automatische Meldungen.'],
     ['interested','Positive Rückmeldungen','Anzahl','Im Zeitfenster eingegangene, als interessiert bestätigte Antworten.'],
   ]],
@@ -55,5 +57,26 @@ export function withLabDaily(areas, mode, daily) {
           : 'Separater Tagesbericht, kein 4-/6-Stunden-Wert.',
       },
     ],
+  });
+}
+
+export function withQuicklyDispatch(areas, mode, hours, request) {
+  if (mode !== 'connected') return areas;
+  const data = request?.selectedHours === hours ? request.data : { status:'loading' };
+  const end = typeof data?.end === 'string' && data.end.endsWith('Z') ? Date.parse(data.end) : NaN;
+  const start = typeof data?.start === 'string' && data.start.endsWith('Z') ? Date.parse(data.start) : NaN;
+  const hasValue = data?.status === 'fresh' && data.hours === hours && Number.isFinite(end) &&
+    end - start === hours * 3600000 && Number.isSafeInteger(data.value) && data.value >= 0;
+  const allowed = ['loading','disconnected','error','partial'];
+  const status = hasValue ? 'fresh' : (allowed.includes(data?.status) ? data.status : 'error');
+  return areas.map(area => area.id !== 'quickly' ? area : {
+    ...area,
+    status: hasValue ? 'partial' : status,
+    metrics: area.metrics.map(metric => metric.id !== 'sent' ? metric : {
+      ...metric, status, value: hasValue ? data.value : null,
+      definition: hasValue
+        ? metric.definition + ' Protokollzeit: ' + overviewWindow(hours,end).label
+        : metric.definition,
+    }),
   });
 }
