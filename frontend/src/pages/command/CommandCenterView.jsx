@@ -22,7 +22,10 @@ function usable(item, area, sample) {
  && (sample || verified.includes(item.status || area.status));
 }
 const fixture = {4:[7,15,12,15],6:[8,15,12,18,14,10]};
-function Pulse({series,rangeLabel}) {
+function Pulse({series,rangeLabel,hours}) {
+ const [kind,setKind]=useState('utm');
+ const counts=kind==='utm'?series:hours===4?[2,4,1,5]:[1,3,2,6,3,4];
+ const max=kind==='utm'?20:8;
  const [index,setIndex]=useState(series.length-1);
  const selected=Math.min(index,series.length-1);
  const parsed=[...(rangeLabel||'').matchAll(/(\d{2}):(\d{2})/g)].at(-1);
@@ -32,10 +35,22 @@ function Pulse({series,rangeLabel}) {
   const hour=(n)=>{const total=(+parsed[1]*60 + +parsed[2]-n*60+1440)%1440;return String(Math.floor(total/60)).padStart(2,'0')+':'+String(total%60).padStart(2,'0');};
   return hour(delta)+'–'+hour(delta-1)+' Uhr';
  };
- return <figure><figcaption>Beispielverlauf · je Stunde · Skala 0–20</figcaption>
- <p className="qc-reading" aria-live="polite"><strong>{series[selected]}</strong> Klicks <span>· {label(selected)}</span></p>
- <ol aria-hidden="true">{series.map((n,i)=><li data-pick={i===selected} key={i} onPointerEnter={()=>setIndex(i)} onClick={()=>setIndex(i)}><span style={{'--n':n*5+'%'}}/><small>−{series.length-i} h</small></li>)}</ol>
- <input aria-label="Stunde im Beispielverlauf" aria-valuetext={label(selected)+', '+series[selected]+' Klicks'} type="range" min="0" max={series.length-1} value={selected} onChange={e=>setIndex(Number(e.target.value))}/>
+ const dots=counts.map((n,i)=>[18+i*564/(counts.length-1),120-n/max*100]);
+ return <figure>
+  <div className="qc-series" aria-label="Trend-Kennzahl">
+    <button type="button" aria-pressed={kind==='utm'} onClick={()=>setKind('utm')}>UTM-Klicks</button>
+    <button type="button" aria-pressed={kind==='ig'} onClick={()=>setKind('ig')}>IG-Kommentare</button>
+  </div>
+  <figcaption>Beispielverlauf · je Stunde · Skala 0–{max}</figcaption>
+  <p className="qc-reading" aria-live="polite"><strong>{counts[selected]}</strong> {kind==='utm'?'Klicks':'Kommentare'} <span>· {label(selected)}</span></p>
+  <div className="qc-chart">
+   <svg viewBox="0 0 600 132" width="600" height="132" preserveAspectRatio="none" aria-hidden="true">
+     {[20,45,70,95,120].map(y=><path key={y} d={'M0 '+y+'H600'} stroke="currentColor" vectorEffect="non-scaling-stroke" className="qc-gridline"/>)}
+     <path d={'M '+dots.map(point=>point.join(' ')).join(' L ')} fill="none" stroke="currentColor" strokeLinejoin="round" strokeWidth="2.5" vectorEffect="non-scaling-stroke"/>
+     <path d={'M '+dots[selected][0]+' 12V120'} stroke="currentColor" strokeDasharray="3 4" vectorEffect="non-scaling-stroke"/>
+   </svg>
+   <div className="qc-hotspots" aria-label="Stunde auswählen">{counts.map((n,i)=><button type="button" key={i} onPointerEnter={()=>setIndex(i)} onClick={()=>setIndex(i)} onFocus={()=>setIndex(i)} onKeyDown={e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();const step=e.key==='ArrowLeft'?-1:1;e.currentTarget.parentElement.children[Math.max(0,Math.min(counts.length-1,i+step))].focus();}}} aria-pressed={i===selected} aria-label={label(i)+', '+n}><small>−{counts.length-i} h</small></button>)}</div>
+  </div>
  </figure>;
 }
 
@@ -81,8 +96,8 @@ export function CommandCenterView({areas=[],hours,rangeLabel,onHoursChange,mode=
       </li>)}</ul>
     </section>
     <section className="qc-pulse" aria-labelledby="qc-trend">
-      <p className="qc-kicker">02 / ZEITVERLAUF</p><h2 id="qc-trend">Profilfoto-Lab · UTM-Klicks</h2>
-      {sample&&series?<Pulse key={hours} series={series} rangeLabel={rangeLabel}/>:
+      <p className="qc-kicker">02 / ZEITVERLAUF</p><h2 id="qc-trend">Aktivität über Zeit</h2>
+      {sample&&series?<Pulse key={hours} series={series} rangeLabel={rangeLabel} hours={hours}/>:
        <p className="qc-quiet">Kein bestätigter Stundenverlauf verfügbar.</p>}
     </section>
    </div>}
