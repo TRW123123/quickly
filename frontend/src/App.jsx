@@ -19,7 +19,6 @@ import MobileLayout from './pages/mobile/MobileLayout';
 import MobileReplies from './pages/mobile/MobileReplies';
 import MobileReplyDetail from './pages/mobile/MobileReplyDetail';
 import MobileSettings from './pages/mobile/MobileSettings';
-const MobileOverview = lazy(() => import('./pages/mobile/MobileOverview'));
 import { api } from './api';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import SplashScreen from './components/SplashScreen';
@@ -27,6 +26,8 @@ import { isPhoneApp, wantsDesktopView } from './utils/phone';
 import { DarkModeProvider } from './context/DarkModeContext';
 import { SystemHealthProvider } from './context/SystemHealthContext';
 import { NotificationsProvider } from './context/NotificationsContext';
+
+const CommandCenter = lazy(() => import('./pages/command/CommandCenter'));
 
 function ProtectedRoute({ children }) {
   const { user, loading } = useAuth();
@@ -72,7 +73,7 @@ function AppRoutes() {
         <Route path="replies" element={<MobileReplies />} />
         <Route path="replies/:id" element={<MobileReplyDetail />} />
         <Route path="settings" element={<MobileSettings />} />
-        <Route path="overview" element={<Suspense fallback={<p role="status" className="p-4">Übersicht lädt …</p>}><MobileOverview /></Suspense>} />
+        <Route path="overview" element={<Suspense fallback={<p role="status" className="p-4">Übersicht lädt …</p>}><CommandCenter surface="mobile" /></Suspense>} />
         <Route path="*" element={<Navigate to="/m/replies" replace />} />
       </Route>
       <Route path="/*" element={
@@ -90,6 +91,7 @@ function AppRoutes() {
               <Route path="/unibox" element={<Unibox />} />
               <Route path="/schedule" element={<Schedule />} />
               <Route path="/analytics" element={<Analytics />} />
+              <Route path="/command-center" element={<Suspense fallback={<p role="status" className="p-4">Übersicht lädt …</p>}><CommandCenter surface="desktop" /></Suspense>} />
               <Route path="/settings" element={<Settings />} />
               <Route path="/deliverability-tips" element={<DeliverabilityTips />} />
               <Route path="/system-health" element={<SystemHealth />} />
