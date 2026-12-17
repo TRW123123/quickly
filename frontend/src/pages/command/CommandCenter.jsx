@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { overviewWindow } from '../mobile/overviewWindow.mjs';
 import { assembleAreas, withCrmSnapshot, withLabDaily, withQuicklyDispatch } from './metrics.mjs';
+import { normalizeLabDaily } from './labDailySeries.mjs';
 import CommandCenterView from './CommandCenterView';
 
 const fixtureTime = Date.parse('2026-12-17T12:51:00Z');
@@ -16,6 +17,7 @@ export default function CommandCenter({ surface = 'desktop', mode = 'connected',
   const range = overviewWindow(hours, mode==='sample' ? fixtureTime : verifiedPeriod ? end : asOf);
   return <CommandCenterView
     mode={mode}
+    labDailySeries={mode==='connected'?normalizeLabDaily(dailyLab):null}
     surface={surface}
     hours={hours}
     rangeLabel={range.label}
