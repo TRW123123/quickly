@@ -12,46 +12,57 @@ const sessionEnded = error => error?.status === 401 || error?.message === 'Sessi
 const sourceStatus = error => [403,404].includes(error?.status) ? 'disconnected' : 'error';
 
 export default function ConnectedCommandCenter({ surface }) {
-  const [hours,setHours] = useState(6);
+  const selectedHours = useRef(6);
+  const changeRange = useRef(null);
   const [data,setData] = useState(() => empty(6,'loading'));
   const epoch = useRef(0);
 
   useEffect(() => {
     let disposed = false;
     let last = 0;
+    let dispatchEpoch = 0;
     let parked = false;
     const visible = () => document.visibilityState === 'visible';
     const connected = () => navigator.onLine !== false;
-    function put(key,value,seq) {
-      if (!disposed && seq === epoch.current) setData(d => ({...d,[key]:value}));
+    const current=(seq,dispatchSeq)=>!disposed&&seq===epoch.current&&(dispatchSeq==null||dispatchSeq===dispatchEpoch);
+    function read(key,path,normalize,seq,dispatchSeq) {
+      const put=value=>{if(current(seq,dispatchSeq))setData(d=>({...d,[key]:normalize(value)}));};
+      api.getPrivate(path).then(put).catch(error=>{
+        if(!current(seq,dispatchSeq))return;
+        if(sessionEnded(error)){
+          ++epoch.current;
+          parked=true;
+          setData(empty(selectedHours.current,'disconnected'));
+        }else put({status:sourceStatus(error),value:null,metrics:null,scope:'snapshot'});
+      });
     }
+    function refreshDispatch(seq) {
+      const hours = selectedHours.current;
+      const dispatchSeq = ++dispatchEpoch;
+      read('dispatch','/command-center/quickly/dispatches?hours='+hours,x=>({selectedHours:hours,data:x}),seq,dispatchSeq);
+    }
+    changeRange.current = value=>{
+      if(![4,6].includes(value)||value===selectedHours.current)return;
+      selectedHours.current=value;
+      const ready=!parked&&visible()&&connected();
+      setData(d=>({...d,dispatch:{selectedHours:value,data:{status:ready?'loading':'disconnected'}}}));
+      if(ready)refreshDispatch(epoch.current);
+    };
     function run() {
       if (disposed || !visible() || !connected()) return;
       parked = false;
       last = Date.now();
       const seq = ++epoch.current;
-      setData(empty(hours,'loading'));
-      const read = (key,path,normalize) => api.getPrivate(path)
-        .then(value => put(key,normalize(value),seq))
-        .catch(error => {
-          if (disposed || seq !== epoch.current) return;
-          if (sessionEnded(error)) {
-            ++epoch.current;
-            parked = true;
-            setData(empty(hours,'disconnected'));
-            return;
-          }
-          put(key,normalize({status:sourceStatus(error),value:null,metrics:null,scope:'snapshot'}),seq);
-        });
-      read('crm','/command-center/crm/snapshot',x=>x);
-      read('lab','/command-center/profilfoto/daily',x=>x);
-      read('dispatch','/command-center/quickly/dispatches?hours='+hours,x=>({selectedHours:hours,data:x}));
+      setData(empty(selectedHours.current,'loading'));
+      read('crm','/command-center/crm/snapshot',x=>x,seq);
+      read('lab','/command-center/profilfoto/daily',x=>x,seq);
+      refreshDispatch(seq);
     }
     function hide() {
       ++epoch.current;
       parked = true;
       // Clear private values before a browser history snapshot can be taken.
-      flushSync(()=>setData(empty(hours,connected()?'loading':'disconnected')));
+      flushSync(()=>setData(empty(selectedHours.current,connected()?'loading':'disconnected')));
     }
     const restore = () => {
       if (!visible() || !connected()) return;
@@ -67,10 +78,11 @@ export default function ConnectedCommandCenter({ surface }) {
     if (visible() && connected()) run();
     else {
       parked = true;
-      setData(empty(hours,connected()?'loading':'disconnected'));
+      setData(empty(selectedHours.current,connected()?'loading':'disconnected'));
     }
     return () => {
       disposed = true;
+      changeRange.current=null;
       ++epoch.current;
       document.removeEventListener('visibilitychange',onVisibility);
       window.removeEventListener('pagehide',hide);
@@ -79,9 +91,7 @@ export default function ConnectedCommandCenter({ surface }) {
       window.removeEventListener('offline',hide);
       window.removeEventListener('online',restore);
     };
-  },[hours]);
+  },[]);
 
-  return <CommandCenter surface={surface} crm={data.crm} dailyLab={data.lab} dispatch={data.dispatch} onWindowChange={value => {
-    if (value !== hours) { ++epoch.current; setData(empty(value,'loading')); setHours(value); }
-  }} />;
+  return <CommandCenter surface={surface} crm={data.crm} dailyLab={data.lab} dispatch={data.dispatch} onWindowChange={value=>changeRange.current?.(value)} />;
 }

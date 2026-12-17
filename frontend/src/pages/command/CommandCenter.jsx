@@ -1,12 +1,14 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { overviewWindow } from '../mobile/overviewWindow.mjs';
 import { assembleAreas, withCrmSnapshot, withLabDaily, withQuicklyDispatch } from './metrics.mjs';
 import { normalizeLabDaily } from './labDailySeries.mjs';
+import { normalizeDispatchHourly } from './dispatchHourly.mjs';
 import CommandCenterView from './CommandCenterView';
 
 const fixtureTime = Date.parse('2026-12-17T12:51:00Z');
 
 export default function CommandCenter({ surface = 'desktop', mode = 'connected', crm, dailyLab, dispatch, onWindowChange }) {
+  const [, expireHourly] = useState(0);
   const [hours, setHours] = useState(6);
   const [asOf, setAsOf] = useState(() => Date.now());
   const response = dispatch?.selectedHours === hours ? dispatch.data : null;
@@ -15,8 +17,16 @@ export default function CommandCenter({ surface = 'desktop', mode = 'connected',
   const verifiedPeriod = response?.status === 'fresh' && response.hours === hours &&
     Number.isSafeInteger(response.value) && response.value >= 0 && end - start === hours * 3600000;
   const range = overviewWindow(hours, mode==='sample' ? fixtureTime : verifiedPeriod ? end : asOf);
+  const dispatchHourly=mode==='connected'?normalizeDispatchHourly(dispatch,hours):null;
+  const until=dispatchHourly?end+300001:null;
+  useEffect(()=>{
+    if(until===null)return;
+    const timer=setTimeout(()=>expireHourly(n=>n+1),Math.max(1,until-Date.now()));
+    return ()=>clearTimeout(timer);
+  },[until]);
   return <CommandCenterView
     mode={mode}
+    dispatchHourly={dispatchHourly}
     labDailySeries={mode==='connected'?normalizeLabDaily(dailyLab):null}
     surface={surface}
     hours={hours}

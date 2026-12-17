@@ -1,5 +1,6 @@
 import React,{useState} from 'react';
 import './CommandCenterView.css';
+import DispatchHourlyChart from './DispatchHourlyChart.jsx';
 import LabDailyChart from './LabDailyChart.jsx';
 
 const demo={
@@ -46,7 +47,7 @@ function MetricDetails({area,sample}){
  if(!area)return null;
  return <details className="qc-details"><summary>Kennzahlen & Definitionen</summary><table aria-label={'Kennzahlen '+area.title}><tbody>{(area.metrics||[]).map(m=><tr key={m.id}><th scope="row">{m.label}<small>{m.definition}</small></th><td>{form(num(m,sample),m.unit)}{!sample&&<small>{labels[m.status]||'Nicht verifiziert'}</small>}</td></tr>)}</tbody></table></details>;
 }
-export function CommandCenterView({areas=[],hours,rangeLabel,onHoursChange,mode='sample',surface,labDailySeries}){
+export function CommandCenterView({areas=[],hours,rangeLabel,onHoursChange,mode='sample',surface,labDailySeries,dispatchHourly}){
  const sample=mode==='sample'||mode==='demo';
  const [pick,setPick]=useState(null), [anchor,setAnchor]=useState(0);
  const index=Math.max(0,hours-1-anchor);
@@ -58,7 +59,7 @@ export function CommandCenterView({areas=[],hours,rangeLabel,onHoursChange,mode=
  const source=(a)=>sample?labels.sample:labels[a?.status]||'Nicht verifiziert';
  const primary=sample?[['UTM-Klicks',val(lab,'clicks')],['Instagram-Kommentare',val(lab,'comments')],['Menschliche Antworten',val(quick,'replies')]]:[['UTM-Klicks · Zeitraum',val(lab,'clicks')],['Instagram-Kommentare',val(lab,'comments')],['Erfasste Versände',val(quick,'sent')]];
  const plot=(a,key,title)=>a&&show(a.id)&&<section className={'qc-panel qc-'+key} aria-label={title}><div className="qc-panel-head"><h2>{title}</h2><span>{!sample && key==='lab' && labDailySeries ? (labDailySeries.covered>0 ? labels.partial : 'Keine bestätigten Werte') : source(a)}</span></div>
-   {sample?<><p className="qc-time">{windows[index]?.[1]} · Berlin</p>{tracks[key].map(item=><Track key={item.id} item={item} hours={hours} index={index} select={select} windowLabels={windows} bars={key==='quickly'}/>)}</>:key==='lab'&&labDailySeries?<LabDailyChart key={labDailySeries.points[6].date} series={labDailySeries}/>:<div className="qc-empty">Kein bestätigter Stundenverlauf.{val(a,'sent')!==null&&<strong>{form(val(a,'sent'))} erfasste Versände im Zeitraum</strong>}{val(a,'utm_closed_days')!==null&&<strong>{form(val(a,'utm_closed_days'))} UTM-Klicks · 7 abgeschlossene Tage</strong>}</div>}
+   {sample?<><p className="qc-time">{windows[index]?.[1]} · Berlin</p>{tracks[key].map(item=><Track key={item.id} item={item} hours={hours} index={index} select={select} windowLabels={windows} bars={key==='quickly'}/>)}</>:key==='quickly'&&dispatchHourly?<DispatchHourlyChart key={dispatchHourly.points[0].start} series={dispatchHourly}/>:key==='lab'&&labDailySeries?<LabDailyChart key={labDailySeries.points[6].date} series={labDailySeries}/>:<div className="qc-empty">Kein bestätigter Stundenverlauf.{val(a,'sent')!==null&&<strong>{form(val(a,'sent'))} erfasste Versände im Zeitraum</strong>}{val(a,'utm_closed_days')!==null&&<strong>{form(val(a,'utm_closed_days'))} UTM-Klicks · 7 abgeschlossene Tage</strong>}</div>}
    <MetricDetails area={a} sample={sample}/></section>;
  const crmBars=sample?[['Offene Chancen',12],['Gewonnen (Beispielbestand)',3],['Fällige Nachfassaktionen',3]]:[['Offene Chancen',val(crm,'open')],['Gewonnene Chancen',val(crm,'won')]].filter(x=>x[1]!==null);
  const maxCRM=Math.max(12,...crmBars.map(x=>x[1]));
