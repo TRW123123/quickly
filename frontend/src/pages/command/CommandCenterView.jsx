@@ -21,16 +21,16 @@ function usable(item, area, sample) {
  return item?.value != null && (typeof item.value !== 'number' || Number.isFinite(item.value))
  && (sample || verified.includes(item.status || area.status));
 }
-const fixture = {4:[7,15,12,15],6:[8,15,12,18,14,10]};
-function Pulse({series,rangeLabel,hours}) {
+const sampleSeries = {utm:[13,15,7,15,12,15],ig:[3,4,2,4,1,5]};
+function Pulse({rangeLabel,hours}) {
  const [kind,setKind]=useState('utm');
- const counts=kind==='utm'?series:hours===4?[2,4,1,5]:[1,3,2,6,3,4];
+ const counts=sampleSeries[kind].slice(-hours);
  const max=kind==='utm'?20:8;
- const [index,setIndex]=useState(series.length-1);
- const selected=Math.min(index,series.length-1);
+ const [index,setIndex]=useState(counts.length-1);
+ const selected=Math.min(index,counts.length-1);
  const parsed=[...(rangeLabel||'').matchAll(/(\d{2}):(\d{2})/g)].at(-1);
  const label=i=>{
-  const delta=series.length-i;
+  const delta=counts.length-i;
   if(!parsed) return 'vor '+delta+' Std.';
   const hour=(n)=>{const total=(+parsed[1]*60 + +parsed[2]-n*60+1440)%1440;return String(Math.floor(total/60)).padStart(2,'0')+':'+String(total%60).padStart(2,'0');};
   return hour(delta)+'–'+hour(delta-1)+' Uhr';
@@ -42,8 +42,8 @@ function Pulse({series,rangeLabel,hours}) {
     <button type="button" aria-pressed={kind==='ig'} onClick={()=>setKind('ig')}>IG-Kommentare</button>
   </div>
   <figcaption>Beispielverlauf · je Stunde · Skala 0–{max}</figcaption>
-  <p className="qc-reading" aria-live="polite"><strong>{counts[selected]}</strong> {kind==='utm'?'Klicks':'Kommentare'} <span>· {label(selected)}</span></p>
-  <div className="qc-chart">
+  <div className="qc-readout"><p className="qc-reading"><strong>{counts.reduce((sum,n)=>sum+n,0)}</strong> gesamt · {hours} Std.</p><p className="qc-reading" aria-live="polite"><strong>{counts[selected]}</strong> {kind==='utm'?'Klicks':'Kommentare'} <span>· {label(selected)}</span></p></div>
+  <div className="qc-chart"><div className="qc-yaxis" aria-hidden="true">{[max,max*.75,max*.5,max*.25,0].map(n=><span key={n}>{n}</span>)}</div>
    <svg viewBox="0 0 600 132" width="600" height="132" preserveAspectRatio="none" aria-hidden="true">
      {[20,45,70,95,120].map(y=><path key={y} d={'M0 '+y+'H600'} stroke="currentColor" vectorEffect="non-scaling-stroke" className="qc-gridline"/>)}
      <path d={'M '+dots.map(point=>point.join(' ')).join(' L ')} fill="none" stroke="currentColor" strokeLinejoin="round" strokeWidth="2.5" vectorEffect="non-scaling-stroke"/>
@@ -65,7 +65,7 @@ export function CommandCenterView({areas=[],hours,rangeLabel,onHoursChange,mode=
  ['Quickly','Positive Rückmeldungen',find('quickly',/Positiv/i)],
  ['Instagram','Neue Kommentare',find('profilfoto',/Kommentare/i)],
  ];
- const series=fixture[hours];
+ const totals=[find('quickly',/Menschliche Antworten/i),find('profilfoto',/^UTM-Klicks$/i),find('profilfoto',/Kommentare/i)];
  return <section className="qc" data-surface={surface} aria-label="Kommandozentrale">
   <aside className="qc-rail">
     <strong className="qc-brand"><b aria-hidden="true">Q</b> Quickly</strong>
@@ -86,8 +86,9 @@ export function CommandCenterView({areas=[],hours,rangeLabel,onHoursChange,mode=
     </div>
    </header>
    {sample&&<p className="qc-demo">VORSCHAU · Beispieldaten, keine Live-Kennzahlen</p>}
+   {!current&&<section className="qc-summary" aria-label="Kennzahlen im gewählten Zeitraum">{totals.map((entry,i)=><div key={i}><strong>{entry&&usable(entry.m,entry.a,sample)?formatValue(entry.m.value):'—'}</strong><span>{['Menschliche Antworten','UTM-Klicks','Instagram-Kommentare'][i]}</span></div>)}</section>}
    {!current&&<div className="qc-front">
-    <section className="qc-brief" aria-labelledby="qc-focus"><p className="qc-kicker">01 / PRIORITÄTEN</p><h2 id="qc-focus">Zuerst ansehen</h2>
+    <section className="qc-brief" aria-labelledby="qc-focus"><p className="qc-kicker">PRIORITÄTEN</p><h2 id="qc-focus">Zuerst ansehen</h2>
       <ul>{signal.map(([label,action,row])=><li key={label}>
         <button type="button" disabled={!row} onClick={()=>setPick(row.a.id)}>
           <span><small>{label}</small><strong>{action}</strong></span>
@@ -96,13 +97,13 @@ export function CommandCenterView({areas=[],hours,rangeLabel,onHoursChange,mode=
       </li>)}</ul>
     </section>
     <section className="qc-pulse" aria-labelledby="qc-trend">
-      <p className="qc-kicker">02 / ZEITVERLAUF</p><h2 id="qc-trend">Aktivität über Zeit</h2>
-      {sample&&series?<Pulse key={hours} series={series} rangeLabel={rangeLabel} hours={hours}/>:
+      <p className="qc-kicker">ZEITVERLAUF</p><h2 id="qc-trend">Aktivität über Zeit</h2>
+      {sample&&[4,6].includes(hours)?<Pulse key={hours} rangeLabel={rangeLabel} hours={hours}/>:
        <p className="qc-quiet">Kein bestätigter Stundenverlauf verfügbar.</p>}
     </section>
    </div>}
    <section aria-labelledby="qc-work">
-    <div className="qc-section-head"><div><p className="qc-kicker">03 / ARBEITSBEREICHE</p><h2 id="qc-work">{current?'Kennzahlen':'Alle Kennzahlen'}</h2></div>
+    <div className="qc-section-head"><div><p className="qc-kicker">ARBEITSBEREICHE</p><h2 id="qc-work">{current?'Kennzahlen':'Alle Kennzahlen'}</h2></div>
      {current&&<button type="button" onClick={()=>setPick(null)}>Alle Bereiche</button>}</div>
     <div className="qc-grid">
      {(current?[current]:areas).map(a=><section className="qc-card" key={a.id} aria-labelledby={'qc-area-'+a.id}>
