@@ -22,6 +22,7 @@ import MobileSettings from './pages/mobile/MobileSettings';
 import { api } from './api';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import SplashScreen from './components/SplashScreen';
+import { isPhoneApp, wantsDesktopView } from './utils/phone';
 import { DarkModeProvider } from './context/DarkModeContext';
 import { SystemHealthProvider } from './context/SystemHealthContext';
 import { NotificationsProvider } from './context/NotificationsContext';
@@ -33,6 +34,14 @@ function ProtectedRoute({ children }) {
   }
   if (!user) {
     return <Navigate to="/login" replace />;
+  }
+  return children;
+}
+
+// On the phone app, the desktop shell is never the landing page.
+function DesktopGate({ children }) {
+  if (isPhoneApp() && !wantsDesktopView()) {
+    return <Navigate to="/m/replies" replace />;
   }
   return children;
 }
@@ -66,6 +75,7 @@ function AppRoutes() {
       </Route>
       <Route path="/*" element={
         <ProtectedRoute>
+          <DesktopGate>
           <Layout>
             <Routes>
               <Route path="/" element={<Analytics />} />
@@ -85,6 +95,7 @@ function AppRoutes() {
               <Route path="*" element={<Navigate to="/" />} />
             </Routes>
           </Layout>
+          </DesktopGate>
         </ProtectedRoute>
       } />
     </Routes>

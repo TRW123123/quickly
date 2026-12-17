@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../../api';
+import { setDesktopView } from '../../utils/phone';
 import { useAuth } from '../../context/AuthContext';
 import {
   disablePush, enablePush, getDevicePushState, isIos, isStandalone,
@@ -156,10 +157,18 @@ export default function MobileSettings() {
       <p className="mt-3 text-xs text-gray-500">{cfg.devices} Gerät(e) für Push registriert.</p>
       {msg && <p className="mt-2 text-sm text-gray-700">{msg}</p>}
 
+      <a
+        href="/"
+        onClick={() => setDesktopView(true)}
+        className="mt-8 block w-full rounded-lg border border-gray-300 bg-white py-3 text-center text-sm"
+      >
+        Desktop-Ansicht öffnen
+      </a>
+
       <button
         type="button"
         onClick={logout}
-        className="mt-8 w-full rounded-lg border border-gray-300 bg-white py-3 text-sm"
+        className="mt-3 w-full rounded-lg border border-gray-300 bg-white py-3 text-sm"
       >
         Abmelden
       </button>
