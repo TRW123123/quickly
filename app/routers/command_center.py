@@ -11,6 +11,7 @@ from app.time import offset_days
 from app.command_center_quickly import campaign_allowlist, dispatch_statement, utc_window
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.command_center_crm import crm_summary_endpoint, parse_crm_snapshot
 from app.command_center_lab import is_publishable_key, rpc_endpoint, summarize_recent_clicks
 
 router = APIRouter(prefix="/api/command-center", tags=["command-center"])
@@ -72,3 +73,21 @@ async def quickly_dispatches(
         "status": "fresh", "value": dispatches, "hours": hours,
         "start": start.isoformat() + "Z", "end": end.isoformat() + "Z",
     }
+
+
+@router.get("/crm/snapshot")
+async def crm_snapshot(request: Request, response: Response, user=Depends(get_current_user)):
+    """Current CRM workspace status totals, never activity within the 4h/6h filter."""
+    require_owner(request, response, user)
+    url = os.getenv("COMMAND_CENTER_CRM_SUPABASE_URL", "")
+    key = os.getenv("COMMAND_CENTER_CRM_PUBLISHABLE_KEY", "")
+    if not url or not is_publishable_key(key):
+        return {"status": "disconnected", "scope": "snapshot", "metrics": None}
+    try:
+        endpoint = crm_summary_endpoint(url)
+        async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
+            upstream = await client.post(endpoint, headers={"apikey": key}, json={})
+            upstream.raise_for_status()
+        return parse_crm_snapshot(upstream.json())
+    except (ValueError, KeyError, TypeError, httpx.HTTPError):
+        return {"status": "error", "scope": "snapshot", "metrics": None}
