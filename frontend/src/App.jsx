@@ -91,7 +91,7 @@ function AppRoutes() {
               <Route path="/unibox" element={<Unibox />} />
               <Route path="/schedule" element={<Schedule />} />
               <Route path="/analytics" element={<Analytics />} />
-              <Route path="/command-center" element={<Suspense fallback={<p role="status" className="p-4">Übersicht lädt …</p>}><CommandCenter surface="desktop" /></Suspense>} />
+              <Route path="/command-center" element={<Suspense fallback={<p role="status" className="p-4">Übersicht lädt …</p>}><div className="min-h-0 flex-1 overflow-y-auto"><CommandCenter surface="desktop" /></div></Suspense>} />
               <Route path="/settings" element={<Settings />} />
               <Route path="/deliverability-tips" element={<DeliverabilityTips />} />
               <Route path="/system-health" element={<SystemHealth />} />
