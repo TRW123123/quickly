@@ -8,7 +8,12 @@ const fixtureTime = Date.parse('2026-12-17T12:51:00Z');
 export default function CommandCenter({ surface = 'desktop', mode = 'connected', crm, dailyLab, dispatch, onWindowChange }) {
   const [hours, setHours] = useState(6);
   const [asOf, setAsOf] = useState(() => Date.now());
-  const range = overviewWindow(hours, mode==='sample'?fixtureTime:asOf);
+  const response = dispatch?.selectedHours === hours ? dispatch.data : null;
+  const end = typeof response?.end === 'string' && response.end.endsWith('Z') ? Date.parse(response.end) : NaN;
+  const start = typeof response?.start === 'string' && response.start.endsWith('Z') ? Date.parse(response.start) : NaN;
+  const verifiedPeriod = response?.status === 'fresh' && response.hours === hours &&
+    Number.isSafeInteger(response.value) && response.value >= 0 && end - start === hours * 3600000;
+  const range = overviewWindow(hours, mode==='sample' ? fixtureTime : verifiedPeriod ? end : asOf);
   return <CommandCenterView
     mode={mode}
     surface={surface}
