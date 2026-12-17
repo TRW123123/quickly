@@ -80,3 +80,33 @@ export function withQuicklyDispatch(areas, mode, hours, request) {
     }),
   });
 }
+
+const crmLabels = {
+  open: ['Offene Chancen · aktueller Bestand', 'Derzeit offene Chancen im CRM. Kein 4-/6-Stunden-Wert.'],
+  won: ['Chancen im Status „gewonnen“ · aktueller Bestand', 'Derzeit im CRM als gewonnen markierte Chancen. Kein Gewinnzeitpunkt und kein 4-/6-Stunden-Wert.'],
+  due: ['Fällige Nachfassaktionen', 'Für fällige Aufgaben ist noch keine verifizierte CRM-Quelle verbunden.'],
+};
+
+export function withCrmSnapshot(areas, mode, snapshot) {
+  if (mode !== 'connected') return areas;
+  const known = ['loading','disconnected','error'];
+  const utc = typeof snapshot?.read_at === 'string' &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|\+00:00)$/.test(snapshot.read_at)
+    ? Date.parse(snapshot.read_at) : NaN;
+  const iso = Number.isFinite(utc) ? new Date(utc).toISOString() : null;
+  const count = (n) => Number.isSafeInteger(n) && n >= 0 && n <= 2147483647;
+  const hasValue = snapshot?.status === 'fresh' && snapshot.scope === 'snapshot' && iso !== null && iso.slice(0,19) === snapshot.read_at.slice(0,19) &&
+    count(snapshot.metrics?.open_count) && count(snapshot.metrics?.won_count);
+  const status = hasValue ? 'fresh' : (known.includes(snapshot?.status) ? snapshot.status : snapshot == null ? 'disconnected' : 'error');
+  const stamp = hasValue ? iso.slice(0,19).replace('T',' ') + ' UTC' : null;
+  return areas.map(area => area.id !== 'crm' ? area : {
+    ...area,
+    status: hasValue ? 'partial' : status,
+    ...(stamp ? { dataThrough: 'Bestand abgerufen: ' + stamp } : {}),
+    metrics: area.metrics.map(metric => {
+      const [label,definition] = crmLabels[metric.id];
+      if (metric.id === 'due') return { ...metric,label,definition };
+      return { ...metric,label,definition,status,value:hasValue ? snapshot.metrics[metric.id + '_count'] : null };
+    }),
+  });
+}

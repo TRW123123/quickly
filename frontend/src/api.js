@@ -82,7 +82,7 @@ async function _errorFromResponse(res) {
   return err;
 }
 
-async function request(path, options = {}) {
+async function request(path, options = {}, remember = true) {
   const method = (options.method || 'GET').toUpperCase();
   const headers = { ..._authHeaders(), ...options.headers };
   // Force bypass of browser HTTP cache for GET requests so the app always
@@ -106,7 +106,7 @@ async function request(path, options = {}) {
       }
       const retryData = await retryRes.json();
       scheduleReloadIfRestoreComplete(retryRes);
-      if (method === 'GET') _memCache.set(path, retryData);
+      if (remember && method === 'GET') _memCache.set(path, retryData);
       return retryData;
     } catch {
       // Refresh failed – redirect to login (unless already there – see
@@ -120,7 +120,7 @@ async function request(path, options = {}) {
   }
   const data = await res.json();
   scheduleReloadIfRestoreComplete(res);
-  if (method === 'GET') _memCache.set(path, data);
+  if (remember && method === 'GET') _memCache.set(path, data);
   return data;
 }
 
@@ -194,6 +194,7 @@ export async function postJsonForDownload(path, data) {
 
 export const api = {
   get: (path) => request(path, { method: 'GET' }),
+  getPrivate: (path) => request(path, { method: 'GET' }, false),
   post: (path, data) => request(path, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(data) }),
   put: (path, data) => request(path, { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify(data) }),
   patch: (path, data) => request(path, { method: 'PATCH', headers: {'Content-Type':'application/json'}, body: JSON.stringify(data) }),
