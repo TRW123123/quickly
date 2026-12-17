@@ -1,5 +1,5 @@
 import { Routes, Route, Navigate } from 'react-router-dom';
-import { useEffect } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import Layout from './components/Layout';
 import Campaigns from './pages/Campaigns';
 import AddCampaign from './pages/AddCampaign';
@@ -19,6 +19,7 @@ import MobileLayout from './pages/mobile/MobileLayout';
 import MobileReplies from './pages/mobile/MobileReplies';
 import MobileReplyDetail from './pages/mobile/MobileReplyDetail';
 import MobileSettings from './pages/mobile/MobileSettings';
+const MobileOverview = lazy(() => import('./pages/mobile/MobileOverview'));
 import { api } from './api';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import SplashScreen from './components/SplashScreen';
@@ -71,6 +72,7 @@ function AppRoutes() {
         <Route path="replies" element={<MobileReplies />} />
         <Route path="replies/:id" element={<MobileReplyDetail />} />
         <Route path="settings" element={<MobileSettings />} />
+        <Route path="overview" element={<Suspense fallback={<p role="status" className="p-4">Übersicht lädt …</p>}><MobileOverview /></Suspense>} />
         <Route path="*" element={<Navigate to="/m/replies" replace />} />
       </Route>
       <Route path="/*" element={
