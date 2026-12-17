@@ -53,7 +53,7 @@ export function CommandCenterView({areas=[],hours,rangeLabel,onHoursChange,mode=
  const windows=times(rangeLabel,hours);
  const [lab,quick,crm]=['profilfoto','quickly','crm'].map(id=>areas.find(a=>a.id===id));
  const show=id=>!pick||pick===id;
- const val=(a,id)=>num(get(a,id),sample);
+ const val=(a,id)=>{const m=get(a,id);return m?.status==='stale'&&!sample?null:num(m,sample);};
  const source=(a)=>sample?labels.sample:labels[a?.status]||'Nicht verifiziert';
  const primary=sample?[['UTM-Klicks',val(lab,'clicks')],['Instagram-Kommentare',val(lab,'comments')],['Menschliche Antworten',val(quick,'replies')]]:[['UTM-Klicks · Zeitraum',val(lab,'clicks')],['Instagram-Kommentare',val(lab,'comments')],['Erfasste Versände',val(quick,'sent')]];
  const plot=(a,key,title)=>a&&show(a.id)&&<section className={'qc-panel qc-'+key} aria-label={title}><div className="qc-panel-head"><h2>{title}</h2><span>{source(a)}</span></div>
@@ -71,7 +71,7 @@ export function CommandCenterView({areas=[],hours,rangeLabel,onHoursChange,mode=
  {plot(lab,'lab','Profilfoto-Lab & Instagram')}
  <div className="qc-stack" hidden={!show('quickly')&&!show('crm')}>
  {plot(quick,'quickly','Quickly · E-Mail-Aktivität')}
- {crm&&show('crm')&&<section className="qc-panel qc-crm" aria-label="CRM"><div className="qc-panel-head"><h2>CRM · Bestand</h2><span>{source(crm)}</span></div>
+ {crm&&show('crm')&&<section className="qc-panel qc-crm" aria-label="CRM"><div className="qc-panel-head"><h2>CRM · Bestand</h2><span>{source(crm)}{!sample&&crm.dataThrough?' · '+crm.dataThrough:''}</span></div>
  <div className="qc-crm-chart">{crmBars.length?crmBars.map(([label,n])=><div key={label} className="qc-crm-row"><span>{label}</span><strong>{form(n)}</strong><meter aria-label={label} min="0" max={maxCRM} value={n}/></div>):<div className="qc-empty">Kein bestätigter CRM-Bestand.</div>}</div><MetricDetails area={crm} sample={sample}/></section>}
  </div></div></section>;
 }
