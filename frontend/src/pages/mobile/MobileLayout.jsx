@@ -1,7 +1,7 @@
 import { NavLink, Outlet } from 'react-router-dom';
 
 const tab = ({ isActive }) =>
-  `flex-1 py-3 text-center text-sm font-medium ${isActive ? 'text-teal-600' : 'text-gray-500'}`;
+  `flex min-h-[48px] min-w-0 flex-1 items-center justify-center break-words border-t-2 px-1 py-2 text-center text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-4px] focus-visible:outline-teal-800 ${isActive ? 'border-teal-800 bg-teal-50 font-bold text-teal-800' : 'border-transparent font-medium text-gray-600'}`;
 
 /** Phone shell: content on top, three tabs at the bottom. No desktop sidebar. */
 export default function MobileLayout() {
