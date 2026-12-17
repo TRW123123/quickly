@@ -1,5 +1,6 @@
 """Owner-only, optionally connected Kommandozentrale read APIs."""
 import os
+from datetime import datetime, timezone
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -13,7 +14,10 @@ from app.command_center_quickly import campaign_allowlist, dispatch_statement, u
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.command_center_crm import crm_summary_endpoint, parse_crm_snapshot
-from app.command_center_lab import is_publishable_key, rpc_endpoint, summarize_recent_clicks
+from app.command_center_lab import (
+    LAB_RPC_LOOKBACK_DAYS, LAB_RPC_ROW_CAP, is_publishable_key, require_complete_lab_page,
+    rpc_endpoint, summarize_recent_clicks,
+)
 
 router = APIRouter(prefix="/api/command-center", tags=["command-center"])
 
@@ -58,11 +62,20 @@ async def profilfoto_daily(request: Request, response: Response, user=Depends(ge
     if not url or not is_publishable_key(key):
         return {"status": "disconnected", "value": None}
     try:
+        # Capture the calendar window before the RPC, even across midnight.
+        as_of = datetime.now(timezone.utc)
         endpoint = rpc_endpoint(url)
         async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
-            upstream = await client.post(endpoint, headers={"apikey": key}, json={"p_days": 7})
+            upstream = await client.post(
+                endpoint,
+                headers={"apikey": key, "Prefer": "count=exact"},
+                params={"limit": LAB_RPC_ROW_CAP + 1},
+                json={"p_days": LAB_RPC_LOOKBACK_DAYS},
+            )
             upstream.raise_for_status()
-        return summarize_recent_clicks(upstream.json())
+        rows = upstream.json()
+        require_complete_lab_page(rows, upstream.headers.get("Content-Range"))
+        return summarize_recent_clicks(rows, as_of)
     except (ValueError, TypeError, KeyError, httpx.HTTPError):
         return {"status": "error", "value": None}
 

@@ -5,7 +5,10 @@ import base64
 import json
 import re
 
-_MAX_ROWS = 1000
+# RPC bounds are rolling, not local dates: near the end of a 25-hour
+# Berlin day, even eight 24-hour days can omit part of the earliest day.
+LAB_RPC_LOOKBACK_DAYS = 9
+LAB_RPC_ROW_CAP = 1000
 _MAX_CLICKS_PER_ROW = 1_000_000_000
 _BERLIN = ZoneInfo("Europe/Berlin")
 
@@ -29,22 +32,36 @@ def rpc_endpoint(url: str) -> str:
     return url.rstrip("/") + "/rest/v1/rpc/lab_clicks_daily"
 
 
+def require_complete_lab_page(rows: object, content_range: str | None) -> None:
+    """Refuse HTTP pagination or an unknown count rather than infer a zero.
+
+    The RPC separately caps its SQL output at 2000 groups, strictly above
+    our own cap, so an accepted exact single page cannot hit the SQL limit.
+    """
+    if not isinstance(rows, list) or len(rows) > LAB_RPC_ROW_CAP:
+        raise ValueError("Invalid aggregate response")
+    expected = f"0-{len(rows) - 1}/{len(rows)}" if rows else "*/0"
+    if content_range != expected:
+        raise ValueError("Incomplete aggregate response")
+
+
 def summarize_recent_clicks(rows: object, now: datetime | None = None) -> dict:
-    if not isinstance(rows, list) or len(rows) > _MAX_ROWS:
+    if not isinstance(rows, list) or len(rows) > LAB_RPC_ROW_CAP:
         raise ValueError("Invalid aggregate response")
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("Timezone-aware time required")
     today = now.astimezone(_BERLIN).date()
     start = today - timedelta(days=7)
+    closed_days = [start + timedelta(days=offset) for offset in range(7)]
     observed = {}
     seen = set()
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("Invalid aggregate row")
         day = date.fromisoformat(row["day"])
-        if day >= today or day < start:
-            continue
+        if day.isoformat() != row["day"]:
+            raise ValueError("Invalid aggregate date")
         utm, clicks = row["is_utm"], row["clicks"]
         if type(utm) is not bool or type(clicks) is not int or not 0 <= clicks <= _MAX_CLICKS_PER_ROW:
             raise ValueError("Invalid aggregate row")
@@ -55,7 +72,11 @@ def summarize_recent_clicks(rows: object, now: datetime | None = None) -> dict:
         if key in seen:
             raise ValueError("Duplicate aggregate dimension")
         seen.add(key)
-        observed[day] = observed.get(day, 0) + (clicks if utm else 0)
+        # No day row is not evidence that the source recorded zero clicks.
+        # With a complete RPC result, a non-UTM-only observed day does prove
+        # zero for the UTM cohort under this RPC's definition.
+        if start <= day < today:
+            observed[day] = observed.get(day, 0) + (clicks if utm else 0)
     return {
         "status": "fresh" if len(observed) == 7 else "partial",
         "value": sum(observed.values()) if len(observed) == 7 else None,
@@ -63,4 +84,7 @@ def summarize_recent_clicks(rows: object, now: datetime | None = None) -> dict:
         "start": start.isoformat(),
         "end": (today - timedelta(days=1)).isoformat(),
         "source": "Profilfoto-Lab",
+        "series": {
+            "utm_closed_days": [{"date": day.isoformat(), "value": observed.get(day)} for day in closed_days],
+        },
     }
