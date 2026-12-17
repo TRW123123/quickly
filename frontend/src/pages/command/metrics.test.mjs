@@ -18,3 +18,14 @@ test('unknown mode and time are rejected', () => {
   assert.throws(()=>assembleAreas({ hours: 6, mode:'demo' }));
   assert.throws(()=>assembleAreas({ hours: 24, mode:'sample' }));
 });
+
+test('separates daily Lab metric, validates zero and never contaminates sample mode', async () => {
+  const { withLabDaily } = await import('./metrics.mjs');
+  const daily = {status:'fresh',value:0,covered_days:7,start:'2026-12-10',end:'2026-12-16'};
+  const a = assembleAreas({ hours: 6, mode: 'connected' });
+  assert.equal(withLabDaily(a, 'connected', daily)[2].metrics.at(-1).value, 0);
+  assert.match(withLabDaily(a, 'connected', daily)[2].metrics.at(-1).definition, /kein 4-\/6-Stunden/);
+  assert.equal(withLabDaily(a, 'connected', {...daily,covered_days:6})[2].metrics.at(-1).value, null);
+  const s = assembleAreas({ hours: 6, mode: 'sample' });
+  assert.equal(withLabDaily(s,'sample',daily), s);
+});

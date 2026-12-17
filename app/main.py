@@ -53,6 +53,7 @@ from app.routers import analytics as analytics_router
 from app.routers import blocklist as blocklist_router
 from app.routers import reply_inbox as reply_inbox_router
 from app.routers import mobile as mobile_router
+from app.routers import command_center as command_center_router
 from app.routers import crm_leads as crm_leads_router
 from app.jobs import run_send_job, run_slot_scan_job, last_send_job_run, last_send_job_sent_count, run_telemetry_heartbeat_job
 from app.unibox import queue_sync_for_all_inboxes, run_unibox_sync_job
@@ -346,6 +347,7 @@ app.include_router(analytics_router.router, dependencies=_auth_deps)
 app.include_router(blocklist_router.router, dependencies=_auth_deps)
 app.include_router(reply_inbox_router.router, dependencies=_auth_deps)
 app.include_router(mobile_router.router, dependencies=_auth_deps)
+app.include_router(command_center_router.router, dependencies=_auth_deps)
 app.include_router(crm_leads_router.router, dependencies=_auth_deps)
 
 # lightweight public utility for MX-based provider detection

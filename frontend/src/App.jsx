@@ -27,7 +27,7 @@ import { DarkModeProvider } from './context/DarkModeContext';
 import { SystemHealthProvider } from './context/SystemHealthContext';
 import { NotificationsProvider } from './context/NotificationsContext';
 
-const CommandCenter = lazy(() => import('./pages/command/CommandCenter'));
+const CommandCenter = lazy(() => import('./pages/command/ConnectedCommandCenter'));
 
 function ProtectedRoute({ children }) {
   const { user, loading } = useAuth();

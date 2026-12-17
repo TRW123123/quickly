@@ -32,3 +32,28 @@ export function assembleAreas({ hours, mode }) {
     })),
   }));
 }
+
+export function withLabDaily(areas, mode, daily) {
+  if (mode !== 'connected' || !daily) return areas;
+  const validDate = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
+  const known = ['loading','disconnected','error','partial','fresh'];
+  const hasRange = validDate(daily.start) && validDate(daily.end);
+  const hasValue = daily.status === 'fresh' && hasRange && daily.covered_days === 7 &&
+    Number.isSafeInteger(daily.value) && daily.value >= 0;
+  const status = daily.status === 'fresh' && !hasValue ? 'error' :
+    (known.includes(daily.status) ? daily.status : 'error');
+  return areas.map(area => area.id !== 'profilfoto' ? area : {
+    ...area,
+    status: hasValue ? 'partial' : area.status,
+    metrics: [
+      ...area.metrics,
+      {
+        id:'utm_closed_days', label:'UTM-Klicks · 7 abgeschlossene Tage', unit:'Anzahl',
+        value:hasValue ? daily.value : null, status,
+        definition:hasRange
+          ? `${daily.start} bis ${daily.end} · Berlin. Separater Tagesbericht, kein 4-/6-Stunden-Wert.`
+          : 'Separater Tagesbericht, kein 4-/6-Stunden-Wert.',
+      },
+    ],
+  });
+}
