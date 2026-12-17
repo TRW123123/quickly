@@ -10,7 +10,7 @@ from app.auth import get_current_user, resolve_current_user
 from app.database import get_db
 from app.settings_manager import settings
 from app.time import offset_days
-from app.command_center_quickly import campaign_allowlist, dispatch_statement, utc_window
+from app.command_center_quickly import campaign_allowlist, dispatch_series, dispatch_statement, utc_window
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.command_center_crm import crm_summary_endpoint, parse_crm_snapshot
@@ -98,14 +98,16 @@ async def quickly_dispatches(
     if settings.test_mode or offset_days() != 0:
         return {"status": "partial", "value": None}
     try:
-        covered, dispatches = (await db.execute(dispatch_statement(ids, start, end))).one()
-    except SQLAlchemyError:
+        covered, dispatches, *counts = (await db.execute(dispatch_statement(ids, start, end))).one()
+        if covered != len(ids):
+            return {"status": "partial", "value": None}
+        hourly = dispatch_series(start, end, dispatches, counts)
+    except (SQLAlchemyError, ValueError, TypeError):
         return {"status": "error", "value": None}
-    if covered != len(ids):
-        return {"status": "partial", "value": None}
     return {
         "status": "fresh", "value": dispatches, "hours": hours,
         "start": start.isoformat() + "Z", "end": end.isoformat() + "Z",
+        "series": {"dispatches": hourly},
     }
 
 
