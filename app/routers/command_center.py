@@ -3,8 +3,9 @@ import os
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.security import HTTPAuthorizationCredentials
 
-from app.auth import get_current_user
+from app.auth import get_current_user, resolve_current_user
 from app.database import get_db
 from app.settings_manager import settings
 from app.time import offset_days
@@ -27,6 +28,26 @@ def require_owner(request: Request, response: Response, user):
     ):
         raise HTTPException(status_code=404, detail="Nicht gefunden")
     response.headers["Cache-Control"] = "private, no-store"
+
+
+@router.get("/access")
+async def command_center_access(request: Request, response: Response, db: AsyncSession = Depends(get_db)):
+    """Determine visibility using only a verified current owner JWT; no source read."""
+    no_store = {"Cache-Control": "private, no-store"}
+    bearer = request.headers.get("authorization", "")
+    if request.headers.get("x-api-key"):
+        raise HTTPException(404, "Nicht gefunden", headers=no_store)
+    if not bearer.startswith("Bearer ") or bearer[7:].count(".") != 2:
+        raise HTTPException(401, "Not authenticated", headers=no_store)
+    try:
+        # Never pass an API key/cookie fallback to the general resolver.
+        user = await resolve_current_user(
+            request, db, HTTPAuthorizationCredentials(scheme="Bearer", credentials=bearer[7:])
+        )
+        require_owner(request, response, user)
+    except HTTPException as error:
+        raise HTTPException(error.status_code, error.detail, headers=no_store) from None
+    return {"allowed": True}
 
 
 @router.get("/profilfoto/daily")

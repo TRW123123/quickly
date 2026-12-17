@@ -17,12 +17,13 @@ import {
 import { useUniboxNotifications } from '../../context/UniboxNotificationsContext';
 import { useNotifications } from '../../context/NotificationsContext';
 import { useOnboarding } from '../../context/OnboardingContext';
+import { useCommandCenterAccess } from '../../context/CommandCenterAccess';
 import { useSystemHealth } from '../../context/SystemHealthContext';
 
 // links including icons
 const links = [
   { to: '/analytics', label: 'Analytics', icon: <RiLineChartLine size={20} /> },
-  { to: '/command-center', label: 'Kommandozentrale', icon: <RiLineChartLine size={20} /> },
+  { to: '/command-center', ownerOnly: true, label: 'Kommandozentrale', icon: <RiLineChartLine size={20} /> },
   { to: '/campaigns', label: 'Campaigns', icon: <RiSendPlaneLine size={20} /> },
   { to: '/leads', label: 'Leads', icon: <RiContactsLine size={20} /> },
   { to: '/inboxes', label: 'Inboxes', icon: <RiMailLine size={20} /> },
@@ -98,6 +99,7 @@ function buildFeatureUrl() {
 
 export default function Sidebar({ collapsed, onToggle }) {
   const location = useLocation();
+  const canSeeCommandCenter = useCommandCenterAccess() === 'allowed';
   const { count: unreadCount } = useUniboxNotifications();
   const { count: notifUnreadCount } = useNotifications();
   const { startOnboarding } = useOnboarding();
@@ -143,7 +145,7 @@ export default function Sidebar({ collapsed, onToggle }) {
         )}
       </NavLink>
       <div className="flex flex-col gap-2">
-        {links.map(l => (
+        {links.filter(l => !l.ownerOnly || canSeeCommandCenter).map(l => (
           <div key={l.to} className="relative group">
             <NavLink
               to={l.to}

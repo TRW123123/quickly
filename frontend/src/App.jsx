@@ -21,6 +21,7 @@ import MobileReplyDetail from './pages/mobile/MobileReplyDetail';
 import MobileSettings from './pages/mobile/MobileSettings';
 import { api } from './api';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { CommandCenterAccessProvider, useCommandCenterAccess } from './context/CommandCenterAccess';
 import SplashScreen from './components/SplashScreen';
 import { isPhoneApp, wantsDesktopView } from './utils/phone';
 import { DarkModeProvider } from './context/DarkModeContext';
@@ -38,6 +39,14 @@ function ProtectedRoute({ children }) {
     return <Navigate to="/login" replace />;
   }
   return children;
+}
+
+function CommandCenterGate({ children, fallback }) {
+  const access = useCommandCenterAccess();
+  if (access === 'loading') {
+    return <p role="status" className="p-4">Zugriff wird geprüft …</p>;
+  }
+  return access === 'allowed' ? children : <Navigate to={fallback} replace />;
 }
 
 // On the phone app, the desktop shell is never the landing page.
@@ -73,7 +82,7 @@ function AppRoutes() {
         <Route path="replies" element={<MobileReplies />} />
         <Route path="replies/:id" element={<MobileReplyDetail />} />
         <Route path="settings" element={<MobileSettings />} />
-        <Route path="overview" element={<Suspense fallback={<p role="status" className="p-4">Übersicht lädt …</p>}><CommandCenter surface="mobile" /></Suspense>} />
+        <Route path="overview" element={<CommandCenterGate fallback="/m/replies"><Suspense fallback={<p role="status" className="p-4">Übersicht lädt …</p>}><CommandCenter surface="mobile" /></Suspense></CommandCenterGate>} />
         <Route path="*" element={<Navigate to="/m/replies" replace />} />
       </Route>
       <Route path="/*" element={
@@ -91,7 +100,7 @@ function AppRoutes() {
               <Route path="/unibox" element={<Unibox />} />
               <Route path="/schedule" element={<Schedule />} />
               <Route path="/analytics" element={<Analytics />} />
-              <Route path="/command-center" element={<Suspense fallback={<p role="status" className="p-4">Übersicht lädt …</p>}><div className="min-h-0 flex-1 overflow-y-auto"><CommandCenter surface="desktop" /></div></Suspense>} />
+              <Route path="/command-center" element={<CommandCenterGate fallback="/analytics"><Suspense fallback={<p role="status" className="p-4">Übersicht lädt …</p>}><div className="min-h-0 flex-1 overflow-y-auto"><CommandCenter surface="desktop" /></div></Suspense></CommandCenterGate>} />
               <Route path="/settings" element={<Settings />} />
               <Route path="/deliverability-tips" element={<DeliverabilityTips />} />
               <Route path="/system-health" element={<SystemHealth />} />
@@ -112,7 +121,7 @@ export default function App() {
       <AuthProvider>
         <SystemHealthProvider>
           <NotificationsProvider>
-            <AppRoutes />
+            <CommandCenterAccessProvider><AppRoutes /></CommandCenterAccessProvider>
           </NotificationsProvider>
         </SystemHealthProvider>
       </AuthProvider>
