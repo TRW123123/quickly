@@ -21,7 +21,7 @@ function usable(item, area, sample) {
  return item?.value != null && (typeof item.value !== 'number' || Number.isFinite(item.value))
  && (sample || verified.includes(item.status || area.status));
 }
-const fixture = {4:[9,17,12,16],6:[8,15,12,18,14,10]};
+const fixture = {4:[7,15,12,15],6:[8,15,12,18,14,10]};
 function Pulse({series,rangeLabel}) {
  const [index,setIndex]=useState(series.length-1);
  const selected=Math.min(index,series.length-1);
