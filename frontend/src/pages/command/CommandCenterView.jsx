@@ -24,7 +24,7 @@ function Track({item,hours,index,select,windowLabels,bars}){
  const series=demo[item.id].slice(-hours);
  const dots=series.map((v,i)=>[100*(i+.5)/hours,100-v/item.max*100]);
  return <div className={'qc-track qc-'+item.color}>
-  <header><span>{item.label}</span><strong>{series[index]}</strong><small>je Stunde · {series.reduce((a,b)=>a+b,0)} gesamt</small></header>
+  <header><span>{item.label}</span><strong>{series[index]}</strong><small>{windowLabels[index]?.[1]} · {series.reduce((a,b)=>a+b,0)} gesamt</small></header>
   <div className="qc-plot">
    <div className="qc-yaxis" aria-hidden="true"><span>{item.max}</span><span>{item.max/2}</span><span>0</span></div>
    <div className="qc-graph">
@@ -36,7 +36,7 @@ function Track({item,hours,index,select,windowLabels,bars}){
      </>}
      <path d={'M '+dots[index][0]+' 0V100'} className="qc-cross" vectorEffect="non-scaling-stroke"/>
     </svg>
-    <div className="qc-scrub">{windowLabels.map(([stamp,full],i)=><button type="button" key={i} aria-pressed={i===index} aria-label={item.label+' '+full+', '+series[i]} onFocus={()=>select(i)} onPointerEnter={()=>select(i)} onClick={()=>select(i)} onKeyDown={e=>{if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();e.currentTarget.parentElement.children[Math.max(0,Math.min(hours-1,i+(e.key==='ArrowLeft'?-1:1)))].focus();}}}><small>{stamp}</small></button>)}</div>
+    <div className="qc-scrub">{windowLabels.map(([stamp,full],i)=><button type="button" key={i} tabIndex={i===index?0:-1} aria-pressed={i===index} aria-label={item.label+' '+full+', '+series[i]} onFocus={()=>select(i)} onPointerEnter={e=>{if(e.pointerType==='mouse') select(i);}} onClick={()=>select(i)} onKeyDown={e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();const step=e.key==='Home'?0:e.key==='End'?hours-1:Math.max(0,Math.min(hours-1,i+(e.key==='ArrowLeft'?-1:1)));e.currentTarget.parentElement.children[step].focus();}}}><small>{stamp}</small></button>)}</div>
    </div>
   </div>
  </div>;
@@ -57,7 +57,7 @@ export function CommandCenterView({areas=[],hours,rangeLabel,onHoursChange,mode=
  const source=(a)=>sample?labels.sample:labels[a?.status]||'Nicht verifiziert';
  const primary=sample?[['UTM-Klicks',val(lab,'clicks')],['Instagram-Kommentare',val(lab,'comments')],['Menschliche Antworten',val(quick,'replies')]]:[['UTM-Klicks · Zeitraum',val(lab,'clicks')],['Instagram-Kommentare',val(lab,'comments')],['Erfasste Versände',val(quick,'sent')]];
  const plot=(a,key,title)=>a&&show(a.id)&&<section className={'qc-panel qc-'+key} aria-label={title}><div className="qc-panel-head"><h2>{title}</h2><span>{source(a)}</span></div>
-   {sample?<><p className="qc-time" aria-live="polite">{windows[index]?.[1]} · Berlin</p>{tracks[key].map(item=><Track key={item.id} item={item} hours={hours} index={index} select={select} windowLabels={windows} bars={key==='quickly'}/>)}</>:<div className="qc-empty">Kein bestätigter Stundenverlauf.{val(a,'sent')!==null&&<strong>{form(val(a,'sent'))} erfasste Versände im Zeitraum</strong>}{val(a,'utm_closed_days')!==null&&<strong>{form(val(a,'utm_closed_days'))} UTM-Klicks · 7 abgeschlossene Tage</strong>}</div>}
+   {sample?<><p className="qc-time">{windows[index]?.[1]} · Berlin</p>{tracks[key].map(item=><Track key={item.id} item={item} hours={hours} index={index} select={select} windowLabels={windows} bars={key==='quickly'}/>)}</>:<div className="qc-empty">Kein bestätigter Stundenverlauf.{val(a,'sent')!==null&&<strong>{form(val(a,'sent'))} erfasste Versände im Zeitraum</strong>}{val(a,'utm_closed_days')!==null&&<strong>{form(val(a,'utm_closed_days'))} UTM-Klicks · 7 abgeschlossene Tage</strong>}</div>}
    <MetricDetails area={a} sample={sample}/></section>;
  const crmBars=sample?[['Offene Chancen',12],['Gewonnen (Beispielbestand)',3],['Fällige Nachfassaktionen',3]]:[['Offene Chancen',val(crm,'open')],['Gewonnene Chancen',val(crm,'won')]].filter(x=>x[1]!==null);
  const maxCRM=Math.max(12,...crmBars.map(x=>x[1]));
