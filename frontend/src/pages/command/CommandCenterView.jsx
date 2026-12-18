@@ -57,16 +57,21 @@ export function CommandCenterView({areas=[],hours,rangeLabel,onHoursChange,mode=
  const show=id=>!pick||pick===id;
  const val=(a,id)=>{const m=get(a,id);return m?.status==='stale'&&!sample?null:num(m,sample);};
  const source=(a)=>sample?labels.sample:labels[a?.status]||'Nicht verifiziert';
- const primary=sample?[['UTM-Klicks',val(lab,'clicks')],['Instagram-Kommentare',val(lab,'comments')],['Menschliche Antworten',val(quick,'replies')]]:[['UTM-Klicks · Zeitraum',val(lab,'clicks')],['Instagram-Kommentare',val(lab,'comments')],['Erfasste Versände',val(quick,'sent')]];
+ const primary=sample?[['UTM-Klicks',val(lab,'clicks')],['Instagram-Kommentare',val(lab,'comments')],['Menschliche Antworten',val(quick,'replies')]]:[['UTM-Klicks · 7 Tage',val(lab,'utm_closed_days')],['Instagram-Kommentare',val(lab,'comments')],['Erfasste Versände',val(quick,'sent')]];
+ const missing=(a,key)=>{
+   const metrics=key==='lab' ? [['revenue','Umsatz'],['comments','Instagram-Kommentare']] : [['replies','Menschliche Antworten']];
+   return metrics.filter(([id])=>val(a,id)===null).map(([,label])=>label).join(' · ');
+ };
  const plot=(a,key,title)=>a&&show(a.id)&&<section className={'qc-panel qc-'+key} aria-label={title}><div className="qc-panel-head"><h2>{title}</h2><span>{!sample && key==='lab' && labDailySeries ? (labDailySeries.covered>0 ? labels.partial : 'Keine bestätigten Werte') : source(a)}</span></div>
    {sample?<><p className="qc-time">{windows[index]?.[1]} · Berlin</p>{tracks[key].map(item=><Track key={item.id} item={item} hours={hours} index={index} select={select} windowLabels={windows} bars={key==='quickly'}/>)}</>:key==='quickly'&&dispatchHourly?<DispatchHourlyChart key={dispatchHourly.points[0].start} series={dispatchHourly}/>:key==='lab'&&labDailySeries?<LabDailyChart key={labDailySeries.points[6].date} series={labDailySeries}/>:<div className="qc-empty">Kein bestätigter Stundenverlauf.{val(a,'sent')!==null&&<strong>{form(val(a,'sent'))} erfasste Versände im Zeitraum</strong>}{val(a,'utm_closed_days')!==null&&<strong>{form(val(a,'utm_closed_days'))} UTM-Klicks · 7 abgeschlossene Tage</strong>}</div>}
+   {!sample && missing(a,key) && <p className="qc-missing"><strong>Nicht verfügbar:</strong> {missing(a,key)}</p>}
    {!sample && key==='lab' && onLabRetry && <button type="button" className="qc-retry" onClick={onLabRetry}>Profilfoto-Lab erneut laden</button>}
    <MetricDetails area={a} sample={sample}/></section>;
  const crmBars=sample?[['Offene Chancen',12],['Gewonnen (Beispielbestand)',3],['Fällige Nachfassaktionen',3]]:[['Offene Chancen',val(crm,'open')],['Gewonnene Chancen',val(crm,'won')]].filter(x=>x[1]!==null);
  const maxCRM=Math.max(12,...crmBars.map(x=>x[1]));
  return <section className="qc" data-surface={surface} aria-label="Kommandozentrale"><header className="qc-head">
   <div><p className="qc-brand">QUICKLY / KOMMANDOZENTRALE</p><h1>Aktivität</h1></div>
-  <fieldset><legend>Zeitraum</legend>{[4,6].map(h=><button type="button" key={h} aria-pressed={hours===h} onClick={()=>onHoursChange?.(h)}>{h} Std.</button>)}</fieldset>
+  <fieldset><legend>{sample?'Zeitraum':'Versandzeitraum'}</legend>{[4,6].map(h=><button type="button" key={h} aria-pressed={hours===h} onClick={()=>onHoursChange?.(h)}>{h} Std.</button>)}</fieldset>
  </header><div className="qc-tools"><span className={sample?'qc-badge':'qc-range'}>{sample?'BEISPIELDATEN':rangeLabel}</span>{sample&&<span className="qc-range">{rangeLabel}</span>}
  <nav aria-label="Arbeitsbereiche"><button type="button" aria-pressed={!pick} onClick={()=>setPick(null)}>Alle</button>{[lab,quick,crm].filter(Boolean).map(a=><button type="button" key={a.id} aria-pressed={pick===a.id} onClick={()=>setPick(a.id)}>{a.title}</button>)}</nav></div>
  {!pick&&<div className="qc-summary">{primary.map(([label,n])=><div key={label}><strong>{form(n)}</strong><span>{label}</span></div>)}</div>}
