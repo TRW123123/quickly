@@ -1,12 +1,27 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../../api';
+import { MobileHeader, useMobileHub } from './MobileShell';
 
 const FILTERS = [
-  { id: 'unanswered', label: 'Unbeantwortet' },
+  { id: 'unanswered', label: 'Offen' },
   { id: 'all', label: 'Alle' },
   { id: 'done', label: 'Erledigt' },
 ];
+
+const CLASSIFICATION_MAP = {
+  interested: { label: 'Interessiert', cls: 'bg-emerald-50 text-emerald-700' },
+  meeting_request: { label: 'Termin', cls: 'bg-emerald-50 text-emerald-700' },
+  positive: { label: 'Positiv', cls: 'bg-emerald-50 text-emerald-700' },
+  referral: { label: 'Weiterleitung', cls: 'bg-indigo-50 text-indigo-700' },
+  question: { label: 'Rückfrage', cls: 'bg-indigo-50 text-indigo-700' },
+  not_interested: { label: 'Absage', cls: 'bg-slate-100 text-slate-600' },
+  unsubscribed: { label: 'Abgemeldet', cls: 'bg-rose-50 text-rose-700' },
+  bounce: { label: 'Bounce', cls: 'bg-amber-50 text-amber-800' },
+  out_of_office: { label: 'Abwesenheit', cls: 'bg-amber-50 text-amber-800' },
+  auto_reply: { label: 'Auto', cls: 'bg-amber-50 text-amber-800' },
+  wrong_person: { label: 'Falscher Kontakt', cls: 'bg-slate-100 text-slate-600' },
+};
 
 export function formatWhen(value) {
   if (!value) return '';
@@ -20,27 +35,47 @@ export function formatWhen(value) {
     : d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' });
 }
 
+function getClassificationBadge(classification, isPositive) {
+  if (classification) {
+    const key = String(classification).toLowerCase().trim();
+    if (CLASSIFICATION_MAP[key]) return CLASSIFICATION_MAP[key];
+    return {
+      label: key.replace(/_/g, ' '),
+      cls: isPositive ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600',
+    };
+  }
+  return null;
+}
+
 export default function MobileReplies() {
+  const { refreshOverview } = useMobileHub();
   const [filter, setFilter] = useState('unanswered');
+  const [includeAuto, setIncludeAuto] = useState(false);
   const [items, setItems] = useState(null);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
   const load = useCallback(async () => {
+    setLoading(true);
     setError('');
     try {
-      const data = await api.get(`/mobile/replies?filter=${filter}`);
-      setItems(data.items);
+      const data = await api.get(`/mobile/replies?filter=${filter}&include_auto=${includeAuto}`);
+      setItems(Array.isArray(data?.items) ? data.items : []);
     } catch (e) {
       setError(e.message || 'Laden fehlgeschlagen');
       setItems([]);
+    } finally {
+      setLoading(false);
     }
-  }, [filter]);
+  }, [filter, includeAuto]);
 
   useEffect(() => {
     setItems(null);
     load();
     const t = setInterval(load, 60000);
-    const onVisible = () => document.visibilityState === 'visible' && load();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') load();
+    };
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       clearInterval(t);
@@ -48,53 +83,148 @@ export default function MobileReplies() {
     };
   }, [load]);
 
-  return (
-    <div>
-      <div className="sticky top-0 z-10 border-b border-gray-200 bg-white px-4 pb-3 pt-4" style={{ paddingTop: 'max(1rem, env(safe-area-inset-top))' }}>
-        <div className="mb-3 flex items-center justify-between">
-          <h1 className="text-lg font-semibold">Antworten</h1>
-          <button type="button" onClick={load} className="text-sm text-teal-600">Aktualisieren</button>
-        </div>
-        <div className="flex gap-2">
-          {FILTERS.map((f) => (
-            <button
-              key={f.id}
-              type="button"
-              onClick={() => setFilter(f.id)}
-              className={`rounded-full px-3 py-1 text-sm ${
-                filter === f.id ? 'bg-teal-500 text-white' : 'bg-gray-100 text-gray-700'
-              }`}
-            >
-              {f.label}
-            </button>
-          ))}
-        </div>
-      </div>
+  const handleRefresh = () => {
+    load();
+    refreshOverview();
+  };
 
-      {error && <p className="px-4 py-3 text-sm text-red-600">{error}</p>}
-      {items === null && <p className="px-4 py-6 text-sm text-gray-500">Lade …</p>}
-      {items && items.length === 0 && !error && (
-        <p className="px-4 py-10 text-center text-sm text-gray-500">
-          {filter === 'unanswered' ? 'Nichts offen. Alles beantwortet.' : 'Keine Antworten.'}
-        </p>
-      )}
-      <ul className="divide-y divide-gray-200 bg-white">
-        {(items || []).map((it) => (
-          <li key={it.id}>
-            <Link to={`/m/replies/${it.id}`} className="block px-4 py-3 active:bg-gray-50">
-              <div className="flex items-baseline justify-between gap-3">
-                <span className={`truncate ${it.status === 'neu' ? 'font-semibold' : 'font-medium'}`}>
-                  {it.from_name || it.company || it.from_email}
-                </span>
-                <span className="shrink-0 text-xs text-gray-500">{formatWhen(it.received_at)}</span>
-              </div>
-              <div className="truncate text-xs text-teal-700">{it.campaign_name}</div>
-              <div className="truncate text-sm text-gray-600">{it.snippet || it.subject}</div>
-              {it.has_note && <span className="mt-1 inline-block text-xs text-amber-600">Notiz</span>}
-            </Link>
-          </li>
-        ))}
-      </ul>
+  return (
+    <div className="pb-6">
+      <MobileHeader title="Antworten" onRefresh={handleRefresh} refreshing={loading}>
+        <div className="flex items-center justify-between gap-2 px-4 pb-3">
+          <div className="flex items-center gap-1.5" role="tablist" aria-label="Antworten-Filter">
+            {FILTERS.map((f) => {
+              const active = filter === f.id;
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setFilter(f.id)}
+                  className={`min-h-[40px] rounded-full px-3.5 text-sm font-medium transition-colors ${
+                    active
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-slate-100 text-slate-600 active:bg-slate-200'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={includeAuto}
+            onClick={() => setIncludeAuto((v) => !v)}
+            className={`flex min-h-[40px] shrink-0 items-center gap-2 rounded-full border px-3 text-xs font-medium transition-colors ${
+              includeAuto
+                ? 'border-amber-300 bg-amber-50 text-amber-900'
+                : 'border-slate-200 bg-white text-slate-600 active:bg-slate-50'
+            }`}
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${includeAuto ? 'bg-amber-500' : 'bg-slate-300'}`}
+              aria-hidden="true"
+            />
+            <span>Auto/Bounces</span>
+          </button>
+        </div>
+      </MobileHeader>
+
+      <div className="mx-auto max-w-xl">
+        {error && (
+          <div className="mx-4 mt-4 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800">
+            {error}
+          </div>
+        )}
+
+        {items === null && (
+          <p className="px-4 py-8 text-center text-sm text-slate-400">Lade Antworten …</p>
+        )}
+
+        {items && items.length === 0 && !error && (
+          <div className="px-6 py-14 text-center">
+            <p className="text-sm font-medium text-slate-700">
+              {filter === 'unanswered' ? 'Alles beantwortet.' : 'Keine Antworten in dieser Ansicht.'}
+            </p>
+            {!includeAuto && filter !== 'done' && (
+              <p className="mt-1 text-xs text-slate-400">
+                Automatische Mails &amp; Bounces sind ausgeblendet.
+              </p>
+            )}
+          </div>
+        )}
+
+        {items && items.length > 0 && (
+          <ul className="divide-y divide-slate-100 border-b border-slate-200/80 bg-white">
+            {items.map((it) => {
+              const clsBadge = getClassificationBadge(it.classification, it.is_positive);
+              const showPositive = Boolean(it.is_positive) && clsBadge?.label !== 'Positiv';
+              const isNew = it.status === 'neu';
+
+              return (
+                <li key={it.id}>
+                  <Link
+                    to={`/m/replies/${it.id}`}
+                    className="block min-h-[72px] px-4 py-3.5 transition-colors active:bg-slate-50"
+                  >
+                    <div className="flex items-baseline justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-2">
+                        {isNew && (
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full bg-indigo-600"
+                            aria-label="Neu"
+                          />
+                        )}
+                        <span
+                          className={`truncate text-[15px] text-slate-900 ${
+                            isNew ? 'font-semibold' : 'font-medium'
+                          }`}
+                        >
+                          {it.from_name || it.company || it.from_email}
+                        </span>
+                      </div>
+                      <span className="shrink-0 text-xs text-slate-400 tabular-nums">
+                        {formatWhen(it.received_at)}
+                      </span>
+                    </div>
+
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                      {it.campaign_name && (
+                        <span className="max-w-[200px] truncate text-xs font-medium text-indigo-700">
+                          {it.campaign_name}
+                        </span>
+                      )}
+                      {showPositive && (
+                        <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                          Positiv
+                        </span>
+                      )}
+                      {clsBadge && (
+                        <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${clsBadge.cls}`}>
+                          {clsBadge.label}
+                        </span>
+                      )}
+                      {it.has_note && (
+                        <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                          Notiz
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="mt-1.5 line-clamp-2 text-sm leading-snug text-slate-600">
+                      {it.snippet || it.subject || 'Ohne Vorschau'}
+                    </p>
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
     </div>
   );
 }

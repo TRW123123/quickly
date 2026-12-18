@@ -1,4 +1,5 @@
 import { createContext, useState, useEffect, useContext, useCallback } from 'react';
+import { useLocation } from 'react-router-dom';
 import { enable, disable } from 'darkreader';
 
 const STORAGE_KEY = 'darkreader';
@@ -29,6 +30,32 @@ function effectiveDarkForPreference(pref) {
   return systemPrefersDark();
 }
 
+function isMobilePath(pathname) {
+  return pathname === '/m' || pathname.startsWith('/m/');
+}
+
+function forceDisableAllDarkReader() {
+  try {
+    disable();
+  } catch {
+    /* ignore */
+  }
+  try {
+    if (typeof window !== 'undefined' && window.DarkReader && typeof window.DarkReader.disable === 'function') {
+      window.DarkReader.disable();
+    }
+  } catch {
+    /* ignore */
+  }
+  if (typeof document !== 'undefined') {
+    const root = document.documentElement;
+    root.classList.remove('dark', 'darkreader-init');
+    document.querySelectorAll('style.darkreader, link.darkreader').forEach((el) => {
+      el.remove();
+    });
+  }
+}
+
 const DarkModeContext = createContext({
   darkMode: false,
   themePreference: 'system',
@@ -36,26 +63,31 @@ const DarkModeContext = createContext({
 });
 
 export function DarkModeProvider({ children }) {
+  const location = useLocation();
+  const mobileRoute = isMobilePath(location.pathname);
+
   const [themePreference, setThemePreferenceState] = useState(readDarkThemePreference);
-  const [darkMode, setDarkMode] = useState(() =>
-    typeof window !== 'undefined' ? effectiveDarkForPreference(readDarkThemePreference()) : false
-  );
+  const [darkMode, setDarkMode] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    if (isMobilePath(window.location.pathname)) return false;
+    return effectiveDarkForPreference(readDarkThemePreference());
+  });
 
   const applyRootClass = on => {
     const root = document.documentElement;
     if (on) root.classList.add('dark');
-    else root.classList.remove('dark');
+    else root.classList.remove('dark', 'darkreader-init');
   };
 
-  const applyEffectiveDark = useCallback(on => {
-    if (on) {
+  const applyEffectiveDark = useCallback((on, forceLight = false) => {
+    if (forceLight || !on) {
+      forceDisableAllDarkReader();
+      setDarkMode(false);
+    } else {
       enable(DARKREADER_SETTINGS);
       applyRootClass(true);
-    } else {
-      disable();
-      applyRootClass(false);
+      setDarkMode(true);
     }
-    setDarkMode(on);
   }, []);
 
   const setThemePreference = useCallback(pref => {
@@ -68,18 +100,39 @@ export function DarkModeProvider({ children }) {
   }, []);
 
   useEffect(() => {
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+
+    if (mobileRoute) {
+      applyEffectiveDark(false, true);
+      if (themeMeta) themeMeta.setAttribute('content', '#F8FAFC');
+
+      // Guard against async CDN darkreader.min.js from public/darkmode-init.js finishing late
+      const observer = new MutationObserver(() => {
+        if (
+          document.documentElement.classList.contains('darkreader-init') ||
+          document.querySelector('style.darkreader')
+        ) {
+          forceDisableAllDarkReader();
+        }
+      });
+      observer.observe(document.head, { childList: true });
+      return () => observer.disconnect();
+    }
+
+    if (themeMeta) themeMeta.setAttribute('content', '#14b8a6');
+
     const on = effectiveDarkForPreference(themePreference);
-    applyEffectiveDark(on);
+    applyEffectiveDark(on, false);
 
     if (themePreference !== 'system') return undefined;
 
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const onChange = () => {
-      applyEffectiveDark(mq.matches);
+      applyEffectiveDark(mq.matches, false);
     };
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
-  }, [themePreference, applyEffectiveDark]);
+  }, [themePreference, mobileRoute, applyEffectiveDark]);
 
   return (
     <DarkModeContext.Provider value={{ darkMode, themePreference, setThemePreference }}>

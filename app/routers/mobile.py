@@ -17,9 +17,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import push as push_mod
+from app import time as time_provider
 from app.auth import get_current_user
 from app.database import get_db
-from app.models import Campaign, LeadReply, PushSubscription, ReplyInbox
+from app.models import Campaign, Lead, LeadReply, PushSubscription, ReplyInbox
+from app.unibox import clean_snippet, split_quoted_reply
 
 log = logging.getLogger("quickly.mobile")
 
@@ -154,13 +156,22 @@ def _item(row: ReplyInbox, campaign_name: str | None, unanswered: bool | None) -
         "campaign_id": row.campaign_id,
         "campaign_name": campaign_name,
         "subject": row.subject,
-        "snippet": row.snippet,
+        "snippet": clean_snippet(row.snippet, max_len=500),
         "received_at": row.received_at,
         "classification": row.classification,
         "status": row.status,
         "is_positive": row.is_positive,
         "has_note": bool((row.note or "").strip()),
         "unanswered": unanswered,
+    }
+
+
+def _split_mobile_message(msg: dict) -> dict:
+    main_body, quoted_body = split_quoted_reply(msg.get("body") or "")
+    return {
+        **msg,
+        "body": main_body,
+        "quoted_body": quoted_body,
     }
 
 
@@ -172,8 +183,7 @@ async def list_replies(
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_user),
 ):
-    from app.mcp_campaigns import _is_unanswered  # read-only helper
-    from app.models import Lead
+    from app.mcp_campaigns import _lead_thread_messages, _naive_utc  # read-only helpers
 
     stmt = select(ReplyInbox).order_by(ReplyInbox.received_at.desc().nullslast(), ReplyInbox.id.desc())
     if filter == "done":
@@ -184,26 +194,57 @@ async def list_replies(
         stmt = stmt.where(ReplyInbox.status != "auto")
     rows = list((await db.execute(stmt.limit(500))).scalars())
 
+    if not rows:
+        return {"count": 0, "filter": filter, "include_auto": include_auto, "items": []}
+
+    campaign_ids = {r.campaign_id for r in rows if r.campaign_id is not None}
     names = {
         c.id: c.name
         for c in (
-            await db.execute(select(Campaign).where(Campaign.id.in_({r.campaign_id for r in rows} or {0})))
+            await db.execute(select(Campaign).where(Campaign.id.in_(campaign_ids or {0})))
         ).scalars()
     }
+
+    replies_by_id: dict[int, LeadReply] = {}
+    leads_by_id: dict[int, Lead] = {}
+    if filter in ("unanswered", "all"):
+        reply_ids = {r.lead_reply_id for r in rows if r.lead_reply_id is not None}
+        lead_ids = {r.lead_id for r in rows if r.lead_id is not None}
+        if reply_ids:
+            replies_by_id = {
+                lr.id: lr
+                for lr in (await db.execute(select(LeadReply).where(LeadReply.id.in_(reply_ids)))).scalars()
+            }
+        if lead_ids:
+            leads_by_id = {
+                ld.id: ld
+                for ld in (await db.execute(select(Lead).where(Lead.id.in_(lead_ids)))).scalars()
+            }
+
+    thread_cache: dict[int, list[dict]] = {}
     items: list[dict] = []
     for row in rows:
         if len(items) >= limit:
             break
         unanswered: bool | None = None
         if filter in ("unanswered", "all"):
-            reply = await db.get(LeadReply, row.lead_reply_id)
-            lead = await db.get(Lead, row.lead_id)
+            reply = replies_by_id.get(row.lead_reply_id)
+            lead = leads_by_id.get(row.lead_id)
             if reply is not None and lead is not None:
-                unanswered = await _is_unanswered(db, lead, reply)
+                msgs = thread_cache.get(lead.id)
+                if msgs is None:
+                    msgs = (await _lead_thread_messages(db, lead))["messages"]
+                    thread_cache[lead.id] = msgs
+                inbound = [m["_dt"] for m in msgs if m["direction"] == "inbound" and m["_dt"]]
+                ref = max(inbound) if inbound else _naive_utc(reply.replied_at)
+                if ref is None:
+                    unanswered = True
+                else:
+                    unanswered = not any(m["kind"] == "manual_reply" and m["_dt"] and m["_dt"] > ref for m in msgs)
             if filter == "unanswered" and unanswered is False:
                 continue
         items.append(_item(row, names.get(row.campaign_id), unanswered))
-    return {"count": len(items), "filter": filter, "items": items}
+    return {"count": len(items), "filter": filter, "include_auto": include_auto, "items": items}
 
 
 async def _row_or_404(db: AsyncSession, reply_inbox_id: int) -> ReplyInbox:
@@ -217,7 +258,11 @@ async def _row_or_404(db: AsyncSession, reply_inbox_id: int) -> ReplyInbox:
 async def get_reply(
     reply_inbox_id: int, db: AsyncSession = Depends(get_db), user=Depends(get_current_user)
 ):
-    """One reply with the full thread (all mails with this lead in this campaign)."""
+    """One reply with the full thread (all mails with this lead in this campaign).
+
+    Opening a ``neu`` reply transitions its status to ``gesehen`` automatically;
+    ``PATCH /api/mobile/replies/{id}`` can still set ``neu`` / ``gesehen`` / ``erledigt``.
+    """
     from app.mcp_campaigns import ToolError, get_reply_thread_core
 
     row = await _row_or_404(db, reply_inbox_id)
@@ -225,12 +270,16 @@ async def get_reply(
         thread = await get_reply_thread_core(db, reply_id=row.lead_reply_id)
     except ToolError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    if row.status == "neu":
+        row.status = "gesehen"
+        row.updated_at = time_provider.utcnow()
+        await db.commit()
     camp = await db.get(Campaign, row.campaign_id)
     return {
         "reply": _item(row, camp.name if camp else None, None),
         "note": row.note or "",
         "lead": thread["lead"],
-        "messages": thread["messages"],
+        "messages": [_split_mobile_message(m) for m in thread["messages"]],
     }
 
 

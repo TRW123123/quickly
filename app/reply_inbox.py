@@ -127,18 +127,14 @@ _QUOTE_START_RE = re.compile(
     r"|\bAm .{5,200}?schrieb[^\n]*:",
     re.IGNORECASE | re.DOTALL,
 )
-_HTML_TAG_RE = re.compile(r"<[^>]+>")
-_HTML_DROP_RE = re.compile(r"<(style|script|head)[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
 _HTML_QUOTE_RE = re.compile(r"<blockquote[^>]*>.*?</blockquote>", re.IGNORECASE | re.DOTALL)
-_HTML_BREAK_RE = re.compile(r"<(br|/p|/div|/tr|/li)[^>]*>", re.IGNORECASE)
 
 
 def html_to_text(raw: str) -> str:
-    text = _HTML_DROP_RE.sub(" ", raw or "")
-    text = _HTML_QUOTE_RE.sub(" ", text)
-    text = _HTML_BREAK_RE.sub("\n", text)
-    text = _HTML_TAG_RE.sub(" ", text)
-    return _html.unescape(text)
+    from app.unibox import strip_html_to_text
+
+    text = _HTML_QUOTE_RE.sub("\n", raw or "")
+    return strip_html_to_text(text)
 
 
 def strip_quoted(text: str) -> str:
@@ -147,13 +143,19 @@ def strip_quoted(text: str) -> str:
 
 
 def reply_text(body_plain: str, body_html: str, fallback: str = "") -> str:
-    """Unquoted plain text of a reply (not truncated)."""
-    if body_plain and body_plain.strip():
-        base = body_plain
-    elif body_html and body_html.strip():
-        base = html_to_text(body_html)
+    """Unquoted plain text of a reply (not truncated), with Clean-on-Read for dirty HTML/CSS."""
+    from app.unibox import clean_email_body, looks_like_dirty_email_text
+
+    plain = (body_plain or "").strip()
+    html = (body_html or "").strip()
+    if plain and not looks_like_dirty_email_text(plain):
+        base = clean_email_body(plain, "")
+    elif html:
+        base = html_to_text(html)
+    elif plain:
+        base = clean_email_body(plain, "")
     else:
-        base = html_to_text(fallback) if "<" in (fallback or "") else _html.unescape(fallback or "")
+        base = html_to_text(fallback) if "<" in (fallback or "") else clean_email_body("", "", fallback)
     return strip_quoted(base).strip()
 
 

@@ -1,0 +1,273 @@
+import { useCallback, useEffect, useState } from 'react';
+import { api, apiCache } from '../../api';
+import { MobileHeader } from './MobileShell';
+import { formatEur, formatInt, formatPct, formatShortDate } from './mobileFormat';
+
+const CHANNELS = [
+  { key: 'instagram', label: 'Instagram', bar: 'bg-rose-500' },
+  { key: 'tiktok', label: 'TikTok', bar: 'bg-slate-800' },
+  { key: 'youtube', label: 'YouTube', bar: 'bg-red-500' },
+  { key: 'facebook', label: 'Facebook', bar: 'bg-indigo-500' },
+  { key: 'other_utm', label: 'Sonstige', bar: 'bg-slate-400' },
+];
+
+function HorizontalFunnel({ steps, barColor = 'bg-indigo-600' }) {
+  const maxVal = Math.max(1, ...steps.map((s) => Number(s.count) || 0));
+
+  return (
+    <div className="space-y-3">
+      {steps.map((step, idx) => {
+        const count = Number(step.count) || 0;
+        const prevCount = idx > 0 ? Number(steps[idx - 1].count) || 0 : null;
+        const conv = prevCount !== null ? formatPct(count, prevCount) : null;
+        const pct = count > 0 ? Math.max(4, Math.round((count / maxVal) * 100)) : 0;
+
+        return (
+          <div key={step.label}>
+            <div className="mb-1 flex items-baseline justify-between gap-2 text-xs">
+              <span className="font-medium text-slate-700">{step.label}</span>
+              <div className="flex items-baseline gap-2 tabular-nums">
+                {conv && <span className="text-[11px] text-slate-400">{conv}</span>}
+                <span className="font-semibold text-slate-900">{formatInt(count)}</span>
+              </div>
+            </div>
+            <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
+              {pct > 0 && (
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${barColor}`}
+                  style={{ width: `${pct}%` }}
+                />
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export default function MobileZahlen() {
+  const [data, setData] = useState(() => apiCache.get('/mobile/hub/numbers?days=14') || null);
+  const [loading, setLoading] = useState(!apiCache.get('/mobile/hub/numbers?days=14'));
+  const [error, setError] = useState('');
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await api.get('/mobile/hub/numbers?days=14');
+      setData(res);
+    } catch (e) {
+      setError(e.message || 'Zahlen konnten nicht geladen werden');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const revenue = data?.revenue || {
+    available: false,
+    total_eur: 0,
+    paying_customers: 0,
+    avg_eur: 0,
+    funnel: { visits: 0, signups: 0, generations: 0, buyers: 0 },
+  };
+  const utmDaily = Array.isArray(data?.utm_daily) ? data.utm_daily : [];
+  const utmByChannel = Array.isArray(data?.utm_by_channel) ? data.utm_by_channel : [];
+  const kikarte = data?.kikarte || { available: false, steps: [] };
+  const warnings = Array.isArray(data?.warnings) ? data.warnings.filter(Boolean) : [];
+
+  const funnelSteps = [
+    { label: 'Besuche', count: revenue.funnel?.visits || 0 },
+    { label: 'Signups', count: revenue.funnel?.signups || 0 },
+    { label: 'Fotos', count: revenue.funnel?.generations || 0 },
+    { label: 'Käufe', count: revenue.funnel?.buyers || 0 },
+  ];
+
+  const maxDailyTotal = Math.max(1, ...utmDaily.map((r) => Number(r.total) || 0));
+
+  return (
+    <div className="pb-6">
+      <MobileHeader
+        title="Zahlen"
+        subtitle="Letzte 14 Tage"
+        onRefresh={load}
+        refreshing={loading}
+      />
+
+      <div className="mx-auto max-w-xl space-y-5 px-4 pt-4">
+        {error && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800">
+            {error}
+          </div>
+        )}
+
+        {warnings.length > 0 && (
+          <div className="rounded-xl border border-amber-200/90 bg-amber-50/90 px-3.5 py-2.5 text-xs leading-relaxed text-amber-900">
+            <span className="font-semibold">Hinweis:</span> {warnings.join(' · ')}
+          </div>
+        )}
+
+        {/* Block 1: Profilfoto-KI Umsatz & Funnel */}
+        <section className="rounded-2xl border border-slate-200/80 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+            Profilfoto-KI Umsatz &amp; Funnel
+          </h2>
+
+          {!data && loading ? (
+            <p className="mt-3 text-sm text-slate-400">Lade Umsatzdaten …</p>
+          ) : !revenue.available ? (
+            <p className="mt-2 text-sm text-slate-500">Umsatz- und Funneldaten aktuell nicht erreichbar.</p>
+          ) : (
+            <>
+              <div className="mt-3 grid grid-cols-3 gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <div className="text-xs text-slate-500">Umsatz</div>
+                  <div className="mt-0.5 text-xl font-bold tracking-tight text-slate-900 tabular-nums">
+                    {formatEur(revenue.total_eur)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-slate-500">Kunden</div>
+                  <div className="mt-0.5 text-xl font-bold tracking-tight text-slate-900 tabular-nums">
+                    {formatInt(revenue.paying_customers)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-slate-500">Ø Wert</div>
+                  <div className="mt-0.5 text-xl font-bold tracking-tight text-emerald-700 tabular-nums">
+                    {formatEur(revenue.avg_eur)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-4">
+                <HorizontalFunnel steps={funnelSteps} barColor="bg-emerald-500" />
+              </div>
+            </>
+          )}
+        </section>
+
+        {/* Block 2: UTM-Klicks pro Tag (14 Tage) + Kanal-Balken je Website */}
+        <section className="rounded-2xl border border-slate-200/80 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+          <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-500">
+            UTM-Klicks pro Tag · 14 Tage
+          </h2>
+
+          {utmDaily.length === 0 ? (
+            <p className="text-sm text-slate-500">Keine Tagesdaten vorhanden.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs tabular-nums">
+                <thead>
+                  <tr className="border-b border-slate-100 text-[11px] font-medium text-slate-400">
+                    <th className="pb-2 pr-2 text-left font-medium">Datum</th>
+                    <th className="pb-2 px-1.5 text-right font-medium">KI-Auto</th>
+                    <th className="pb-2 px-1.5 text-right font-medium">Profilf.</th>
+                    <th className="pb-2 px-1.5 text-right font-medium">Autoh.</th>
+                    <th className="pb-2 pl-2 text-right font-medium">Σ</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100/80">
+                  {utmDaily.map((row) => {
+                    const total = Number(row.total) || 0;
+                    const barPct = total > 0 ? Math.max(6, Math.round((total / maxDailyTotal) * 100)) : 0;
+                    return (
+                      <tr key={row.date}>
+                        <td className="py-1.5 pr-2 font-medium text-slate-700">{formatShortDate(row.date)}</td>
+                        <td className="py-1.5 px-1.5 text-right text-slate-600">
+                          {row.ki_automatisieren ? formatInt(row.ki_automatisieren) : '·'}
+                        </td>
+                        <td className="py-1.5 px-1.5 text-right text-slate-600">
+                          {row.profilfoto ? formatInt(row.profilfoto) : '·'}
+                        </td>
+                        <td className="py-1.5 px-1.5 text-right text-slate-600">
+                          {row.autohaus ? formatInt(row.autohaus) : '·'}
+                        </td>
+                        <td className="py-1.5 pl-2">
+                          <div className="flex items-center justify-end gap-2">
+                            <div className="h-1.5 w-12 overflow-hidden rounded-full bg-slate-100">
+                              {barPct > 0 && (
+                                <div
+                                  className="h-full rounded-full bg-indigo-500"
+                                  style={{ width: `${barPct}%` }}
+                                />
+                              )}
+                            </div>
+                            <span className={`w-6 text-right font-semibold ${total > 0 ? 'text-slate-900' : 'text-slate-300'}`}>
+                              {formatInt(total)}
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {utmByChannel.length > 0 && (
+            <div className="mt-5 divide-y divide-slate-100 border-t border-slate-100 pt-2">
+              {utmByChannel.map((siteRow) => {
+                const siteTotal = Number(siteRow.total) || 0;
+                const activeChannels = CHANNELS.filter((ch) =>
+                  ch.key !== 'other_utm' ? true : Number(siteRow[ch.key]) > 0
+                );
+                const maxCh = Math.max(1, ...activeChannels.map((ch) => Number(siteRow[ch.key]) || 0));
+
+                return (
+                  <div key={siteRow.site} className="py-3 first:pt-2 last:pb-0">
+                    <div className="mb-2 flex items-baseline justify-between">
+                      <span className="text-sm font-semibold text-slate-900">{siteRow.site}</span>
+                      <span className="text-xs font-semibold text-slate-500 tabular-nums">
+                        {formatInt(siteTotal)} Klicks
+                      </span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {activeChannels.map((ch) => {
+                        const val = Number(siteRow[ch.key]) || 0;
+                        const pct = val > 0 ? Math.max(4, Math.round((val / maxCh) * 100)) : 0;
+                        return (
+                          <div key={ch.key} className="grid grid-cols-[72px_1fr_32px] items-center gap-2 text-xs">
+                            <span className="truncate text-slate-500">{ch.label}</span>
+                            <div className="h-2 overflow-hidden rounded-full bg-slate-100">
+                              {pct > 0 && (
+                                <div className={`h-full rounded-full ${ch.bar}`} style={{ width: `${pct}%` }} />
+                              )}
+                            </div>
+                            <span className={`text-right tabular-nums ${val > 0 ? 'font-semibold text-slate-800' : 'text-slate-300'}`}>
+                              {formatInt(val)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Block 3: KI-Karte Trichter */}
+        <section className="rounded-2xl border border-slate-200/80 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+          <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-500">
+            KI-Karte Trichter · 14 Tage
+          </h2>
+
+          {!kikarte.available ? (
+            <p className="text-sm text-slate-500">KI-Karte Trichter aktuell nicht erreichbar.</p>
+          ) : Array.isArray(kikarte.steps) && kikarte.steps.length > 0 ? (
+            <HorizontalFunnel steps={kikarte.steps} barColor="bg-indigo-600" />
+          ) : (
+            <p className="text-sm text-slate-500">Keine Trichter-Daten im Zeitraum.</p>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

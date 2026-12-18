@@ -15,9 +15,12 @@ import Leads from './pages/Leads';
 import LeadDetail from './pages/LeadDetail';
 import Notifications from './pages/Notifications';
 import Login from './pages/Login';
-import MobileLayout from './pages/mobile/MobileLayout';
+import MobileShell from './pages/mobile/MobileShell';
+import MobileHeute from './pages/mobile/MobileHeute';
 import MobileReplies from './pages/mobile/MobileReplies';
 import MobileReplyDetail from './pages/mobile/MobileReplyDetail';
+import MobileCrm from './pages/mobile/MobileCrm';
+import MobileZahlen from './pages/mobile/MobileZahlen';
 import MobileSettings from './pages/mobile/MobileSettings';
 import { api } from './api';
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -65,13 +68,16 @@ function AppRoutes() {
       <Route path="/login" element={
         user ? <Navigate to="/" replace /> : <Login />
       } />
-      {/* Phone app (installable PWA / Android app): own shell, no desktop sidebar */}
-      <Route path="/m" element={<ProtectedRoute><MobileLayout /></ProtectedRoute>}>
-        <Route index element={<Navigate to="/m/replies" replace />} />
+      {/* Phone app (installable PWA / Android app): 4-tab command center shell */}
+      <Route path="/m" element={<ProtectedRoute><MobileShell /></ProtectedRoute>}>
+        <Route index element={<Navigate to="/m/heute" replace />} />
+        <Route path="heute" element={<MobileHeute />} />
         <Route path="replies" element={<MobileReplies />} />
         <Route path="replies/:id" element={<MobileReplyDetail />} />
+        <Route path="crm" element={<MobileCrm />} />
+        <Route path="zahlen" element={<MobileZahlen />} />
         <Route path="settings" element={<MobileSettings />} />
-        <Route path="*" element={<Navigate to="/m/replies" replace />} />
+        <Route path="*" element={<Navigate to="/m/heute" replace />} />
       </Route>
       <Route path="/*" element={
         <ProtectedRoute>

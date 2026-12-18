@@ -518,6 +518,8 @@ def _gmail_header(headers_json: str, name: str) -> str:
 
 async def _reply_message(db: AsyncSession, email: str, replied_at: datetime | None) -> dict:
     """Best-effort subject/snippet of the lead's inbound message closest to ``replied_at``."""
+    from app.unibox import clean_email_body
+
     pat = f"%{email}%"
     best: tuple[datetime, str, str] | None = None
 
@@ -530,28 +532,39 @@ async def _reply_message(db: AsyncSession, email: str, replied_at: datetime | No
             best = (when, subject or "", text or "")
 
     res = await db.execute(
-        select(SmtpMessage.received_at, SmtpMessage.subject, SmtpMessage.body_plain)
+        select(SmtpMessage.received_at, SmtpMessage.subject, SmtpMessage.body_plain, SmtpMessage.body_html)
         .where(func.lower(SmtpMessage.from_address).like(pat), SmtpMessage.direction == "received")
         .order_by(SmtpMessage.received_at.desc())
         .limit(5)
     )
-    for when, subj, body in res.all():
-        _consider(when, subj, body)
+    for when, subj, body_plain, body_html in res.all():
+        _consider(when, subj, clean_email_body(body_plain, body_html))
     res = await db.execute(
-        select(Office365Message.received_at, Office365Message.subject, Office365Message.body_plain)
+        select(
+            Office365Message.received_at,
+            Office365Message.subject,
+            Office365Message.body_plain,
+            Office365Message.body_html,
+        )
         .where(func.lower(Office365Message.from_address).like(pat))
         .order_by(Office365Message.received_at.desc())
         .limit(5)
     )
-    for when, subj, body in res.all():
-        _consider(when, subj, body)
+    for when, subj, body_plain, body_html in res.all():
+        _consider(when, subj, clean_email_body(body_plain, body_html))
     res = await db.execute(
-        select(GmailMessage.internal_date, GmailMessage.headers_json, GmailMessage.snippet)
+        select(
+            GmailMessage.internal_date,
+            GmailMessage.headers_json,
+            GmailMessage.body_plain,
+            GmailMessage.body_html,
+            GmailMessage.snippet,
+        )
         .where(func.lower(GmailMessage.headers_json).like(pat))
         .order_by(GmailMessage.internal_date.desc())
         .limit(10)
     )
-    for internal_date, headers_json, snippet in res.all():
+    for internal_date, headers_json, body_plain, body_html, snippet in res.all():
         if email not in _gmail_header(headers_json, "from").lower():
             continue
         when = (
@@ -559,7 +572,7 @@ async def _reply_message(db: AsyncSession, email: str, replied_at: datetime | No
             if internal_date
             else None
         )
-        _consider(when, _gmail_header(headers_json, "subject"), snippet)
+        _consider(when, _gmail_header(headers_json, "subject"), clean_email_body(body_plain, body_html, snippet or ""))
     if best is None:
         return {"subject": None, "snippet": None}
     text = " ".join((best[2] or "").split())
@@ -659,7 +672,7 @@ async def _lead_thread_messages(db: AsyncSession, lead: Lead) -> dict:
     Returns ``{"messages": [...], "threads": {(inbox_id, thread_id): {...}}}``; each message has a
     private ``_dt`` (naive UTC datetime) used for sorting/comparison.
     """
-    from app.unibox import _strip_html_tags
+    from app.unibox import clean_email_body
 
     email = (lead.email or "").strip().lower()
     logs = (
@@ -760,7 +773,7 @@ async def _lead_thread_messages(db: AsyncSession, lead: Lead) -> dict:
                 )
             ).scalars().all()
             for m in rows:
-                plain = m.body_plain or _strip_html_tags(m.body_html or "")
+                plain = clean_email_body(m.body_plain, m.body_html)
                 _add(inbox_id=inbox_id, thread_id=thread_id, provider=provider, pmid=m.message_id,
                      dt=m.received_at, frm=m.from_address, to=_json_addrs(m.to_addresses), subject=m.subject,
                      body=plain, complete=bool(plain), rfc=m.internet_message_id, irt=None, refs=None)
@@ -771,7 +784,7 @@ async def _lead_thread_messages(db: AsyncSession, lead: Lead) -> dict:
                 )
             ).scalars().all()
             for m in rows:
-                plain = m.body_plain or _strip_html_tags(m.body_html or "")
+                plain = clean_email_body(m.body_plain, m.body_html)
                 _add(inbox_id=inbox_id, thread_id=thread_id, provider=provider, pmid=m.message_id,
                      dt=m.received_at, frm=m.from_address, to=_json_addrs(m.to_addresses), subject=m.subject,
                      body=plain, complete=bool(plain), rfc=m.rfc_message_id, irt=m.in_reply_to, refs=None)
@@ -783,11 +796,18 @@ async def _lead_thread_messages(db: AsyncSession, lead: Lead) -> dict:
             ).scalars().all()
             for m in rows:
                 hj = m.headers_json or "[]"
-                fetched = bool(m.body_fetched and (m.body_plain or "").strip())
+                has_plain = bool((m.body_plain or "").strip())
+                has_html = bool((m.body_html or "").strip())
+                if has_plain or has_html:
+                    body = clean_email_body(m.body_plain, m.body_html)
+                    fetched = bool(body)
+                else:
+                    body = clean_email_body(None, None, m.snippet or "")
+                    fetched = False
                 _add(inbox_id=inbox_id, thread_id=thread_id, provider="gmail", pmid=m.message_id,
                      dt=datetime.fromtimestamp(m.internal_date / 1000, timezone.utc) if m.internal_date else None,
                      frm=_gmail_header(hj, "from"), to=_gmail_header(hj, "to"), subject=_gmail_header(hj, "subject"),
-                     body=m.body_plain if fetched else (m.snippet or ""), complete=fetched,
+                     body=body, complete=fetched,
                      rfc=_gmail_header(hj, "message-id"), irt=_gmail_header(hj, "in-reply-to"),
                      refs=_gmail_header(hj, "references"))
 
@@ -812,7 +832,8 @@ async def _lead_thread_messages(db: AsyncSession, lead: Lead) -> dict:
         if l.message_id and l.message_id in by_rfc:
             continue
         inbox = inboxes.get(l.inbox_id)
-        body_text, truncated = _cap(l.body)
+        cleaned_log_body = clean_email_body(l.body) if l.body else ""
+        body_text, truncated = _cap(cleaned_log_body)
         out.append(
             {
                 "_dt": _naive_utc(l.sent_at), "direction": "outbound", "kind": "campaign",

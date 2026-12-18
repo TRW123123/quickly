@@ -340,30 +340,233 @@ _PREHEADER_RE = re.compile(
     r"<div[^>]*style=[^>]*display\s*:\s*none[^>]*>.*?</div>",
     re.IGNORECASE | re.DOTALL,
 )
+_HTML_DROP_BLOCK_RE = re.compile(
+    r"<(style|head|script|xml|title)\b[^>]*>.*?</\1\s*>",
+    re.IGNORECASE | re.DOTALL,
+)
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_MSO_CONDITIONAL_BLOCK_RE = re.compile(
+    r"<!\[if\b[^\]]*\]>.*?<!\[endif\]>",
+    re.IGNORECASE | re.DOTALL,
+)
+_MSO_CONDITIONAL_TAG_RE = re.compile(
+    r"<!\[(?:if\b[^\]]*|endif)\]>?",
+    re.IGNORECASE,
+)
+_HTML_BLOCK_BREAK_RE = re.compile(
+    r"<(?:br\s*/?|hr\b[^>]*/?|/(?:p|div|tr|li|h[1-6]|blockquote)\s*)>[ \t]*(?:\r?\n)?",
+    re.IGNORECASE,
+)
+_HTML_CONTAINER_NL_RE = re.compile(
+    r"(</?(?:html|body|ul|ol|table|thead|tbody|tfoot|div|section|article|header|footer)\b[^>]*>)[ \t]*\r?\n",
+    re.IGNORECASE,
+)
+_HTML_CELL_BREAK_RE = re.compile(r"</t[dh]\s*>", re.IGNORECASE)
+
+_DIRTY_EMAIL_RE = re.compile(
+    r"MsoNormal|MsoListParagraph|@font-face|@page\b|@list\b"
+    r"|\{\s*(?:margin|padding|font-family|font-size|color|mso-|line-height|background)\s*:"
+    r"|<!--|<!\[if\b"
+    r"|<(?:html|head|style|body|div|p|br|table|tr|td|span|meta|xml|o:p)\b[^>]*>",
+    re.IGNORECASE,
+)
+_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_CSS_AT_RULE_RE = re.compile(
+    r"@(?:font-face|page|list|media|charset|import)\b[^{;]*(?:\{[^}]*\}|;)",
+    re.IGNORECASE | re.DOTALL,
+)
+_CSS_TAG_OR_SEL = (
+    r"(?:(?:html|body|div|p|span|a|li|ul|ol|table|thead|tbody|tr|td|th|img|hr|pre|code|blockquote|h[1-6])(?:\b|(?=[.#:\[]))"
+    r"|[a-zA-Z0-9_*\\\-]*[.#:\[\\][a-zA-Z0-9_\-\*:#.\[\]=\"'~>+()]+)"
+)
+_CSS_RULE_BLOCK_RE = re.compile(
+    rf"(?:{_CSS_TAG_OR_SEL})(?:\s*(?:,|>|\+|~|\s)\s*{_CSS_TAG_OR_SEL})*\s*"
+    r"\{[^{}]*?(?:margin|padding|font-family|font-size|mso-|panose-1|line-height|text-decoration|behavior\s*:|color\s*:|background|border|display\s*:)[^{}]*?\}",
+    re.IGNORECASE | re.DOTALL,
+)
+_CSS_TRUNCATED_TAIL_RE = re.compile(
+    rf"(?:{_CSS_TAG_OR_SEL})(?:\s*(?:,|>|\+|~|\s)\s*{_CSS_TAG_OR_SEL})*\s*"
+    r"\{[^{}]*?(?:margin|padding|font-family|font-size|mso-|panose-1|line-height|text-decoration|behavior\s*:)[^{}]*$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+# Patterns for splitting quoted email replies into (main_body, quoted_body).
+_SPLIT_QUOTE_PATTERNS = (
+    # German attribution: "Am 18.12.2026 um 10:15 schrieb Max Mustermann <...>:" (single or 2-line wrap)
+    re.compile(
+        r"^[ \t]*Am[ \t]+[^\n]{4,180}?(?:\n[^\n]{0,120})?\bschrieb\b[^\n]{0,160}(?:\n[^\n]{0,120})?:[ \t]*$",
+        re.IGNORECASE | re.MULTILINE,
+    ),
+    # English attribution: "On Mon, Dec 18, 2026 at 10:15 AM John Doe <...> wrote:" (single or 2-line wrap)
+    re.compile(
+        r"^[ \t]*On[ \t]+[^\n]{5,200}?(?:\n[^\n]{0,120})?\bwrote:[ \t]*$",
+        re.IGNORECASE | re.MULTILINE,
+    ),
+    # German Outlook header block: "Von: ...\nGesendet: ..." (also Datum: / An:)
+    re.compile(
+        r"^[ \t]*(?:_{5,}[ \t]*\n)?[ \t]*Von[ \t]*:[ \t]*[^\n]+\n[ \t]*(?:Gesendet|Datum|An)[ \t]*:",
+        re.IGNORECASE | re.MULTILINE,
+    ),
+    # English Outlook header block: "From: ...\nSent: ..." (also Date: / To:)
+    re.compile(
+        r"^[ \t]*(?:_{5,}[ \t]*\n)?[ \t]*From[ \t]*:[ \t]*[^\n]+\n[ \t]*(?:Sent|Date|To)[ \t]*:",
+        re.IGNORECASE | re.MULTILINE,
+    ),
+    # Original Message / Ursprüngliche Nachricht / Forwarded dividers
+    re.compile(
+        r"^[ \t]*-{2,}[ \t]*(?:Original Message|Urspr(?:ü|ue)ngliche Nachricht|Forwarded [Mm]essage|Weitergeleitete Nachricht)[ \t]*-{2,}[ \t]*$",
+        re.IGNORECASE | re.MULTILINE,
+    ),
+    # Classic "> " quote block
+    re.compile(r"^[ \t]*>", re.MULTILINE),
+)
+
+
+def _normalize_whitespace(text: str) -> str:
+    if not text:
+        return ""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = text.replace("\xa0", " ").replace("\u200b", "").replace("\ufeff", "")
+    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.split("\n")]
+    joined = "\n".join(lines)
+    joined = re.sub(r"\n{3,}", "\n\n", joined)
+    return joined.strip()
 
 
 def _strip_html_tags(text: str) -> str:
-    """Strip HTML tags and decode entities to get plain text."""
-    no_preheader = _PREHEADER_RE.sub("", text)
-    no_tags = _HTML_TAG_RE.sub(" ", no_preheader)
-    return _html_lib.unescape(no_tags)
+    """Convert HTML to clean plain text, stripping styles/scripts/head/xml/title/MSO comments."""
+    if not text:
+        return ""
+    cleaned = _HTML_DROP_BLOCK_RE.sub("", text)
+    cleaned = _PREHEADER_RE.sub("", cleaned)
+    cleaned = _HTML_COMMENT_RE.sub("", cleaned)
+    cleaned = _MSO_CONDITIONAL_BLOCK_RE.sub("", cleaned)
+    cleaned = _MSO_CONDITIONAL_TAG_RE.sub("", cleaned)
+    cleaned = _HTML_BLOCK_BREAK_RE.sub("\n", cleaned)
+    cleaned = _HTML_CONTAINER_NL_RE.sub(r"\1", cleaned)
+    cleaned = _HTML_CELL_BREAK_RE.sub(" ", cleaned)
+    cleaned = _HTML_TAG_RE.sub("", cleaned)
+    cleaned = _html_lib.unescape(cleaned)
+    return _normalize_whitespace(cleaned)
+
+
+strip_html_to_text = _strip_html_tags
+
+
+def looks_like_dirty_email_text(text: str | None) -> bool:
+    """Return True if stored plain text still contains raw HTML or Outlook/CSS garbage."""
+    if not text:
+        return False
+    return bool(_DIRTY_EMAIL_RE.search(text))
+
+
+def _clean_dirty_plain(text: str) -> str:
+    """Clean legacy plain text that contains raw HTML or leaked Outlook CSS rules."""
+    cleaned = _strip_html_tags(text)
+    cleaned = _CSS_COMMENT_RE.sub(" ", cleaned)
+    cleaned = _CSS_AT_RULE_RE.sub(" ", cleaned)
+    # Apply CSS rule removal (twice in case of adjacent/nested-like leftovers)
+    for _ in range(2):
+        new_cleaned = _CSS_RULE_BLOCK_RE.sub(" ", cleaned)
+        if new_cleaned == cleaned:
+            break
+        cleaned = new_cleaned
+    cleaned = _CSS_TRUNCATED_TAIL_RE.sub(" ", cleaned)
+    return _normalize_whitespace(cleaned)
+
+
+def clean_email_body(
+    body_plain: str | None,
+    body_html: str | None = None,
+    fallback: str = "",
+) -> str:
+    """Return clean plain text from stored body_plain / body_html / fallback.
+
+    Clean-on-Read: if stored ``body_plain`` contains CSS/Outlook/HTML garbage and
+    ``body_html`` is present, re-parses ``body_html`` cleanly; otherwise cleans
+    ``body_plain`` directly.
+    """
+    plain = (body_plain or "").strip()
+    html = (body_html or "").strip()
+    fb = (fallback or "").strip()
+
+    if plain:
+        if looks_like_dirty_email_text(plain):
+            if html:
+                cleaned = _strip_html_tags(html)
+                if cleaned:
+                    return cleaned
+            return _clean_dirty_plain(plain)
+        return _normalize_whitespace(plain)
+
+    if html:
+        return _strip_html_tags(html)
+
+    if fb:
+        if looks_like_dirty_email_text(fb):
+            return _clean_dirty_plain(fb)
+        return _normalize_whitespace(_html_lib.unescape(fb))
+
+    return ""
+
+
+def clean_snippet(text: str | None, *, max_len: int = 180) -> str:
+    """Clean a stored snippet string (Clean-on-Read) and compact to a single line."""
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    if looks_like_dirty_email_text(raw):
+        cleaned = _clean_dirty_plain(raw)
+    else:
+        cleaned = _normalize_whitespace(_html_lib.unescape(raw))
+    compact = " ".join(cleaned.split())
+    return compact[:max_len]
+
+
+def split_quoted_reply(text: str | None) -> tuple[str, str | None]:
+    """Split a clean email body into ``(main_body, quoted_body)``.
+
+    Always returns a clean string as ``main_body``; ``quoted_body`` is ``None``
+    when no quoted history is detected or when splitting would leave ``main_body`` empty.
+    """
+    cleaned = _normalize_whitespace(text or "")
+    if not cleaned:
+        return "", None
+
+    earliest: int | None = None
+    for pat in _SPLIT_QUOTE_PATTERNS:
+        m = pat.search(cleaned)
+        if m is not None:
+            pos = m.start()
+            if earliest is None or pos < earliest:
+                earliest = pos
+
+    if earliest is None:
+        return cleaned, None
+
+    main = cleaned[:earliest].strip()
+    # Trim trailing separator lines like "---" or "___" right above the quote header
+    main = re.sub(r"(?:\n[ \t]*[-_]{3,}[ \t]*)+$", "", main).strip()
+    quoted = cleaned[earliest:].strip()
+
+    if not main or not quoted:
+        return cleaned, None
+    return main, quoted
 
 
 def _strip_quoted(text: str) -> str:
     """Return text with quoted/reply sections removed."""
-    m = _QUOTE_START_RE.search(text)
+    main, quoted = split_quoted_reply(text)
+    if quoted is not None:
+        return main
+    m = _QUOTE_START_RE.search(text or "")
     if m:
-        return text[: m.start()].rstrip()
-    return text
+        return (text or "")[: m.start()].rstrip()
+    return text or ""
 
 
 def _body_snippet(plain: str, html: str, fallback: str = "") -> str:
-    if plain:
-        base = plain
-    elif html:
-        base = _strip_html_tags(html)
-    else:
-        base = _strip_html_tags(fallback) if "<" in fallback else fallback
+    base = clean_email_body(plain, html, fallback)
     base = _strip_quoted(base)
     compact = " ".join(base.split())
     return compact[:180]
@@ -719,11 +922,7 @@ async def _classify_and_notify_bg(
                                 break
                     except Exception:
                         pass
-                    body = gm.body_plain or ""
-                    if not body and gm.body_html:
-                        # Strip basic HTML tags for plain text fallback
-                        import re as _re
-                        body = _re.sub(r'<[^>]+>', ' ', gm.body_html)
+                    body = clean_email_body(gm.body_plain, gm.body_html)
                     thread_messages.append({"from": frm, "timestamp": ts_str, "body": body})
 
             # Fallback: look up the original email subject/body if no thread messages
@@ -2447,13 +2646,14 @@ async def _get_o365_thread_messages(
             to_str = ", ".join(json.loads(msg.to_addresses or "[]"))
         except Exception:
             to_str = msg.to_addresses or ""
+        clean_plain = clean_email_body(msg.body_plain, msg.body_html)
         out_messages.append(
             {
                 "message_id": msg.message_id,
                 "thread_id": thread_id,
                 "timestamp": _dt_to_iso(msg.received_at),
-                "snippet": (msg.body_plain or "")[:200],
-                "body_plain": msg.body_plain or "",
+                "snippet": _body_snippet(clean_plain, ""),
+                "body_plain": clean_plain,
                 "body_html": msg.body_html or "",
                 "subject": msg.subject or "",
                 "from": msg.from_address or "",
@@ -2562,13 +2762,14 @@ async def get_thread_messages(
             subject = msg_subject
         labels = _parse_labels(msg.label_ids_json or "[]")
         direction = "sent" if "SENT" in labels else "received"
+        clean_plain = clean_email_body(msg.body_plain, msg.body_html) if (msg.body_plain or msg.body_html) else (msg.body_plain or "")
         out_messages.append(
             {
                 "message_id": msg.message_id,
                 "thread_id": msg.thread_id,
                 "timestamp": _dt_to_iso(_epoch_ms_to_dt(msg.internal_date)),
                 "snippet": msg.snippet,
-                "body_plain": msg.body_plain,
+                "body_plain": clean_plain,
                 "body_html": msg.body_html,
                 "subject": msg_subject or "",
                 "from": _header_value(headers_json, "From"),
