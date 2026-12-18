@@ -123,7 +123,8 @@ async def crm_snapshot(request: Request, response: Response, user=Depends(get_cu
         endpoint = crm_summary_endpoint(url)
         async with httpx.AsyncClient(timeout=5.0, follow_redirects=False) as client:
             upstream = await client.post(endpoint, headers={"apikey": key}, json={})
-            upstream.raise_for_status()
+            if upstream.status_code != 200:
+                raise ValueError("Incomplete CRM snapshot response")
         return parse_crm_snapshot(upstream.json())
     except (ValueError, KeyError, TypeError, httpx.HTTPError):
         return {"status": "error", "scope": "snapshot", "metrics": None}

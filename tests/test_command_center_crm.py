@@ -56,7 +56,7 @@ class CrmSnapshotTest(unittest.TestCase):
         with patch.dict("os.environ", env, clear=True), patch.object(command_center.httpx,"AsyncClient") as cls:
             upstream=AsyncMock()
             cls.return_value.__aenter__.return_value=upstream
-            response=MagicMock()
+            response=MagicMock(status_code=200)
             response.json.return_value=[{"open_count":0,"won_count":2}]
             upstream.post.return_value=response
             r=self.client.get(self.path,headers=self.jwt)
@@ -64,6 +64,9 @@ class CrmSnapshotTest(unittest.TestCase):
             cls.assert_called_once_with(timeout=5.0, follow_redirects=False)
             upstream.post.assert_awaited_once_with(url+"/rest/v1/rpc/profilfoto_lab_get_deal_summary",
                                                    headers={"apikey":"sb_publishable_Fixture"},json={})
+            response.status_code=206
+            self.assertEqual(self.client.get(self.path,headers=self.jwt).json(),
+                             {"status":"error","scope":"snapshot","metrics":None})
             upstream.post.side_effect=httpx.ConnectError("unavailable")
             self.assertEqual(self.client.get(self.path,headers=self.jwt).json(),
                              {"status":"error","scope":"snapshot","metrics":None})
