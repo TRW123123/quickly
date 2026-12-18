@@ -39,6 +39,8 @@ router = APIRouter(prefix="/api/mobile/hub", tags=["mobile-hub"])
 
 HTTP_TIMEOUT_SECONDS = 8.0
 CACHE_TTL_SECONDS = 180.0
+QUICKLY_STATS_CACHE_TTL = 30.0
+CRM_RAW_CACHE_TTL = 45.0
 
 _OPEN_TASK_STATUSES = ("Nicht gestartet", "Wird ausgeführt")
 
@@ -62,22 +64,57 @@ _TRACKED_SITES = (
     "autohaus-video.de",
 )
 
-# ── In-memory TTL cache (180s) for analytics queries ─────────────────────────
+_NON_UTM_EXCLUDED_SOURCES = frozenset(
+    {
+        "",
+        "unknown",
+        "direct",
+        "google",
+        "bing",
+        "yahoo",
+        "duckduckgo",
+        "ecosia",
+        "yandex",
+        "baidu",
+    }
+)
+
+NumbersPeriod = Literal["7d", "14d", "30d", "all"]
+
+_PERIOD_LABELS: dict[str, str] = {
+    "7d": "Letzte 7 Tage",
+    "14d": "Letzte 14 Tage",
+    "30d": "Letzte 30 Tage",
+    "all": "Gesamt",
+}
+_ALL_START_DATE = "2025-01-01"
+
+# ── In-memory TTL cache (analytics 180s, CRM 45s, Quickly stats 30s) ────────
 
 _analytics_cache: dict[str, tuple[float, Any]] = {}
 
 
 def clear_cache() -> None:
-    """Clear the in-memory analytics cache (used by tests and manual refresh)."""
+    """Clear all in-memory hub caches (used by tests and manual refresh)."""
     _analytics_cache.clear()
 
 
-def _cache_get(key: str) -> tuple[bool, Any]:
+def invalidate_crm_cache() -> None:
+    """Invalidate the cached CRM snapshot after a CRM write."""
+    _analytics_cache.pop("crm_raw", None)
+
+
+def invalidate_quickly_stats_cache() -> None:
+    """Invalidate cached Quickly stats after a reply status/send change."""
+    _analytics_cache.pop("quickly_stats", None)
+
+
+def _cache_get(key: str, ttl: float = CACHE_TTL_SECONDS) -> tuple[bool, Any]:
     entry = _analytics_cache.get(key)
     if entry is None:
         return False, None
     ts, value = entry
-    if time.monotonic() - ts > CACHE_TTL_SECONDS:
+    if time.monotonic() - ts > ttl:
         _analytics_cache.pop(key, None)
         return False, None
     return True, value
@@ -125,6 +162,63 @@ def _platform_of(source: str) -> Optional[str]:
         if s in aliases:
             return platform
     return None
+
+
+def _is_real_social_or_utm(row: dict[str, Any]) -> bool:
+    """Count only genuine Social or explicit UTM clicks (excludes unknown/direct/organic bots)."""
+    src = str(row.get("source") or "").strip().lower()
+    if _platform_of(src) is not None:
+        return True
+    utm_src = str(row.get("utm_source") or "").strip().lower()
+    if utm_src and utm_src not in _NON_UTM_EXCLUDED_SOURCES:
+        return True
+    if bool(row.get("is_utm")) and src not in _NON_UTM_EXCLUDED_SOURCES:
+        return True
+    return False
+
+
+def _resolve_period(
+    period: Optional[str],
+    days: Optional[int],
+    today: Optional[date] = None,
+) -> tuple[str, str, int, str, str]:
+    """Return ``(period_key, period_label, utm_days, date_from, date_to)``."""
+    base = today or _berlin_today()
+    date_to = base.isoformat()
+
+    if period is not None:
+        p = period
+    elif days is not None:
+        if days == 7:
+            p = "7d"
+        elif days == 14:
+            p = "14d"
+        elif days == 30:
+            p = "30d"
+        elif days >= 90:
+            p = "all"
+        else:
+            p = f"{days}d"
+    else:
+        p = "14d"
+
+    if p == "7d":
+        return "7d", _PERIOD_LABELS["7d"], 7, (base - timedelta(days=6)).isoformat(), date_to
+    if p == "14d":
+        return "14d", _PERIOD_LABELS["14d"], 14, (base - timedelta(days=13)).isoformat(), date_to
+    if p == "30d":
+        return "30d", _PERIOD_LABELS["30d"], 30, (base - timedelta(days=29)).isoformat(), date_to
+    if p == "all":
+        return "all", _PERIOD_LABELS["all"], 90, _ALL_START_DATE, date_to
+
+    custom_days = max(1, min(int(days or 14), 90))
+    return (
+        f"{custom_days}d",
+        f"Letzte {custom_days} Tage",
+        custom_days,
+        (base - timedelta(days=custom_days - 1)).isoformat(),
+        date_to,
+    )
 
 
 def _safe_float(val: Any, default: float = 0.0) -> float:
@@ -265,7 +359,11 @@ async def _sb_post(
 # ── Local Quickly stats ──────────────────────────────────────────────────────
 
 async def _fetch_quickly_stats(db: AsyncSession) -> dict[str, int]:
-    from app.mcp_campaigns import _is_unanswered
+    hit, cached = _cache_get("quickly_stats", ttl=QUICKLY_STATS_CACHE_TTL)
+    if hit:
+        return cached
+
+    from app.routers.mobile import _batch_fallback_previews, batch_unanswered_map, is_ndr_bounce
 
     stmt = select(ReplyInbox).where(
         ReplyInbox.status != "erledigt",
@@ -273,14 +371,18 @@ async def _fetch_quickly_stats(db: AsyncSession) -> dict[str, int]:
     )
     open_rows = list((await db.execute(stmt.limit(500))).scalars())
 
-    unanswered_count = 0
-    for row in open_rows:
-        reply = await db.get(LeadReply, row.lead_reply_id)
-        lead = await db.get(Lead, row.lead_id)
-        if reply is not None and lead is not None:
-            if await _is_unanswered(db, lead, reply) is False:
-                continue
-        unanswered_count += 1
+    fallback_previews = await _batch_fallback_previews(db, open_rows)
+    non_ndr_rows = [
+        row
+        for row in open_rows
+        if not (
+            is_ndr_bounce(row.from_email, row.subject)
+            or bool((fallback_previews.get(row.id) or {}).get("is_ndr"))
+        )
+    ]
+
+    unanswered_map = await batch_unanswered_map(db, non_ndr_rows)
+    unanswered_count = sum(1 for row in non_ndr_rows if unanswered_map.get(row.id, True) is not False)
 
     positive_count = (
         await db.execute(
@@ -305,23 +407,29 @@ async def _fetch_quickly_stats(db: AsyncSession) -> dict[str, int]:
         )
     ).scalar_one() or 0
 
-    return {
+    result = {
         "unanswered_count": int(unanswered_count),
         "positive_count": int(positive_count),
         "sent_today": int(sent_today),
         "active_campaigns": int(active_campaigns),
     }
+    _cache_set("quickly_stats", result)
+    return result
 
 
 # ── External CRM snapshot ────────────────────────────────────────────────────
 
 async def _fetch_crm_raw(client: httpx.AsyncClient) -> dict[str, list[dict[str, Any]]]:
+    hit, cached = _cache_get("crm_raw", ttl=CRM_RAW_CACHE_TTL)
+    if hit:
+        return cached
+
     contacts_coro = _sb_get(
         client,
         "CRM",
         "contacts",
         {
-            "select": "id,first_name,last_name,email,reminder_date,overall_status,temperature,campaign,preferred_channel,account:accounts(name)",
+            "select": "id,first_name,last_name,email,reminder_date,overall_status,campaign,preferred_channel,account:accounts(name)",
             "reminder_date": "not.is.null",
             "order": "reminder_date.asc",
             "limit": "500",
@@ -378,12 +486,15 @@ async def _fetch_crm_raw(client: httpx.AsyncClient) -> dict[str, list[dict[str, 
     if not isinstance(offers_res, BaseException):
         offers_list = offers_res
 
-    return {
+    result = {
         "contacts": [] if isinstance(contacts_res, BaseException) else contacts_res,
         "deals": [] if isinstance(deals_res, BaseException) else deals_res,
         "tasks": [] if isinstance(tasks_res, BaseException) else tasks_res,
         "angebot_events": offers_list,
     }
+    if not core_errors:
+        _cache_set("crm_raw", result)
+    return result
 
 
 def _contact_item(c: dict[str, Any]) -> dict[str, Any]:
@@ -642,42 +753,91 @@ async def _fetch_site_clicks_daily(client: httpx.AsyncClient, days: int) -> list
     return data if isinstance(data, list) else []
 
 
-async def _fetch_kikarte_trichter(client: httpx.AsyncClient, days: int = 14) -> dict[str, Any]:
-    today = _berlin_today()
-    von = (today - timedelta(days=days - 1)).isoformat()
-    bis = today.isoformat()
+def _empty_kikarte(period_label: str) -> dict[str, Any]:
+    return {
+        "available": False,
+        "period_label": period_label,
+        "total_views": 0,
+        "comments_14d": 0,
+        "pdfs_14d": 0,
+        "answers_14d": 0,
+        "warm_leads": 0,
+        "steps": [
+            {"key": "comments", "label": "Kommentare", "count": 0},
+            {"key": "dm1", "label": "1. Auto-DM", "count": 0},
+            {"key": "pdf", "label": "Gefolgt & PDF", "count": 0},
+            {"key": "role_asked", "label": "Rollenfrage", "count": 0},
+            {"key": "role_replied", "label": "Antwort Rolle", "count": 0},
+            {"key": "followup_replied", "label": "Pers. Antwort", "count": 0},
+            {"key": "crm_warm", "label": "Warm / Heiß CRM", "count": 0},
+        ],
+        "roles": {"business": 0, "work": 0, "browsing": 0},
+    }
+
+
+async def _fetch_kikarte_trichter(
+    client: httpx.AsyncClient,
+    *,
+    date_from: str,
+    date_to: str,
+    period_label: str,
+) -> dict[str, Any]:
     data = await _sb_rpc(
         client,
         "CRM",
         "profilfoto_lab_get_kikarte_trichter",
-        {"p_von": von, "p_bis": bis},
+        {"p_von": date_from, "p_bis": date_to},
     )
     rows = data if isinstance(data, list) else []
     gesamt = next((r for r in rows if r.get("ist_gesamt")), None)
     if gesamt is None and rows:
         gesamt = {
+            "aufrufe": sum(_safe_int(r.get("aufrufe")) for r in rows),
             "kommentiert": sum(_safe_int(r.get("kommentiert")) for r in rows),
+            "erste_dm": sum(_safe_int(r.get("erste_dm")) for r in rows),
             "gefolgt_pdf": sum(_safe_int(r.get("gefolgt_pdf")) for r in rows),
+            "rollenfrage": sum(_safe_int(r.get("rollenfrage")) for r in rows),
             "rolle_beantwortet": sum(_safe_int(r.get("rolle_beantwortet")) for r in rows),
+            "nachfass_beantwortet": sum(_safe_int(r.get("nachfass_beantwortet")) for r in rows),
             "crm_heiss": sum(_safe_int(r.get("crm_heiss")) for r in rows),
+            "rolle_betrieb": sum(_safe_int(r.get("rolle_betrieb")) for r in rows),
+            "rolle_arbeit": sum(_safe_int(r.get("rolle_arbeit")) for r in rows),
+            "rolle_stoebern": sum(_safe_int(r.get("rolle_stoebern")) for r in rows),
         }
     gesamt = gesamt or {}
+    total_views = _safe_int(gesamt.get("aufrufe"))
     comments = _safe_int(gesamt.get("kommentiert"))
+    dm1 = _safe_int(gesamt.get("erste_dm"))
     pdfs = _safe_int(gesamt.get("gefolgt_pdf"))
-    answers = _safe_int(gesamt.get("rolle_beantwortet"))
+    role_asked = _safe_int(gesamt.get("rollenfrage"))
+    role_replied = _safe_int(gesamt.get("rolle_beantwortet"))
+    followup_replied = _safe_int(gesamt.get("nachfass_beantwortet"))
     warm_leads = _safe_int(gesamt.get("crm_heiss"))
+    role_business = _safe_int(gesamt.get("rolle_betrieb"))
+    role_work = _safe_int(gesamt.get("rolle_arbeit"))
+    role_browsing = _safe_int(gesamt.get("rolle_stoebern"))
     return {
         "available": True,
+        "period_label": period_label,
+        "total_views": total_views,
         "comments_14d": comments,
         "pdfs_14d": pdfs,
-        "answers_14d": answers,
+        "answers_14d": role_replied,
         "warm_leads": warm_leads,
         "steps": [
-            {"label": "Kommentare", "count": comments},
-            {"label": "PDF erhalten", "count": pdfs},
-            {"label": "Antworten", "count": answers},
-            {"label": "Warm/Heiß CRM", "count": warm_leads},
+            {"key": "comments", "label": "Kommentare", "count": comments},
+            {"key": "dm1", "label": "1. Auto-DM", "count": dm1},
+            {"key": "pdf", "label": "Gefolgt & PDF", "count": pdfs},
+            {"key": "role_asked", "label": "Rollenfrage", "count": role_asked},
+            {"key": "role_replied", "label": "Antwort Rolle", "count": role_replied},
+            {"key": "followup_replied", "label": "Pers. Antwort", "count": followup_replied},
+            {"key": "crm_warm", "label": "Warm / Heiß CRM", "count": warm_leads},
         ],
+        "roles": {
+            "business": role_business,
+            "work": role_work,
+            "browsing": role_browsing,
+        },
     }
 
 
@@ -692,10 +852,14 @@ def _aggregate_daily_clicks(
         for d in dates
     }
     for row in pf_daily:
+        if not _is_real_social_or_utm(row):
+            continue
         d = _iso_date_only(row.get("day"))
         if d in buckets:
             buckets[d]["profilfoto"] += _safe_int(row.get("clicks"))
     for row in site_daily:
+        if not _is_real_social_or_utm(row):
+            continue
         d = _iso_date_only(row.get("day"))
         if d not in buckets:
             continue
@@ -736,6 +900,8 @@ def _aggregate_utm_by_channel(
     def _add(site: str, rows: list[dict[str, Any]]) -> None:
         target = by_site[site]
         for row in rows:
+            if not _is_real_social_or_utm(row):
+                continue
             d = _iso_date_only(row.get("day"))
             if d not in valid_dates:
                 continue
@@ -745,7 +911,7 @@ def _aggregate_utm_by_channel(
             plat = _platform_of(str(row.get("source") or ""))
             if plat:
                 target[plat] += clicks
-            elif bool(row.get("is_utm")):
+            else:
                 target["other_utm"] += clicks
 
     _add("profilfoto-ki.de", pf_daily)
@@ -776,9 +942,14 @@ def _aggregate_utm_by_channel(
     return out
 
 
-async def _load_analytics_bundle(days: int) -> dict[str, Any]:
+async def _load_analytics_bundle(
+    days: Optional[int] = None,
+    *,
+    period: Optional[str] = None,
+) -> dict[str, Any]:
     """Load revenue, clicks, and kikarte with 180s in-memory caching & fail-soft handling."""
-    cache_key = f"analytics:{days}"
+    period_key, period_label, utm_days, date_from, date_to = _resolve_period(period, days)
+    cache_key = f"analytics:{period_key}"
     hit, cached = _cache_get(cache_key)
     if hit:
         return cached
@@ -793,9 +964,14 @@ async def _load_analytics_bundle(days: int) -> dict[str, Any]:
     async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
         rev_res, pf_clicks_res, site_clicks_res, kikarte_res = await asyncio.gather(
             _fetch_pfapp_revenue(client),
-            _fetch_pfapp_clicks_daily(client, days),
-            _fetch_site_clicks_daily(client, days),
-            _fetch_kikarte_trichter(client, 14),
+            _fetch_pfapp_clicks_daily(client, utm_days),
+            _fetch_site_clicks_daily(client, utm_days),
+            _fetch_kikarte_trichter(
+                client,
+                date_from=date_from,
+                date_to=date_to,
+                period_label=period_label,
+            ),
             return_exceptions=True,
         )
 
@@ -842,26 +1018,19 @@ async def _load_analytics_bundle(days: int) -> dict[str, Any]:
         err = _sanitize_error(kikarte_res)
         source_status["kikarte"] = {"ok": False, "error": err}
         warnings.append(f"ki.karte-Trichter: {err}")
-        kikarte = {
-            "available": False,
-            "comments_14d": 0,
-            "pdfs_14d": 0,
-            "answers_14d": 0,
-            "warm_leads": 0,
-            "steps": [
-                {"label": "Kommentare", "count": 0},
-                {"label": "PDF erhalten", "count": 0},
-                {"label": "Antworten", "count": 0},
-                {"label": "Warm/Heiß CRM", "count": 0},
-            ],
-        }
+        kikarte = _empty_kikarte(period_label)
     else:
         kikarte = kikarte_res
 
     bundle = {
+        "period": period_key,
+        "period_label": period_label,
+        "date_from": date_from,
+        "date_to": date_to,
+        "days": utm_days,
         "revenue": revenue,
-        "utm_daily": _aggregate_daily_clicks(pf_daily, site_daily, days),
-        "utm_by_channel": _aggregate_utm_by_channel(pf_daily, site_daily, days),
+        "utm_daily": _aggregate_daily_clicks(pf_daily, site_daily, utm_days),
+        "utm_by_channel": _aggregate_utm_by_channel(pf_daily, site_daily, utm_days),
         "kikarte": kikarte,
         "source_status": source_status,
         "warnings": warnings,
@@ -890,7 +1059,7 @@ async def hub_overview(
     quickly_res, crm_res, analytics_res = await asyncio.gather(
         _fetch_quickly_stats(db),
         _load_crm(),
-        _load_analytics_bundle(7),
+        _load_analytics_bundle(14),
         return_exceptions=True,
     )
 
@@ -959,7 +1128,7 @@ async def hub_overview(
             "orders_30d": rev["orders_30d"],
             "eur_30d": rev["eur_30d"],
         }
-        clicks_7d = analytics_res["utm_daily"]
+        clicks_7d = analytics_res["utm_daily"][-7:]
         kk = analytics_res["kikarte"]
         kikarte = {
             "available": kk["available"],
@@ -1047,6 +1216,7 @@ async def hub_crm_action(
                         {"id": f"eq.{data.id}"},
                         {"activity_date": f"{new_date}T09:00:00Z"},
                     )
+                invalidate_crm_cache()
                 return {
                     "ok": True,
                     "entity_type": data.entity_type,
@@ -1070,6 +1240,7 @@ async def hub_crm_action(
                     await _sb_patch(client, "CRM", "contacts", {"id": f"eq.{data.id}"}, {"reminder_date": None})
                 else:
                     await _sb_patch(client, "CRM", "deals", {"id": f"eq.{data.id}"}, {"reminder_date": None})
+                invalidate_crm_cache()
                 return {
                     "ok": True,
                     "entity_type": data.entity_type,
@@ -1097,6 +1268,7 @@ async def hub_crm_action(
                 elif data.entity_type == "deal":
                     payload["deal_id"] = data.id
                 await _sb_post(client, "CRM", "activities", payload)
+            invalidate_crm_cache()
             return {
                 "ok": True,
                 "entity_type": data.entity_type,
@@ -1180,7 +1352,6 @@ async def hub_crm_from_reply(
                         "email": email or None,
                         "campaign": campaign_name,
                         "overall_status": "warm",
-                        "temperature": "warm",
                         "reminder_date": today_str,
                         "notes": "\n".join(notes_parts) or None,
                     },
@@ -1210,6 +1381,7 @@ async def hub_crm_from_reply(
             }
             await _sb_post(client, "CRM", "activities", activity_payload)
 
+        invalidate_crm_cache()
         return {
             "ok": True,
             "contact_id": contact_id,
@@ -1233,15 +1405,20 @@ async def hub_crm_from_reply(
 
 @router.get("/numbers")
 async def hub_numbers(
-    days: int = Query(default=14, ge=1, le=90),
+    period: Optional[NumbersPeriod] = Query(default=None),
+    days: Optional[int] = Query(default=None, ge=1, le=90),
     user=Depends(get_current_user),
 ):
     """Analytics numbers (revenue + funnel, daily UTM clicks, channel breakdown, ki.karte funnel)."""
-    bundle = await _load_analytics_bundle(days)
+    bundle = await _load_analytics_bundle(days=days, period=period)
     rev = bundle["revenue"]
     kk = bundle["kikarte"]
     return {
-        "days": days,
+        "period": bundle["period"],
+        "period_label": bundle["period_label"],
+        "date_from": bundle["date_from"],
+        "date_to": bundle["date_to"],
+        "days": bundle["days"],
         "revenue": {
             "available": rev["available"],
             "total_eur": rev["total_eur"],
@@ -1253,7 +1430,10 @@ async def hub_numbers(
         "utm_by_channel": bundle["utm_by_channel"],
         "kikarte": {
             "available": kk["available"],
+            "period_label": kk["period_label"],
+            "total_views": kk["total_views"],
             "steps": kk["steps"],
+            "roles": kk["roles"],
         },
         "source_status": bundle["source_status"],
         "warnings": bundle["warnings"],

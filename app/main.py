@@ -258,6 +258,7 @@ app.add_middleware(SecurityHeadersMiddleware)
 # ---------------------------------------------------------------------------
 import os as _os
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 
 _cors_origins_str = _os.getenv("CORS_ORIGINS", "http://localhost:5173")
 _cors_origins = [o.strip() for o in _cors_origins_str.split(",") if o.strip()]
@@ -279,6 +280,11 @@ app.add_middleware(
     # Restore responses set this so the SPA can reload after DB replace (cross-origin dev).
     expose_headers=["X-Quickly-Reload"],
 )
+
+# ---------------------------------------------------------------------------
+# Response compression (gzip for JSON + JS/CSS bundles >= 500 bytes)
+# ---------------------------------------------------------------------------
+app.add_middleware(GZipMiddleware, minimum_size=500)
 
 # ---------------------------------------------------------------------------
 # Rate limiting – 200 req/min per IP by default on all routes
@@ -358,12 +364,22 @@ app.include_router(email_provider_router.router)
 # ---------------------------------------------------------------------------
 BASE_DIR = Path(__file__).resolve().parent.parent
 
+class _ImmutableAssetsStaticFiles(StaticFiles):
+    """StaticFiles wrapper for content-hashed Vite assets under ``/assets/*``."""
+
+    async def get_response(self, path: str, scope):
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 304):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+
+
 # Serve compiled frontend assets.  Mounted at /assets so API routes are never
 # shadowed.  The SPA entrypoint and catch-all are handled by explicit routes
 # below so that /api/* is always matched by the routers first.
 app.mount(
     "/assets",
-    StaticFiles(directory=str(BASE_DIR / "frontend" / "dist" / "assets")),
+    _ImmutableAssetsStaticFiles(directory=str(BASE_DIR / "frontend" / "dist" / "assets")),
     name="assets",
 )
 

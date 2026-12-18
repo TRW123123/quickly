@@ -1,6 +1,13 @@
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { Suspense, createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
-import { api, apiCache } from '../../api';
+import { api } from '../../api';
+import {
+  MOBILE_CACHE_KEYS,
+  fetchCached,
+  getCached,
+  isFresh,
+  subscribeCache,
+} from './mobileCache';
 
 const MobileHubContext = createContext({
   overview: null,
@@ -134,31 +141,50 @@ function TabBadge({ count, tone = 'indigo' }) {
 /** 4-Tab Mobile Command Center Shell with Safe-Area Bottom Navigation. */
 export default function MobileShell() {
   const location = useLocation();
-  const [overview, setOverview] = useState(() => apiCache.get('/mobile/hub/overview') || null);
-  const [loading, setLoading] = useState(!apiCache.get('/mobile/hub/overview'));
+  const [overview, setOverview] = useState(() => getCached(MOBILE_CACHE_KEYS.overview) ?? null);
+  const [loading, setLoading] = useState(() => getCached(MOBILE_CACHE_KEYS.overview) === undefined);
   const [error, setError] = useState('');
 
-  const refreshOverview = useCallback(async () => {
+  const refreshOverview = useCallback(async (opts) => {
+    const force = Boolean(
+      opts && typeof opts === 'object' && ('force' in opts ? opts.force : 'preventDefault' in opts)
+    );
+    if (!force && isFresh(MOBILE_CACHE_KEYS.overview)) {
+      const cached = getCached(MOBILE_CACHE_KEYS.overview);
+      if (cached !== undefined) setOverview(cached);
+      setLoading(false);
+      return cached;
+    }
     setLoading(true);
     setError('');
     try {
-      const data = await api.get('/mobile/hub/overview');
+      const data = await fetchCached(
+        MOBILE_CACHE_KEYS.overview,
+        () => api.get(MOBILE_CACHE_KEYS.overview),
+        { force }
+      );
       setOverview(data);
+      return data;
     } catch (e) {
       setError(e.message || 'Übersicht konnte nicht geladen werden');
+      return null;
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    refreshOverview();
-    const timer = setInterval(refreshOverview, 60000);
+    const unsub = subscribeCache(MOBILE_CACHE_KEYS.overview, (next) => {
+      setOverview(next);
+    });
+    refreshOverview({ force: false });
+    const timer = setInterval(() => refreshOverview({ force: false }), 60000);
     const onVisible = () => {
-      if (document.visibilityState === 'visible') refreshOverview();
+      if (document.visibilityState === 'visible') refreshOverview({ force: false });
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => {
+      unsub();
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
@@ -178,7 +204,9 @@ export default function MobileShell() {
     <MobileHubContext.Provider value={{ overview, loading, error, refreshOverview }}>
       <div className="mobile-hub flex h-[100dvh] w-full flex-col bg-[#F7F8FA] text-slate-900 antialiased">
         <main className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain">
-          <Outlet />
+          <Suspense fallback={<div className="p-6 text-center text-sm text-slate-400">Lade …</div>}>
+            <Outlet />
+          </Suspense>
         </main>
 
         <nav

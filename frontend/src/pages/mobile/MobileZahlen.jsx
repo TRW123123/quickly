@@ -1,7 +1,16 @@
-import { useCallback, useEffect, useState } from 'react';
-import { api, apiCache } from '../../api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api } from '../../api';
 import { MobileHeader } from './MobileShell';
+import KikarteFunnelSvg from './KikarteFunnelSvg';
 import { formatEur, formatInt, formatPct, formatShortDate } from './mobileFormat';
+import { MOBILE_CACHE_KEYS, fetchCached, getCached, isFresh } from './mobileCache';
+
+const PERIODS = [
+  { id: '7d', short: '7T', label: 'Letzte 7 Tage' },
+  { id: '14d', short: '14T', label: 'Letzte 14 Tage' },
+  { id: '30d', short: '30T', label: 'Letzte 30 Tage' },
+  { id: 'all', short: 'Gesamt', label: 'Gesamt' },
+];
 
 const CHANNELS = [
   { key: 'instagram', label: 'Instagram', bar: 'bg-rose-500' },
@@ -11,7 +20,18 @@ const CHANNELS = [
   { key: 'other_utm', label: 'Sonstige', bar: 'bg-slate-400' },
 ];
 
-function HorizontalFunnel({ steps, barColor = 'bg-indigo-600' }) {
+function PeriodBadge({ label, dateFrom, dateTo }) {
+  const range =
+    dateFrom && dateTo ? `${formatShortDate(dateFrom)} – ${formatShortDate(dateTo)}` : '';
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/90 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-slate-600 tabular-nums">
+      <span className="font-semibold text-slate-800">{label}</span>
+      {range && <span className="text-slate-400">· {range}</span>}
+    </span>
+  );
+}
+
+function HorizontalFunnel({ steps, barColor = 'bg-emerald-500' }) {
   const maxVal = Math.max(1, ...steps.map((s) => Number(s.count) || 0));
 
   return (
@@ -47,26 +67,51 @@ function HorizontalFunnel({ steps, barColor = 'bg-indigo-600' }) {
 }
 
 export default function MobileZahlen() {
-  const [data, setData] = useState(() => apiCache.get('/mobile/hub/numbers?days=14') || null);
-  const [loading, setLoading] = useState(!apiCache.get('/mobile/hub/numbers?days=14'));
+  const [period, setPeriod] = useState('14d');
+  const cacheKey = MOBILE_CACHE_KEYS.numbers(period);
+  const [data, setData] = useState(() => getCached(cacheKey) ?? null);
+  const [loading, setLoading] = useState(() => getCached(cacheKey) === undefined);
   const [error, setError] = useState('');
+  const activeKeyRef = useRef(cacheKey);
+  activeKeyRef.current = cacheKey;
 
-  const load = useCallback(async () => {
+  const load = useCallback(async ({ force = false } = {}) => {
+    const key = MOBILE_CACHE_KEYS.numbers(period);
+    const cached = getCached(key);
+    if (cached !== undefined) {
+      setData(cached);
+      if (!force && isFresh(key)) {
+        setLoading(false);
+        return;
+      }
+    }
+
     setLoading(true);
     setError('');
     try {
-      const res = await api.get('/mobile/hub/numbers?days=14');
-      setData(res);
+      const res = await fetchCached(key, () => api.get(key), { force });
+      if (activeKeyRef.current === key) {
+        setData(res);
+      }
     } catch (e) {
-      setError(e.message || 'Zahlen konnten nicht geladen werden');
+      if (activeKeyRef.current === key) {
+        setError(e.message || 'Zahlen konnten nicht geladen werden');
+      }
     } finally {
-      setLoading(false);
+      if (activeKeyRef.current === key) {
+        setLoading(false);
+      }
     }
-  }, []);
+  }, [period]);
 
   useEffect(() => {
-    load();
+    load({ force: false });
   }, [load]);
+
+  const periodMeta = PERIODS.find((p) => p.id === period) || PERIODS[1];
+  const periodLabel = data?.period_label || periodMeta.label;
+  const dateFrom = data?.date_from || '';
+  const dateTo = data?.date_to || '';
 
   const revenue = data?.revenue || {
     available: false,
@@ -77,7 +122,7 @@ export default function MobileZahlen() {
   };
   const utmDaily = Array.isArray(data?.utm_daily) ? data.utm_daily : [];
   const utmByChannel = Array.isArray(data?.utm_by_channel) ? data.utm_by_channel : [];
-  const kikarte = data?.kikarte || { available: false, steps: [] };
+  const kikarte = data?.kikarte || { available: false, steps: [], roles: null, total_views: 0 };
   const warnings = Array.isArray(data?.warnings) ? data.warnings.filter(Boolean) : [];
 
   const funnelSteps = [
@@ -88,15 +133,46 @@ export default function MobileZahlen() {
   ];
 
   const maxDailyTotal = Math.max(1, ...utmDaily.map((r) => Number(r.total) || 0));
+  const totalUtmClicks = utmDaily.reduce((sum, r) => sum + (Number(r.total) || 0), 0);
 
   return (
     <div className="pb-6">
       <MobileHeader
         title="Zahlen"
-        subtitle="Letzte 14 Tage"
-        onRefresh={load}
+        subtitle={
+          dateFrom && dateTo
+            ? `${periodLabel} · ${formatShortDate(dateFrom)} – ${formatShortDate(dateTo)}`
+            : periodLabel
+        }
+        onRefresh={() => load({ force: true })}
         refreshing={loading}
-      />
+      >
+        <div
+          className="flex items-center gap-1.5 px-4 pb-3"
+          role="tablist"
+          aria-label="Zeitraum wählen"
+        >
+          {PERIODS.map((p) => {
+            const active = period === p.id;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setPeriod(p.id)}
+                className={`min-h-[38px] flex-1 rounded-full px-3 text-sm font-medium transition-colors ${
+                  active
+                    ? 'bg-slate-900 text-white shadow-sm'
+                    : 'bg-slate-100 text-slate-600 active:bg-slate-200'
+                }`}
+              >
+                {p.short}
+              </button>
+            );
+          })}
+        </div>
+      </MobileHeader>
 
       <div className="mx-auto max-w-xl space-y-5 px-4 pt-4">
         {error && (
@@ -111,54 +187,53 @@ export default function MobileZahlen() {
           </div>
         )}
 
-        {/* Block 1: Profilfoto-KI Umsatz & Funnel */}
+        {/* Block 1: Interaktiver KI-Karte-Trichter (SVG) */}
         <section className="rounded-2xl border border-slate-200/80 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-            Profilfoto-KI Umsatz &amp; Funnel
-          </h2>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                KI-Karte Trichter
+              </h2>
+              {Number(kikarte.total_views) > 0 && (
+                <p className="mt-0.5 text-[11px] text-slate-400 tabular-nums">
+                  {formatInt(kikarte.total_views)} Reel-Views
+                </p>
+              )}
+            </div>
+            <PeriodBadge
+              label={kikarte.period_label || periodLabel}
+              dateFrom={dateFrom}
+              dateTo={dateTo}
+            />
+          </div>
 
           {!data && loading ? (
-            <p className="mt-3 text-sm text-slate-400">Lade Umsatzdaten …</p>
-          ) : !revenue.available ? (
-            <p className="mt-2 text-sm text-slate-500">Umsatz- und Funneldaten aktuell nicht erreichbar.</p>
+            <p className="py-6 text-center text-sm text-slate-400">Lade Trichter …</p>
+          ) : !kikarte.available ? (
+            <p className="text-sm text-slate-500">KI-Karte Trichter aktuell nicht erreichbar.</p>
           ) : (
-            <>
-              <div className="mt-3 grid grid-cols-3 gap-3 border-b border-slate-100 pb-4">
-                <div>
-                  <div className="text-xs text-slate-500">Umsatz</div>
-                  <div className="mt-0.5 text-xl font-bold tracking-tight text-slate-900 tabular-nums">
-                    {formatEur(revenue.total_eur)}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-xs text-slate-500">Kunden</div>
-                  <div className="mt-0.5 text-xl font-bold tracking-tight text-slate-900 tabular-nums">
-                    {formatInt(revenue.paying_customers)}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-xs text-slate-500">Ø Wert</div>
-                  <div className="mt-0.5 text-xl font-bold tracking-tight text-emerald-700 tabular-nums">
-                    {formatEur(revenue.avg_eur)}
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-4">
-                <HorizontalFunnel steps={funnelSteps} barColor="bg-emerald-500" />
-              </div>
-            </>
+            <KikarteFunnelSvg steps={kikarte.steps} roles={kikarte.roles} />
           )}
         </section>
 
-        {/* Block 2: UTM-Klicks pro Tag (14 Tage) + Kanal-Balken je Website */}
+        {/* Block 2: UTM-Klicks pro Tag (bereinigte echte Social-/UTM-Klicks) */}
         <section className="rounded-2xl border border-slate-200/80 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-          <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-500">
-            UTM-Klicks pro Tag · 14 Tage
-          </h2>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                UTM-Klicks pro Tag
+              </h2>
+              <p className="mt-0.5 text-[11px] text-slate-400 tabular-nums">
+                Echte Social-/UTM-Klicks · {formatInt(totalUtmClicks)} gesamt
+              </p>
+            </div>
+            <PeriodBadge label={periodLabel} dateFrom={dateFrom} dateTo={dateTo} />
+          </div>
 
-          {utmDaily.length === 0 ? (
-            <p className="text-sm text-slate-500">Keine Tagesdaten vorhanden.</p>
+          {!data && loading ? (
+            <p className="py-4 text-sm text-slate-400">Lade Klickdaten …</p>
+          ) : utmDaily.length === 0 ? (
+            <p className="text-sm text-slate-500">Keine Tagesdaten im gewählten Zeitraum.</p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-xs tabular-nums">
@@ -209,9 +284,19 @@ export default function MobileZahlen() {
               </table>
             </div>
           )}
+        </section>
 
-          {utmByChannel.length > 0 && (
-            <div className="mt-5 divide-y divide-slate-100 border-t border-slate-100 pt-2">
+        {/* Block 3: Kanal-Aufschlüsselung je Website (mit eigenem Zeitraum-Badge) */}
+        {utmByChannel.length > 0 && (
+          <section className="rounded-2xl border border-slate-200/80 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Kanäle je Website
+              </h2>
+              <PeriodBadge label={periodLabel} dateFrom={dateFrom} dateTo={dateTo} />
+            </div>
+
+            <div className="divide-y divide-slate-100">
               {utmByChannel.map((siteRow) => {
                 const siteTotal = Number(siteRow.total) || 0;
                 const activeChannels = CHANNELS.filter((ch) =>
@@ -220,7 +305,7 @@ export default function MobileZahlen() {
                 const maxCh = Math.max(1, ...activeChannels.map((ch) => Number(siteRow[ch.key]) || 0));
 
                 return (
-                  <div key={siteRow.site} className="py-3 first:pt-2 last:pb-0">
+                  <div key={siteRow.site} className="py-3 first:pt-1 last:pb-0">
                     <div className="mb-2 flex items-baseline justify-between">
                       <span className="text-sm font-semibold text-slate-900">{siteRow.site}</span>
                       <span className="text-xs font-semibold text-slate-500 tabular-nums">
@@ -250,21 +335,51 @@ export default function MobileZahlen() {
                 );
               })}
             </div>
-          )}
-        </section>
+          </section>
+        )}
 
-        {/* Block 3: KI-Karte Trichter */}
+        {/* Block 4: Profilfoto-KI Umsatz & Funnel */}
         <section className="rounded-2xl border border-slate-200/80 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-          <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-500">
-            KI-Karte Trichter · 14 Tage
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+              Profilfoto-KI Umsatz &amp; Funnel
+            </h2>
+            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-500">
+              Gesamt
+            </span>
+          </div>
 
-          {!kikarte.available ? (
-            <p className="text-sm text-slate-500">KI-Karte Trichter aktuell nicht erreichbar.</p>
-          ) : Array.isArray(kikarte.steps) && kikarte.steps.length > 0 ? (
-            <HorizontalFunnel steps={kikarte.steps} barColor="bg-indigo-600" />
+          {!data && loading ? (
+            <p className="mt-3 text-sm text-slate-400">Lade Umsatzdaten …</p>
+          ) : !revenue.available ? (
+            <p className="mt-2 text-sm text-slate-500">Umsatz- und Funneldaten aktuell nicht erreichbar.</p>
           ) : (
-            <p className="text-sm text-slate-500">Keine Trichter-Daten im Zeitraum.</p>
+            <>
+              <div className="mt-3 grid grid-cols-3 gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <div className="text-xs text-slate-500">Umsatz</div>
+                  <div className="mt-0.5 text-xl font-bold tracking-tight text-slate-900 tabular-nums">
+                    {formatEur(revenue.total_eur)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-slate-500">Kunden</div>
+                  <div className="mt-0.5 text-xl font-bold tracking-tight text-slate-900 tabular-nums">
+                    {formatInt(revenue.paying_customers)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-xs text-slate-500">Ø Wert</div>
+                  <div className="mt-0.5 text-xl font-bold tracking-tight text-emerald-700 tabular-nums">
+                    {formatEur(revenue.avg_eur)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-4">
+                <HorizontalFunnel steps={funnelSteps} barColor="bg-emerald-500" />
+              </div>
+            </>
           )}
         </section>
       </div>

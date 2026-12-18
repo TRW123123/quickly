@@ -491,11 +491,12 @@ def clean_email_body(
     fb = (fallback or "").strip()
 
     if plain:
+        is_collapsed_single_line = "\n" not in plain and "\r" not in plain and len(plain) > 120
+        if html and (looks_like_dirty_email_text(plain) or is_collapsed_single_line):
+            cleaned = _strip_html_tags(html)
+            if cleaned:
+                return cleaned
         if looks_like_dirty_email_text(plain):
-            if html:
-                cleaned = _strip_html_tags(html)
-                if cleaned:
-                    return cleaned
             return _clean_dirty_plain(plain)
         return _normalize_whitespace(plain)
 

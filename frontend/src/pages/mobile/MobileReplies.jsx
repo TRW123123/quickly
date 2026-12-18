@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../../api';
 import { MobileHeader, useMobileHub } from './MobileShell';
+import { MOBILE_CACHE_KEYS, fetchCached, getCached, isFresh } from './mobileCache';
 
 const FILTERS = [
   { id: 'unanswered', label: 'Offen' },
@@ -51,30 +52,56 @@ export default function MobileReplies() {
   const { refreshOverview } = useMobileHub();
   const [filter, setFilter] = useState('unanswered');
   const [includeAuto, setIncludeAuto] = useState(false);
-  const [items, setItems] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const cacheKey = MOBILE_CACHE_KEYS.replies(filter, includeAuto);
+  const [items, setItems] = useState(() => {
+    const cached = getCached(cacheKey);
+    return cached !== undefined ? cached : null;
+  });
+  const [loading, setLoading] = useState(() => getCached(cacheKey) === undefined);
   const [error, setError] = useState('');
+  const activeKeyRef = useRef(cacheKey);
+  activeKeyRef.current = cacheKey;
 
-  const load = useCallback(async () => {
+  const load = useCallback(async ({ force = false } = {}) => {
+    const key = MOBILE_CACHE_KEYS.replies(filter, includeAuto);
+    const cached = getCached(key);
+    if (cached !== undefined) {
+      setItems(cached);
+      if (!force && isFresh(key)) {
+        setLoading(false);
+        return;
+      }
+    } else {
+      setItems(null);
+    }
+
     setLoading(true);
     setError('');
     try {
-      const data = await api.get(`/mobile/replies?filter=${filter}&include_auto=${includeAuto}`);
-      setItems(Array.isArray(data?.items) ? data.items : []);
+      const data = await fetchCached(key, async () => {
+        const res = await api.get(key);
+        return Array.isArray(res?.items) ? res.items : [];
+      }, { force });
+      if (activeKeyRef.current === key) {
+        setItems(data);
+      }
     } catch (e) {
-      setError(e.message || 'Laden fehlgeschlagen');
-      setItems([]);
+      if (activeKeyRef.current === key) {
+        setError(e.message || 'Laden fehlgeschlagen');
+        if (cached === undefined) setItems([]);
+      }
     } finally {
-      setLoading(false);
+      if (activeKeyRef.current === key) {
+        setLoading(false);
+      }
     }
   }, [filter, includeAuto]);
 
   useEffect(() => {
-    setItems(null);
-    load();
-    const t = setInterval(load, 60000);
+    load({ force: false });
+    const t = setInterval(() => load({ force: false }), 60000);
     const onVisible = () => {
-      if (document.visibilityState === 'visible') load();
+      if (document.visibilityState === 'visible') load({ force: false });
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => {
@@ -84,8 +111,8 @@ export default function MobileReplies() {
   }, [load]);
 
   const handleRefresh = () => {
-    load();
-    refreshOverview();
+    load({ force: true });
+    refreshOverview({ force: true });
   };
 
   return (

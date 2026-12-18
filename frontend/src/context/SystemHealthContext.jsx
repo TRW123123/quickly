@@ -1,6 +1,11 @@
 import { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { useLocation } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from './AuthContext';
+
+function isMobilePath(pathname) {
+  return pathname === '/m' || pathname.startsWith('/m/');
+}
 
 const SystemHealthContext = createContext(null);
 
@@ -482,6 +487,8 @@ export function SystemHealthProvider({ children }) {
   const [fetchError, setFetchError] = useState(null);
   const [muted, setMutedState] = useState(loadMuted);
   const { user } = useAuth();
+  const location = useLocation();
+  const isMobile = isMobilePath(location.pathname);
   const refreshTimerRef = useRef(null);
 
   const refresh = useCallback(async () => {
@@ -500,12 +507,12 @@ export function SystemHealthProvider({ children }) {
   }, []);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || isMobile) return;
     setLastChecked(null);
-  }, [refresh, user]);
+  }, [refresh, user, isMobile]);
 
   useEffect(() => {
-    if (!user) {
+    if (!user || isMobile) {
       if (refreshTimerRef.current) {
         clearInterval(refreshTimerRef.current);
         refreshTimerRef.current = null;
@@ -524,7 +531,7 @@ export function SystemHealthProvider({ children }) {
         refreshTimerRef.current = null;
       }
     };
-  }, [refresh, user]);
+  }, [refresh, user, isMobile]);
 
   const toggleMute = useCallback((checkId) => {
     setMutedState(prev => {

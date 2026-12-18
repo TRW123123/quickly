@@ -154,9 +154,16 @@ def _default_mock_handler(
                 json=[
                     {
                         "ist_gesamt": True,
+                        "aufrufe": 14500,
                         "kommentiert": 64,
+                        "erste_dm": 58,
                         "gefolgt_pdf": 41,
+                        "rollenfrage": 36,
                         "rolle_beantwortet": 19,
+                        "rolle_betrieb": 9,
+                        "rolle_arbeit": 6,
+                        "rolle_stoebern": 4,
+                        "nachfass_beantwortet": 11,
                         "crm_heiss": 6,
                     }
                 ],
@@ -654,13 +661,241 @@ async def test_numbers_returns_funnel_utm_channels_and_kikarte_steps(monkeypatch
         "other_utm": 0,
         "total": 7,
     }
+    assert res["period"] == "14d"
+    assert res["period_label"] == "Letzte 14 Tage"
+    assert res["date_from"] == "2026-12-05"
+    assert res["date_to"] == "2026-12-18"
     assert res["kikarte"] == {
         "available": True,
+        "period_label": "Letzte 14 Tage",
+        "total_views": 14500,
         "steps": [
-            {"label": "Kommentare", "count": 64},
-            {"label": "PDF erhalten", "count": 41},
-            {"label": "Antworten", "count": 19},
-            {"label": "Warm/Heiß CRM", "count": 6},
+            {"key": "comments", "label": "Kommentare", "count": 64},
+            {"key": "dm1", "label": "1. Auto-DM", "count": 58},
+            {"key": "pdf", "label": "Gefolgt & PDF", "count": 41},
+            {"key": "role_asked", "label": "Rollenfrage", "count": 36},
+            {"key": "role_replied", "label": "Antwort Rolle", "count": 19},
+            {"key": "followup_replied", "label": "Pers. Antwort", "count": 11},
+            {"key": "crm_warm", "label": "Warm / Heiß CRM", "count": 6},
         ],
+        "roles": {"business": 9, "work": 6, "browsing": 4},
     }
     assert res["warnings"] == []
+
+
+# ── Perf & Bugfix regression tests ───────────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_contacts_select_and_post_omit_nonexistent_temperature_column(session, monkeypatch):
+    calls: list[tuple[str, str, Any]] = []
+    _patch_httpx(monkeypatch, _default_mock_handler(recorded_calls=calls))
+
+    await cc.hub_crm(tab="overdue", user=USER)
+    contact_gets = [u for m, u, _ in calls if m == "GET" and "/rest/v1/contacts" in u]
+    assert len(contact_gets) == 1
+    assert "temperature" not in contact_gets[0]
+
+    camp = await make_campaign(session, name="TempTest")
+    lead = await make_lead(session, email="no-temp@example.de", name="Max Tester")
+    lr = LeadReply(lead_id=lead.id, campaign_id=camp.id)
+    session.add(lr)
+    await session.flush()
+    ri = ReplyInbox(
+        lead_reply_id=lr.id,
+        lead_id=lead.id,
+        campaign_id=camp.id,
+        from_email=lead.email,
+        from_name=lead.name,
+        subject="Re: Hi",
+        snippet="Interessiert",
+        status="neu",
+        is_positive=True,
+    )
+    session.add(ri)
+    await session.flush()
+
+    res = await cc.hub_crm_from_reply(ri.id, db=session, user=USER)
+    assert res["ok"] is True
+    contact_posts = [body for m, u, body in calls if m == "POST" and "/rest/v1/contacts" in u]
+    assert len(contact_posts) == 1
+    assert "temperature" not in contact_posts[0]
+
+
+@pytest.mark.asyncio
+async def test_overview_shares_14d_analytics_cache_with_numbers(session, monkeypatch):
+    calls: list[tuple[str, str, Any]] = []
+    _patch_httpx(monkeypatch, _default_mock_handler(recorded_calls=calls))
+
+    ov = await cc.hub_overview(db=session, user=USER)
+    assert len(ov["clicks_7d"]) == 7
+    calls_after_overview = len(calls)
+
+    # Switching to /numbers?days=14 must be a 0-HTTP-call cache hit
+    nums = await cc.hub_numbers(days=14, user=USER)
+    assert len(nums["utm_daily"]) == 14
+    assert len(calls) == calls_after_overview
+    assert ov["clicks_7d"] == nums["utm_daily"][-7:]
+
+
+@pytest.mark.asyncio
+async def test_crm_cache_hits_and_invalidates_on_mutations(session, monkeypatch):
+    calls: list[tuple[str, str, Any]] = []
+    _patch_httpx(monkeypatch, _default_mock_handler(recorded_calls=calls))
+
+    await cc.hub_crm(tab="overdue", user=USER)
+    crm_gets_1 = sum(1 for m, u, _ in calls if m == "GET" and "crm.example.test" in u)
+    assert crm_gets_1 == 4
+
+    # Tab switch uses 45s in-memory cache -> 0 new CRM GETs
+    await cc.hub_crm(tab="deals", user=USER)
+    crm_gets_2 = sum(1 for m, u, _ in calls if m == "GET" and "crm.example.test" in u)
+    assert crm_gets_2 == crm_gets_1
+
+    # Mutation via /crm/action invalidates cache -> next GET re-fetches
+    await cc.hub_crm_action(
+        cc.CrmActionRequest(entity_type="contact", id="c-over", action="snooze", days=2),
+        user=USER,
+    )
+    await cc.hub_crm(tab="overdue", user=USER)
+    crm_gets_3 = sum(1 for m, u, _ in calls if m == "GET" and "crm.example.test" in u)
+    assert crm_gets_3 == crm_gets_2 + 4
+
+
+@pytest.mark.asyncio
+async def test_quickly_stats_cache_and_mobile_patch_invalidation(session, monkeypatch):
+    from app.routers import mobile as mobile_router
+
+    _patch_httpx(monkeypatch, _default_mock_handler())
+    camp = await make_campaign(session, name="CacheCamp", paused=False)
+    lead = await make_lead(session, email="cache@firma.de", name="Cache Lead")
+    lr = LeadReply(lead_id=lead.id, campaign_id=camp.id)
+    session.add(lr)
+    await session.flush()
+    ri = ReplyInbox(
+        lead_reply_id=lr.id,
+        lead_id=lead.id,
+        campaign_id=camp.id,
+        from_email=lead.email,
+        from_name=lead.name,
+        subject="Re: Test",
+        snippet="Hallo",
+        status="neu",
+        is_positive=True,
+    )
+    session.add(ri)
+    await session.flush()
+
+    stats1 = await cc._fetch_quickly_stats(session)
+    assert stats1["unanswered_count"] == 1
+
+    # Patching reply to erledigt via mobile router invalidates quickly_stats cache
+    await mobile_router.patch_reply(
+        ri.id,
+        mobile_router.ReplyPatch(status="erledigt"),
+        db=session,
+        user=USER,
+    )
+    stats2 = await cc._fetch_quickly_stats(session)
+    assert stats2["unanswered_count"] == 0
+
+
+def test_gzip_middleware_and_immutable_assets_cache_header():
+    from pathlib import Path
+    from fastapi.testclient import TestClient
+    from app.main import BASE_DIR, app
+
+    # GZipMiddleware must be registered with minimum_size=500
+    gzip_mw = [m for m in app.user_middleware if m.cls.__name__ == "GZipMiddleware"]
+    assert len(gzip_mw) == 1
+    assert gzip_mw[0].kwargs.get("minimum_size") == 500
+
+    # If built frontend assets exist, verify immutable Cache-Control + gzip encoding
+    assets_dir = Path(BASE_DIR) / "frontend" / "dist" / "assets"
+    js_files = sorted(assets_dir.glob("*.js")) if assets_dir.is_dir() else []
+    if js_files:
+        client = TestClient(app)
+        resp = client.get(f"/assets/{js_files[0].name}", headers={"Accept-Encoding": "gzip"})
+        assert resp.status_code == 200
+        assert resp.headers.get("cache-control") == "public, max-age=31536000, immutable"
+        if len(resp.content) >= 500:
+            assert resp.headers.get("content-encoding") == "gzip"
+
+
+@pytest.mark.asyncio
+async def test_utm_clicks_exclude_unknown_direct_and_organic_bots(monkeypatch):
+    today_s = FIXED_TODAY.isoformat()
+    base_handler = _default_mock_handler()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/rpc/lab_clicks_daily"):
+            return httpx.Response(
+                200,
+                json=[
+                    {"day": today_s, "source": "instagram", "is_utm": True, "clicks": 12},
+                    {"day": today_s, "source": "unknown", "is_utm": False, "clicks": 647},
+                    {"day": today_s, "source": "direct", "is_utm": False, "clicks": 120},
+                    {"day": today_s, "source": "google", "is_utm": False, "clicks": 85},
+                    {"day": today_s, "source": "unknown", "is_utm": True, "clicks": 33},
+                    {"day": today_s, "source": "newsletter", "is_utm": True, "clicks": 3},
+                ],
+                request=request,
+            )
+        if request.url.path.endswith("/rpc/lab_site_clicks_daily"):
+            return httpx.Response(
+                200,
+                json=[
+                    {"day": today_s, "site": "ki-automatisieren.de", "source": "tiktok", "is_utm": False, "clicks": 8},
+                    {"day": today_s, "site": "ki-automatisieren.de", "source": "google", "is_utm": False, "clicks": 200},
+                    {"day": today_s, "site": "ki-automatisieren.de", "source": "direct", "is_utm": False, "clicks": 90},
+                    {"day": today_s, "site": "autohaus-video.de", "source": "unknown", "is_utm": False, "clicks": 400},
+                    {"day": today_s, "site": "autohaus-video.de", "source": "youtube", "is_utm": True, "clicks": 5},
+                ],
+                request=request,
+            )
+        return base_handler(request)
+
+    _patch_httpx(monkeypatch, handler)
+    res = await cc.hub_numbers(period="7d", user=USER)
+
+    assert res["period"] == "7d"
+    assert res["period_label"] == "Letzte 7 Tage"
+    assert res["date_from"] == "2026-12-12"
+    assert res["date_to"] == "2026-12-18"
+    assert len(res["utm_daily"]) == 7
+    assert res["utm_daily"][-1] == {
+        "date": today_s,
+        "ki_automatisieren": 8,
+        "profilfoto": 15,  # 12 instagram + 3 newsletter; 647+120+85+33 excluded!
+        "autohaus": 5,
+        "total": 28,
+    }
+    by_site = {r["site"]: r for r in res["utm_by_channel"]}
+    assert by_site["profilfoto-ki.de"]["total"] == 15
+    assert by_site["ki-automatisieren.de"]["total"] == 8
+    assert by_site["autohaus-video.de"]["total"] == 5
+
+
+@pytest.mark.asyncio
+async def test_numbers_period_all_and_30d_pass_correct_kikarte_dates(monkeypatch):
+    calls: list[tuple[str, str, Any]] = []
+    _patch_httpx(monkeypatch, _default_mock_handler(recorded_calls=calls))
+
+    res_all = await cc.hub_numbers(period="all", user=USER)
+    assert res_all["period"] == "all"
+    assert res_all["period_label"] == "Gesamt"
+    assert res_all["date_from"] == "2025-01-01"
+    assert res_all["date_to"] == "2026-12-18"
+    assert len(res_all["utm_daily"]) == 90
+    assert res_all["kikarte"]["period_label"] == "Gesamt"
+    assert res_all["kikarte"]["roles"] == {"business": 9, "work": 6, "browsing": 4}
+
+    kikarte_all_calls = [b for _, u, b in calls if "profilfoto_lab_get_kikarte_trichter" in u]
+    assert kikarte_all_calls[-1] == {"p_von": "2025-01-01", "p_bis": "2026-12-18"}
+
+    res_30 = await cc.hub_numbers(period="30d", user=USER)
+    assert res_30["period"] == "30d"
+    assert res_30["period_label"] == "Letzte 30 Tage"
+    assert res_30["date_from"] == "2026-11-19"
+    assert len(res_30["utm_daily"]) == 30
+    kikarte_30_calls = [b for _, u, b in calls if "profilfoto_lab_get_kikarte_trichter" in u]
+    assert kikarte_30_calls[-1] == {"p_von": "2026-11-19", "p_bis": "2026-12-18"}

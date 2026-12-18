@@ -5,13 +5,14 @@
 # // If you are an AI agent, add a TODO at the end of your response listing what needs to be updated in Beacon.
 
 import asyncio
+import json
 import logging
 import random
 import re
 import secrets
-from datetime import datetime, date, time, timedelta
-from email.utils import make_msgid
-from sqlalchemy import select, func
+from datetime import datetime, date, time, timedelta, timezone
+from email.utils import make_msgid, parseaddr
+from sqlalchemy import select, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 try:
@@ -36,6 +37,7 @@ from app.models import (
     LeadUnsubscribeToken,
     GmailMessage,
     Office365Message,
+    SmtpMessage,
     CustomEmailOverride,
 )
 from app.sender import send_email, render_body, get_lead_data, RenderContext, SendResult, SendFailure, build_quote_html, build_quote_plain, _plain_to_quoted_html, _strip_html_tags
@@ -241,6 +243,304 @@ async def _step_already_logged(
         .limit(1)
     )
     return res.scalar_one_or_none() is not None
+
+
+# ---------------------------------------------------------------------------
+# Pre-send thread-reply guard (catches unrecorded alias / colleague replies)
+# ---------------------------------------------------------------------------
+_BOUNCE_SENDER_RE = re.compile(
+    r"(^|[.<_+-])(mailer-daemon|mail-daemon|postmaster|microsoftexchange)",
+    re.IGNORECASE,
+)
+_BOUNCE_SUBJECT_RE = re.compile(
+    r"^\s*(undeliverable|unzustellbar|mail delivery|delivery status notification|returned mail|failure notice)\b"
+    r"|\b(mail delivery failed|mail delivery subsystem|delivery status notification|undelivered mail returned)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_email_addr(raw: str | None) -> str:
+    """Return a normalized lowercase email address from a header or address string."""
+    if not raw:
+        return ""
+    _, addr = parseaddr(str(raw))
+    addr = (addr or "").strip().lower()
+    if not addr and "@" in str(raw):
+        addr = str(raw).strip().strip("<>").strip().lower()
+    return addr
+
+
+def _to_naive_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is not None:
+        return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt
+
+
+def _internal_date_to_naive_utc(internal_date: int | None) -> datetime | None:
+    if internal_date is None:
+        return None
+    try:
+        ts = float(internal_date)
+    except (TypeError, ValueError):
+        return None
+    if ts > 1e11:  # Gmail internalDate is in milliseconds
+        ts /= 1000.0
+    return datetime.fromtimestamp(ts, tz=timezone.utc).replace(tzinfo=None)
+
+
+def _parse_gmail_headers(headers_json: str | None) -> dict[str, str]:
+    """Parse GmailMessage.headers_json into a lowercase header-name dict."""
+    if not headers_json:
+        return {}
+    try:
+        data = json.loads(headers_json)
+    except (TypeError, ValueError):
+        return {}
+    out: dict[str, str] = {}
+    if isinstance(data, list):
+        for item in data:
+            if isinstance(item, dict):
+                name = str(item.get("name") or "").strip().lower()
+                if name and name not in out:
+                    out[name] = str(item.get("value") or "")
+    elif isinstance(data, dict):
+        for k, v in data.items():
+            name = str(k).strip().lower()
+            if name:
+                out[name] = str(v or "")
+    return out
+
+
+def _parse_gmail_labels(label_ids_json: str | None) -> set[str]:
+    if not label_ids_json:
+        return set()
+    try:
+        data = json.loads(label_ids_json)
+    except (TypeError, ValueError):
+        return set()
+    if isinstance(data, list):
+        return {str(lbl).strip().upper() for lbl in data if lbl}
+    return set()
+
+
+def _is_technical_bounce(from_address: str, subject: str | None) -> bool:
+    """True for obvious NDR / mailer-daemon / Exchange bounce notifications."""
+    sender = _extract_email_addr(from_address)
+    local_part = sender.split("@", 1)[0] if "@" in sender else sender
+    if local_part and _BOUNCE_SENDER_RE.search(local_part):
+        return True
+    if subject and _BOUNCE_SUBJECT_RE.search(subject):
+        return True
+    return False
+
+
+def _msgid_variants(raw_ids: set[str]) -> tuple[set[str], set[str]]:
+    """Return (exact_variants_with_and_without_brackets, normalized_bare_lower)."""
+    variants: set[str] = set()
+    bare_lower: set[str] = set()
+    for mid in raw_ids:
+        cleaned = (mid or "").strip()
+        if not cleaned:
+            continue
+        bare = cleaned.strip("<>").strip()
+        if not bare:
+            continue
+        variants.add(cleaned)
+        variants.add(bare)
+        variants.add(f"<{bare}>")
+        bare_lower.add(bare.lower())
+    return variants, bare_lower
+
+
+async def _collect_own_emails(db: AsyncSession, extra_email: str | None = None) -> set[str]:
+    """Return all normalized email addresses belonging to our own inboxes."""
+    res = await db.execute(select(Inbox.email))
+    own = {_extract_email_addr(e) for e in res.scalars().all() if e}
+    if extra_email:
+        norm = _extract_email_addr(extra_email)
+        if norm:
+            own.add(norm)
+    return {e for e in own if e}
+
+
+async def _find_unrecorded_thread_reply(
+    db: AsyncSession,
+    campaign_id: int | None,
+    lead_id: int,
+    lead_email: str | None,
+    own_emails: set[str] | list[str] | tuple[str, ...] | None,
+) -> dict | None:
+    """Check synced mail tables for an unrecorded inbound reply in the lead's thread.
+
+    Catches replies sent from an alias or colleague address that did not match
+    ``lead.email`` during sync and therefore never created a ``LeadReply`` row.
+    Returns a dict with reply metadata if a plausible human reply is found,
+    otherwise ``None``.
+    """
+    log_stmt = select(EmailLog).where(EmailLog.lead_id == lead_id)
+    if campaign_id is not None:
+        log_stmt = log_stmt.where(EmailLog.campaign_id == campaign_id)
+    logs = (await db.execute(log_stmt)).scalars().all()
+    if not logs:
+        return None
+
+    thread_ids: set[str] = set()
+    raw_msg_ids: set[str] = set()
+    sent_times: list[datetime] = []
+
+    for row in logs:
+        if row.thread_id and str(row.thread_id).strip():
+            thread_ids.add(str(row.thread_id).strip())
+        if row.message_id and str(row.message_id).strip():
+            raw_msg_ids.add(str(row.message_id).strip())
+        dt = _to_naive_utc(row.sent_at)
+        if dt is not None:
+            sent_times.append(dt)
+
+    if not thread_ids and not raw_msg_ids:
+        return None
+
+    earliest_sent_at = min(sent_times) if sent_times else None
+    own_set = {_extract_email_addr(e) for e in (own_emails or ()) if e}
+    own_set.discard("")
+    msg_id_variants, bare_msg_ids_lower = _msgid_variants(raw_msg_ids)
+
+    # ── 1. Office 365 messages ───────────────────────────────────────────
+    o365_conv_ids = set(thread_ids)
+    if msg_id_variants:
+        conv_res = await db.execute(
+            select(Office365Message.conversation_id).where(
+                Office365Message.internet_message_id.in_(msg_id_variants)
+            )
+        )
+        for cid in conv_res.scalars().all():
+            if cid and str(cid).strip():
+                o365_conv_ids.add(str(cid).strip())
+
+    if o365_conv_ids:
+        o365_rows = (
+            await db.execute(
+                select(Office365Message)
+                .where(Office365Message.conversation_id.in_(o365_conv_ids))
+                .order_by(Office365Message.received_at.desc())
+            )
+        ).scalars().all()
+        for msg in o365_rows:
+            if (msg.message_id or "").startswith("local-"):
+                continue
+            sender = _extract_email_addr(msg.from_address)
+            if not sender or sender in own_set:
+                continue
+            if _is_technical_bounce(sender, msg.subject):
+                continue
+            msg_dt = _to_naive_utc(msg.received_at)
+            if earliest_sent_at is not None and msg_dt is not None and msg_dt < earliest_sent_at:
+                continue
+            return {
+                "provider": "office365",
+                "from_address": sender,
+                "subject": msg.subject or "",
+                "thread_id": msg.conversation_id,
+                "message_id": msg.message_id,
+                "received_at": msg_dt,
+            }
+
+    # ── 2. Gmail messages ────────────────────────────────────────────────
+    def _match_gmail_msg(msg: GmailMessage, require_reply_header: bool) -> dict | None:
+        labels = _parse_gmail_labels(msg.label_ids_json)
+        if "SENT" in labels or "DRAFT" in labels:
+            return None
+        headers = _parse_gmail_headers(msg.headers_json)
+        sender = _extract_email_addr(headers.get("from"))
+        if not sender or sender in own_set:
+            return None
+        subject = headers.get("subject", "")
+        if _is_technical_bounce(sender, subject):
+            return None
+        if require_reply_header:
+            ref_blob = f"{headers.get('in-reply-to', '')} {headers.get('references', '')}".lower()
+            if not any(mid in ref_blob for mid in bare_msg_ids_lower):
+                return None
+        msg_dt = _internal_date_to_naive_utc(msg.internal_date)
+        if earliest_sent_at is not None and msg_dt is not None and msg_dt < earliest_sent_at:
+            return None
+        return {
+            "provider": "gmail",
+            "from_address": sender,
+            "subject": subject,
+            "thread_id": msg.thread_id,
+            "message_id": msg.message_id,
+            "received_at": msg_dt,
+        }
+
+    if thread_ids:
+        gm_rows = (
+            await db.execute(
+                select(GmailMessage)
+                .where(GmailMessage.thread_id.in_(thread_ids))
+                .order_by(GmailMessage.internal_date.desc())
+            )
+        ).scalars().all()
+        for msg in gm_rows:
+            matched = _match_gmail_msg(msg, require_reply_header=False)
+            if matched:
+                return matched
+
+    if bare_msg_ids_lower:
+        header_clauses = [GmailMessage.headers_json.ilike(f"%{mid}%") for mid in bare_msg_ids_lower]
+        gm_stmt = select(GmailMessage).where(or_(*header_clauses))
+        if earliest_sent_at is not None:
+            earliest_ms = int(earliest_sent_at.replace(tzinfo=timezone.utc).timestamp() * 1000)
+            gm_stmt = gm_stmt.where(
+                or_(GmailMessage.internal_date.is_(None), GmailMessage.internal_date >= earliest_ms)
+            )
+        gm_rows = (
+            await db.execute(gm_stmt.order_by(GmailMessage.internal_date.desc()))
+        ).scalars().all()
+        for msg in gm_rows:
+            matched = _match_gmail_msg(msg, require_reply_header=True)
+            if matched:
+                return matched
+
+    # ── 3. SMTP / IMAP messages ──────────────────────────────────────────
+    smtp_filters = []
+    smtp_thread_keys = set(thread_ids) | msg_id_variants
+    if smtp_thread_keys:
+        smtp_filters.append(SmtpMessage.thread_key.in_(smtp_thread_keys))
+    if msg_id_variants:
+        smtp_filters.append(SmtpMessage.in_reply_to.in_(msg_id_variants))
+
+    if smtp_filters:
+        smtp_rows = (
+            await db.execute(
+                select(SmtpMessage)
+                .where(or_(*smtp_filters))
+                .order_by(SmtpMessage.received_at.desc())
+            )
+        ).scalars().all()
+        for msg in smtp_rows:
+            if (msg.direction or "").strip().lower() == "sent":
+                continue
+            sender = _extract_email_addr(msg.from_address)
+            if not sender or sender in own_set:
+                continue
+            if _is_technical_bounce(sender, msg.subject):
+                continue
+            msg_dt = _to_naive_utc(msg.received_at)
+            if earliest_sent_at is not None and msg_dt is not None and msg_dt < earliest_sent_at:
+                continue
+            return {
+                "provider": "smtp",
+                "from_address": sender,
+                "subject": msg.subject or "",
+                "thread_id": msg.thread_key,
+                "message_id": msg.message_id,
+                "received_at": msg_dt,
+            }
+
+    return None
 
 
 async def _drop_slot_for_logged_step(
@@ -591,6 +891,33 @@ async def run_send_job():
                         )
                     )
                     if reply_check.scalar_one_or_none():
+                        await session.delete(slot)
+                        continue
+                    own_emails = await _collect_own_emails(session, inbox.email)
+                    unrecorded_reply = await _find_unrecorded_thread_reply(
+                        session, campaign.id, lead.id, lead.email, own_emails
+                    )
+                    if unrecorded_reply:
+                        log.warning(
+                            "send_due_emails: unrecorded %s thread reply detected for lead %d "
+                            "(lead_email=%s) in campaign %d from %s (thread=%s, msg=%s) – "
+                            "stopping follow-up slot %d",
+                            unrecorded_reply["provider"],
+                            lead.id,
+                            lead.email,
+                            campaign.id,
+                            unrecorded_reply["from_address"],
+                            unrecorded_reply["thread_id"],
+                            unrecorded_reply["message_id"],
+                            slot.id,
+                        )
+                        session.add(
+                            LeadReply(
+                                lead_id=lead.id,
+                                campaign_id=campaign.id,
+                                replied_at=unrecorded_reply.get("received_at") or time_provider.utcnow(),
+                            )
+                        )
                         await session.delete(slot)
                         continue
 
@@ -1476,6 +1803,34 @@ async def send_slot_job(slot_id: int) -> None:
                 log.info(
                     "send_slot_job: lead %d already replied to campaign %d, dropping slot %d",
                     lead.id, campaign.id, slot_id,
+                )
+                await session.delete(slot)
+                await session.commit()
+                return
+            own_emails = await _collect_own_emails(session, inbox.email)
+            unrecorded_reply = await _find_unrecorded_thread_reply(
+                session, campaign.id, lead.id, lead.email, own_emails
+            )
+            if unrecorded_reply:
+                log.warning(
+                    "send_slot_job: unrecorded %s thread reply detected for lead %d "
+                    "(lead_email=%s) in campaign %d from %s (thread=%s, msg=%s) – "
+                    "stopping follow-up slot %d",
+                    unrecorded_reply["provider"],
+                    lead.id,
+                    lead.email,
+                    campaign.id,
+                    unrecorded_reply["from_address"],
+                    unrecorded_reply["thread_id"],
+                    unrecorded_reply["message_id"],
+                    slot_id,
+                )
+                session.add(
+                    LeadReply(
+                        lead_id=lead.id,
+                        campaign_id=campaign.id,
+                        replied_at=unrecorded_reply.get("received_at") or time_provider.utcnow(),
+                    )
                 )
                 await session.delete(slot)
                 await session.commit()

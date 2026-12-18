@@ -391,3 +391,226 @@ async def test_mobile_list_include_auto_toggle(session):
 
     with_auto = await mobile_router.list_replies(filter="unanswered", include_auto=True, limit=50, db=session, user=USER)
     assert {i["from_email"] for i in with_auto["items"]} == {"real@example.com", "ooo@example.com"}
+
+
+@pytest.mark.asyncio
+async def test_batch_unanswered_map_o365_and_gmail_and_query_count(session):
+    """batch_unanswered_map matches _is_unanswered across providers without N+1 queries."""
+    from sqlalchemy import event
+
+    o365_inbox = await make_inbox(session, email="sales@o365.test", provider="office365")
+    gmail_inbox = await make_inbox(session, email="sales@gmail.test", provider="gmail")
+    camp = await make_campaign(session, name="BatchCamp")
+
+    # Lead 1 (O365): campaign sent -> lead replied -> NO manual reply => unanswered=True
+    l1 = await make_lead(session, email="l1@kunde.de", name="L1")
+    log1 = await make_email_log(session, l1.id, camp.id, inbox_id=o365_inbox.id, sent_at=T0)
+    log1.message_id = "<c1@o365.test>"
+    log1.thread_id = "conv-1"
+    session.add(Office365Thread(inbox_id=o365_inbox.id, conversation_id="conv-1", subject="Hi"))
+    await session.flush()
+    session.add_all([
+        Office365Message(
+            inbox_id=o365_inbox.id, message_id="m1-out", conversation_id="conv-1",
+            internet_message_id="<c1@o365.test>", received_at=T0,
+            from_address="sales@o365.test", to_addresses='["l1@kunde.de"]',
+        ),
+        Office365Message(
+            inbox_id=o365_inbox.id, message_id="m1-in", conversation_id="conv-1",
+            internet_message_id="<r1@kunde.de>", received_at=T0 + timedelta(hours=1),
+            from_address="l1@kunde.de", to_addresses='["sales@o365.test"]',
+        ),
+    ])
+    lr1 = LeadReply(lead_id=l1.id, campaign_id=camp.id, replied_at=T0 + timedelta(hours=1))
+
+    # Lead 2 (O365): campaign sent -> lead replied -> manual reply AFTER => unanswered=False
+    l2 = await make_lead(session, email="l2@kunde.de", name="L2")
+    log2 = await make_email_log(session, l2.id, camp.id, inbox_id=o365_inbox.id, sent_at=T0)
+    log2.message_id = "<c2@o365.test>"
+    log2.thread_id = "conv-2"
+    session.add(Office365Thread(inbox_id=o365_inbox.id, conversation_id="conv-2", subject="Hi"))
+    await session.flush()
+    session.add_all([
+        Office365Message(
+            inbox_id=o365_inbox.id, message_id="m2-in", conversation_id="conv-2",
+            internet_message_id="<r2@kunde.de>", received_at=T0 + timedelta(hours=1),
+            from_address="l2@kunde.de", to_addresses='["sales@o365.test"]',
+        ),
+        Office365Message(
+            inbox_id=o365_inbox.id, message_id="m2-man", conversation_id="conv-2",
+            internet_message_id="<man2@o365.test>", received_at=T0 + timedelta(hours=2),
+            from_address="sales@o365.test", to_addresses='["l2@kunde.de"]',
+        ),
+    ])
+    lr2 = LeadReply(lead_id=l2.id, campaign_id=camp.id, replied_at=T0 + timedelta(hours=1))
+
+    # Lead 3 (Gmail): lead replied -> manual reply -> lead replied AGAIN => unanswered=True
+    l3 = await make_lead(session, email="l3@kunde.de", name="L3")
+    session.add(GmailThread(inbox_id=gmail_inbox.id, thread_id="gth-3", snippet="", last_internal_date=_ms(T0)))
+    await session.flush()
+    session.add_all([
+        GmailMessage(
+            inbox_id=gmail_inbox.id, message_id="g3-in1", thread_id="gth-3",
+            internal_date=_ms(T0 + timedelta(hours=1)),
+            headers_json=_hdr("L3 <l3@kunde.de>", "sales@gmail.test", "Re: Hi", "<g3-1@kunde.de>"),
+        ),
+        GmailMessage(
+            inbox_id=gmail_inbox.id, message_id="g3-man", thread_id="gth-3",
+            internal_date=_ms(T0 + timedelta(hours=2)),
+            headers_json=_hdr("Sales <sales@gmail.test>", "l3@kunde.de", "Re: Hi", "<g3-2@gmail.test>"),
+        ),
+        GmailMessage(
+            inbox_id=gmail_inbox.id, message_id="g3-in2", thread_id="gth-3",
+            internal_date=_ms(T0 + timedelta(hours=3)),
+            headers_json=_hdr("L3 <l3@kunde.de>", "sales@gmail.test", "Re: Hi", "<g3-3@kunde.de>"),
+        ),
+    ])
+    lr3 = LeadReply(lead_id=l3.id, campaign_id=camp.id, replied_at=T0 + timedelta(hours=1))
+
+    session.add_all([lr1, lr2, lr3])
+    await session.flush()
+
+    now = time_provider.utcnow()
+    ri1 = ReplyInbox(
+        lead_reply_id=lr1.id, lead_id=l1.id, campaign_id=camp.id, inbox_id=o365_inbox.id,
+        from_email=l1.email, from_name="L1", subject="Re: Hi", snippet="S1",
+        received_at=T0 + timedelta(hours=1), status="neu", created_at=now, updated_at=now,
+    )
+    ri2 = ReplyInbox(
+        lead_reply_id=lr2.id, lead_id=l2.id, campaign_id=camp.id, inbox_id=o365_inbox.id,
+        from_email=l2.email, from_name="L2", subject="Re: Hi", snippet="S2",
+        received_at=T0 + timedelta(hours=1), status="neu", created_at=now, updated_at=now,
+    )
+    ri3 = ReplyInbox(
+        lead_reply_id=lr3.id, lead_id=l3.id, campaign_id=camp.id, inbox_id=gmail_inbox.id,
+        from_email=l3.email, from_name="L3", subject="Re: Hi", snippet="S3",
+        received_at=T0 + timedelta(hours=1), status="neu", created_at=now, updated_at=now,
+    )
+    session.add_all([ri1, ri2, ri3])
+    await session.flush()
+
+    query_count = 0
+    sync_engine = session.bind.sync_engine if hasattr(session.bind, "sync_engine") else session.bind
+
+    def _count_queries(*_args, **_kwargs):
+        nonlocal query_count
+        query_count += 1
+
+    event.listen(sync_engine, "before_cursor_execute", _count_queries)
+    try:
+        res = await mobile_router.batch_unanswered_map(session, [ri1, ri2, ri3])
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", _count_queries)
+
+    assert res == {ri1.id: True, ri2.id: False, ri3.id: True}
+    # Fixed batch query count (Lead, LeadReply, Inbox, EmailLog, O365, Gmail) — never N+1
+    assert query_count <= 7
+
+
+def test_clean_email_body_prefers_html_over_collapsed_single_line_o365_plain():
+    """O365 single-line body_plain (>120 chars, no newlines) must fall back to body_html so quote-splitting works."""
+    collapsed_plain = (
+        "Hi, danke, aktuell kein Bedarf. "
+        "Viele Grüße Christian Muster — Familienvideos Machen GmbH | Musterstr. 1 | 12345 Berlin "
+        "Am 18.12.2026 um 12:43 schrieb Safak <sales@ki-automatisieren.com>: "
+        "Hallo Christian, wir helfen YouTube-Creatorn beim Schnitt..."
+    )
+    assert "\n" not in collapsed_plain
+    assert len(collapsed_plain) > 120
+
+    structured_html = (
+        "<html><body>"
+        "<div>Hi, danke, aktuell kein Bedarf.</div>"
+        "<div>Viele Grüße<br>Christian</div>"
+        "<div>Am 18.12.2026 um 12:43 schrieb Safak &lt;sales@ki-automatisieren.com&gt;:</div>"
+        "<blockquote><div>Hallo Christian, wir helfen YouTube-Creatorn beim Schnitt...</div></blockquote>"
+        "</body></html>"
+    )
+    cleaned = clean_email_body(collapsed_plain, structured_html)
+    assert "\n" in cleaned
+
+    main, quoted = split_quoted_reply(cleaned)
+    assert main == "Hi, danke, aktuell kein Bedarf.\nViele Grüße\nChristian"
+    assert quoted is not None
+    assert quoted.startswith("Am 18.12.2026 um 12:43 schrieb")
+
+
+@pytest.mark.asyncio
+async def test_mobile_list_fallback_preview_for_alias_and_hides_o365_ndr_bounce(session):
+    """Empty snippet gets filled from thread alias reply; Exchange NDR bounce is hidden unless include_auto=True."""
+    o365_inbox = await make_inbox(session, email="sales@ki-automatisieren.com", provider="office365")
+    camp = await make_campaign(session, name="YouTube-Creator")
+
+    # Case 1: Reply from alias (abaalhorn@netfonds.de) in same O365 conversation, ReplyInbox.snippet == ""
+    lead_alias = await make_lead(session, email="info@ftd.de", name="FTD")
+    log_alias = await make_email_log(session, lead_alias.id, camp.id, inbox_id=o365_inbox.id, sent_at=T0)
+    log_alias.thread_id = "conv-alias"
+    session.add(Office365Thread(inbox_id=o365_inbox.id, conversation_id="conv-alias", subject="Frage"))
+    await session.flush()
+    session.add(
+        Office365Message(
+            inbox_id=o365_inbox.id, message_id="m-alias-in", conversation_id="conv-alias",
+            received_at=T0 + timedelta(hours=1),
+            subject="AW: Frage",
+            from_address="abaalhorn@netfonds.de",
+            to_addresses='["sales@ki-automatisieren.com"]',
+            body_plain="Nein, aktuell kein Interesse.\n\nAm 18.12.2026 um 09:00 schrieb Safak:\nHallo",
+            body_html="",
+        )
+    )
+    lr_alias = LeadReply(lead_id=lead_alias.id, campaign_id=camp.id, replied_at=T0 + timedelta(hours=1))
+
+    # Case 2: O365 NDR bounce from microsoftexchange@... with empty ReplyInbox.snippet
+    lead_ndr = await make_lead(session, email="cecilie@wondershare.com", name="Cecilie")
+    log_ndr = await make_email_log(session, lead_ndr.id, camp.id, inbox_id=o365_inbox.id, sent_at=T0)
+    log_ndr.thread_id = "conv-ndr"
+    session.add(Office365Thread(inbox_id=o365_inbox.id, conversation_id="conv-ndr", subject="Undeliverable: Frage"))
+    await session.flush()
+    session.add(
+        Office365Message(
+            inbox_id=o365_inbox.id, message_id="m-ndr-in", conversation_id="conv-ndr",
+            received_at=T0 + timedelta(hours=1),
+            subject="Undeliverable: Frage",
+            from_address="microsoftexchange329e71ec88ae4615bbc36ab6ce41109e@ki-automatisieren.com",
+            to_addresses='["sales@ki-automatisieren.com"]',
+            body_plain="Delivery has failed to these recipients or groups: cecilie@wondershare.com",
+            body_html="",
+        )
+    )
+    lr_ndr = LeadReply(lead_id=lead_ndr.id, campaign_id=camp.id, replied_at=T0 + timedelta(hours=1))
+
+    session.add_all([lr_alias, lr_ndr])
+    await session.flush()
+
+    now = time_provider.utcnow()
+    ri_alias = ReplyInbox(
+        lead_reply_id=lr_alias.id, lead_id=lead_alias.id, campaign_id=camp.id,
+        from_email=lead_alias.email, from_name="FTD", subject="", snippet="",
+        received_at=T0 + timedelta(hours=1), classification="unklassifiziert_echt",
+        status="neu", created_at=now, updated_at=now,
+    )
+    ri_ndr = ReplyInbox(
+        lead_reply_id=lr_ndr.id, lead_id=lead_ndr.id, campaign_id=camp.id,
+        from_email=lead_ndr.email, from_name="Cecilie", subject="", snippet="",
+        received_at=T0 + timedelta(hours=1), classification="unklassifiziert_echt",
+        status="neu", created_at=now, updated_at=now,
+    )
+    session.add_all([ri_alias, ri_ndr])
+    await session.flush()
+
+    # Default (include_auto=False): alias gets fallback preview+subject; NDR bounce is hidden
+    res_no_auto = await mobile_router.list_replies(
+        filter="unanswered", include_auto=False, limit=50, db=session, user=USER
+    )
+    assert [i["from_email"] for i in res_no_auto["items"]] == ["info@ftd.de"]
+    assert res_no_auto["items"][0]["snippet"] == "Nein, aktuell kein Interesse."
+    assert res_no_auto["items"][0]["subject"] == "AW: Frage"
+
+    # With include_auto=True: NDR bounce is included and classified as bounce
+    res_with_auto = await mobile_router.list_replies(
+        filter="unanswered", include_auto=True, limit=50, db=session, user=USER
+    )
+    by_email = {i["from_email"]: i for i in res_with_auto["items"]}
+    assert set(by_email.keys()) == {"info@ftd.de", "cecilie@wondershare.com"}
+    assert by_email["cecilie@wondershare.com"]["classification"] == "bounce"
+    assert "Undeliverable" in by_email["cecilie@wondershare.com"]["subject"]

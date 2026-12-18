@@ -1,11 +1,24 @@
-import { createContext, useState, useEffect, useContext, useCallback } from 'react';
+import { createContext, useState, useEffect, useContext, useCallback, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
-import { enable, disable } from 'darkreader';
 
 const STORAGE_KEY = 'darkreader';
 
 // central configuration for dark mode appearance
 const DARKREADER_SETTINGS = { brightness: 150, contrast: 100, sepia: 0 };
+
+// Lazy-load darkreader so mobile (/m/*) never downloads or parses it.
+let _darkreaderMod = null;
+let _darkreaderPromise = null;
+function loadDarkReader() {
+  if (_darkreaderMod) return Promise.resolve(_darkreaderMod);
+  if (!_darkreaderPromise) {
+    _darkreaderPromise = import('darkreader').then((mod) => {
+      _darkreaderMod = mod;
+      return mod;
+    });
+  }
+  return _darkreaderPromise;
+}
 
 /** @returns {'system' | 'dark' | 'light'} */
 function readDarkThemePreference() {
@@ -36,7 +49,9 @@ function isMobilePath(pathname) {
 
 function forceDisableAllDarkReader() {
   try {
-    disable();
+    if (_darkreaderMod && typeof _darkreaderMod.disable === 'function') {
+      _darkreaderMod.disable();
+    }
   } catch {
     /* ignore */
   }
@@ -65,6 +80,7 @@ const DarkModeContext = createContext({
 export function DarkModeProvider({ children }) {
   const location = useLocation();
   const mobileRoute = isMobilePath(location.pathname);
+  const wantDarkRef = useRef(false);
 
   const [themePreference, setThemePreferenceState] = useState(readDarkThemePreference);
   const [darkMode, setDarkMode] = useState(() => {
@@ -81,12 +97,21 @@ export function DarkModeProvider({ children }) {
 
   const applyEffectiveDark = useCallback((on, forceLight = false) => {
     if (forceLight || !on) {
+      wantDarkRef.current = false;
       forceDisableAllDarkReader();
       setDarkMode(false);
     } else {
-      enable(DARKREADER_SETTINGS);
+      wantDarkRef.current = true;
       applyRootClass(true);
       setDarkMode(true);
+      loadDarkReader()
+        .then((mod) => {
+          if (!wantDarkRef.current) return;
+          mod.enable(DARKREADER_SETTINGS);
+        })
+        .catch(() => {
+          /* ignore darkreader load errors */
+        });
     }
   }, []);
 

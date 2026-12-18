@@ -1,8 +1,16 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../../api';
 import { MobileHeader, useMobileHub } from './MobileShell';
 import { formatEur, formatInt, formatShortDate } from './mobileFormat';
+import {
+  MOBILE_CACHE_KEYS,
+  fetchCached,
+  getCached,
+  invalidateKey,
+  invalidatePrefix,
+  isFresh,
+} from './mobileCache';
 
 const TABS = [
   { id: 'overdue', label: 'Überfällig', countTone: 'rose' },
@@ -56,35 +64,59 @@ export default function MobileCrm() {
 
   const rawTab = searchParams.get('tab') || 'overdue';
   const tab = TABS.some((t) => t.id === rawTab) ? rawTab : 'overdue';
+  const cacheKey = MOBILE_CACHE_KEYS.crm(tab);
 
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const [data, setData] = useState(() => getCached(cacheKey) ?? null);
+  const [lastCounts, setLastCounts] = useState(() => getCached(cacheKey)?.counts || null);
+  const [loading, setLoading] = useState(() => getCached(cacheKey) === undefined);
   const [error, setError] = useState('');
   const [busyKey, setBusyKey] = useState('');
   const [noteTarget, setNoteTarget] = useState(null); // { entity_type, id, title }
   const [noteText, setNoteText] = useState('');
   const [toast, setToast] = useState('');
+  const activeKeyRef = useRef(cacheKey);
+  activeKeyRef.current = cacheKey;
 
   const flash = useCallback((msg) => {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 2800);
   }, []);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async ({ force = false } = {}) => {
+    const key = MOBILE_CACHE_KEYS.crm(tab);
+    const cached = getCached(key);
+    if (cached !== undefined) {
+      setData(cached);
+      if (cached?.counts) setLastCounts(cached.counts);
+      if (!force && isFresh(key)) {
+        setLoading(false);
+        return;
+      }
+    } else {
+      setData(null);
+    }
+
     setLoading(true);
     setError('');
     try {
-      const res = await api.get(`/mobile/hub/crm?tab=${tab}`);
-      setData(res);
+      const res = await fetchCached(key, () => api.get(key), { force });
+      if (activeKeyRef.current === key) {
+        setData(res);
+        if (res?.counts) setLastCounts(res.counts);
+      }
     } catch (e) {
-      setError(e.message || 'CRM konnte nicht geladen werden');
+      if (activeKeyRef.current === key) {
+        setError(e.message || 'CRM konnte nicht geladen werden');
+      }
     } finally {
-      setLoading(false);
+      if (activeKeyRef.current === key) {
+        setLoading(false);
+      }
     }
   }, [tab]);
 
   useEffect(() => {
-    load();
+    load({ force: false });
   }, [load]);
 
   const setTab = (nextTab) => {
@@ -105,11 +137,13 @@ export default function MobileCrm() {
         flash(res.warnings?.[0] || 'Aktion fehlgeschlagen');
         return;
       }
+      invalidatePrefix(MOBILE_CACHE_KEYS.crmPrefix);
+      invalidateKey(MOBILE_CACHE_KEYS.overview);
       if (action === 'complete') flash('Als erledigt markiert');
       else if (action === 'snooze') flash(`Um +${extra.days}T verschoben`);
       else if (action === 'note') flash('Notiz gespeichert');
-      await load();
-      refreshOverview();
+      await load({ force: true });
+      refreshOverview({ force: true });
     } catch (e) {
       flash(e.message || 'Aktion fehlgeschlagen');
     } finally {
@@ -126,7 +160,7 @@ export default function MobileCrm() {
     await runAction(target, 'note', { note: text });
   };
 
-  const counts = data?.counts || { overdue: 0, today: 0, deals: 0, offers: 0 };
+  const counts = data?.counts || lastCounts || { overdue: 0, today: 0, deals: 0, offers: 0 };
   const items = Array.isArray(data?.items) ? data.items : [];
   const available = data ? data.available !== false : true;
 
@@ -135,8 +169,8 @@ export default function MobileCrm() {
       <MobileHeader
         title="CRM"
         onRefresh={() => {
-          load();
-          refreshOverview();
+          load({ force: true });
+          refreshOverview({ force: true });
         }}
         refreshing={loading}
       >

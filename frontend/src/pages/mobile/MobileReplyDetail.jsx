@@ -2,8 +2,22 @@ import { Fragment, useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../../api';
 import { useMobileHub } from './MobileShell';
+import {
+  MOBILE_CACHE_KEYS,
+  fetchCached,
+  getCached,
+  invalidateKey,
+  invalidatePrefix,
+} from './mobileCache';
 
 const LINK_REGEX = /(https?:\/\/[^\s<>()]+|mailto:[^\s<>()]+)/gi;
+
+function parseMessageTime(value) {
+  if (!value) return 0;
+  const iso = /Z|[+-]\d\d:?\d\d$/.test(value) ? value : `${value}Z`;
+  const ts = Date.parse(iso);
+  return Number.isNaN(ts) ? 0 : ts;
+}
 
 function when(value) {
   if (!value) return '';
@@ -128,10 +142,11 @@ export default function MobileReplyDetail() {
   const navigate = useNavigate();
   const { refreshOverview } = useMobileHub();
 
-  const [data, setData] = useState(null);
+  const detailKey = MOBILE_CACHE_KEYS.replyDetail(id);
+  const [data, setData] = useState(() => getCached(detailKey) ?? null);
   const [error, setError] = useState('');
   const [body, setBody] = useState('');
-  const [note, setNote] = useState('');
+  const [note, setNote] = useState(() => getCached(detailKey)?.note || '');
   const [noteSaved, setNoteSaved] = useState(true);
   const [plan, setPlan] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -144,9 +159,14 @@ export default function MobileReplyDetail() {
     setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 3000);
   }, []);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async ({ force = false } = {}) => {
+    const key = MOBILE_CACHE_KEYS.replyDetail(id);
+    const cached = getCached(key);
+    if (cached !== undefined) {
+      setData(cached);
+    }
     try {
-      const d = await api.get(`/mobile/replies/${id}`);
+      const d = await fetchCached(key, () => api.get(key), { force });
       setData(d);
       setNote(d.note || '');
       setNoteSaved(true);
@@ -156,7 +176,7 @@ export default function MobileReplyDetail() {
   }, [id]);
 
   useEffect(() => {
-    load();
+    load({ force: false });
   }, [load]);
 
   const lastInbound = data
@@ -175,6 +195,7 @@ export default function MobileReplyDetail() {
   const saveNote = async () => {
     try {
       await api.patch(`/mobile/replies/${id}`, { note });
+      invalidatePrefix(MOBILE_CACHE_KEYS.repliesPrefix);
       setNoteSaved(true);
       flash('Notiz gespeichert');
     } catch (e) {
@@ -185,9 +206,11 @@ export default function MobileReplyDetail() {
   const setStatus = async (status) => {
     try {
       await api.patch(`/mobile/replies/${id}`, { status });
+      invalidatePrefix(MOBILE_CACHE_KEYS.repliesPrefix);
+      invalidateKey(MOBILE_CACHE_KEYS.overview);
       flash(status === 'erledigt' ? 'Als erledigt markiert' : 'Wieder geöffnet');
-      await load();
-      refreshOverview();
+      await load({ force: true });
+      refreshOverview({ force: true });
     } catch (e) {
       flash(e.message || 'Status-Änderung fehlgeschlagen');
     }
@@ -201,13 +224,15 @@ export default function MobileReplyDetail() {
         flash(res.warnings?.[0] || 'CRM-Übergabe fehlgeschlagen');
         return;
       }
+      invalidatePrefix(MOBILE_CACHE_KEYS.crmPrefix);
+      invalidateKey(MOBILE_CACHE_KEYS.overview);
       setCrmAdded(true);
       if (res?.created_contact === false) {
         flash('Bereits im CRM — Aktivität ergänzt');
       } else {
         flash('Ins CRM übernommen');
       }
-      refreshOverview();
+      refreshOverview({ force: true });
     } catch (e) {
       flash(e.message || 'CRM-Übergabe fehlgeschlagen');
     } finally {
@@ -233,8 +258,10 @@ export default function MobileReplyDetail() {
     setBusy(true);
     try {
       await api.post(`/mobile/replies/${id}/send`, { body, confirm: true });
+      invalidatePrefix(MOBILE_CACHE_KEYS.repliesPrefix);
+      invalidateKey(MOBILE_CACHE_KEYS.overview);
       setPlan(null);
-      refreshOverview();
+      refreshOverview({ force: true });
       navigate('/m/replies', { replace: true });
     } catch (e) {
       setPlan(null);
@@ -261,6 +288,11 @@ export default function MobileReplyDetail() {
 
   const r = data.reply;
   const done = r.status === 'erledigt';
+  // Show newest message (the latest reply) at the very top without scrolling.
+  const orderedMessages = [...(data.messages || [])]
+    .map((m, idx) => ({ m, idx, ts: parseMessageTime(m.date) }))
+    .sort((a, b) => (b.ts !== a.ts ? b.ts - a.ts : b.idx - a.idx))
+    .map((entry) => entry.m);
 
   return (
     <div className="pb-8">
@@ -294,9 +326,9 @@ export default function MobileReplyDetail() {
       </header>
 
       <div className="mx-auto max-w-xl space-y-5 px-4 pt-4">
-        {/* Thread bubbles */}
+        {/* Thread bubbles (newest first) */}
         <div className="space-y-3">
-          {data.messages.map((m, i) => (
+          {orderedMessages.map((m, i) => (
             <MessageBubble key={`${m.message_id || i}-${i}`} m={m} />
           ))}
         </div>

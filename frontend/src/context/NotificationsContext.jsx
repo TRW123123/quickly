@@ -1,6 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from './AuthContext';
+
+function isMobilePath(pathname) {
+  return pathname === '/m' || pathname.startsWith('/m/');
+}
 
 const NotificationsContext = createContext({ count: 0, refresh: () => {} });
 
@@ -12,6 +17,8 @@ const NotificationsContext = createContext({ count: 0, refresh: () => {} });
  *  - whenever the window regains focus (so switching back from another tab/page updates it)
  *  - every 30 seconds as a fallback
  *  - manually via the `refresh` function returned by the hook
+ *
+ * Disabled on `/m/*` (mobile command center uses its own hub overview endpoint).
  */
 export function NotificationsProvider({ children }) {
   const [count, setCount] = useState(0);
@@ -20,21 +27,23 @@ export function NotificationsProvider({ children }) {
   // not hit the authenticated endpoint while logged out – that 401 would
   // trigger a refresh attempt + redirect on every mount/poll.
   const { user } = useAuth();
+  const location = useLocation();
+  const isMobile = isMobilePath(location.pathname);
 
   const refresh = useCallback(async () => {
-    if (!user) return;
+    if (!user || isMobile) return;
     try {
       const data = await api.get('/notifications/unread-count');
       setCount(Number(data?.unread ?? 0));
     } catch {
       // ignore fetch errors – badge count is non-critical
     }
-  }, [user]);
+  }, [user, isMobile]);
 
-  // Polling fallback every 30 s (only while logged in).
+  // Polling fallback every 30 s (only while logged in and on desktop routes).
   useEffect(() => {
-    if (!user) {
-      setCount(0);
+    if (!user || isMobile) {
+      if (!user) setCount(0);
       if (timerRef.current) {
         clearInterval(timerRef.current);
         timerRef.current = null;
@@ -44,15 +53,15 @@ export function NotificationsProvider({ children }) {
     refresh();
     timerRef.current = setInterval(refresh, 30_000);
     return () => clearInterval(timerRef.current);
-  }, [refresh, user]);
+  }, [refresh, user, isMobile]);
 
   // Refresh when the window regains focus (e.g. user switches back from Notifications page).
   useEffect(() => {
-    if (!user) return;
+    if (!user || isMobile) return;
     const onFocus = () => refresh();
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [refresh, user]);
+  }, [refresh, user, isMobile]);
 
   return (
     <NotificationsContext.Provider value={{ count, refresh }}>
