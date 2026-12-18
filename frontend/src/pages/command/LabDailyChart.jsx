@@ -21,7 +21,7 @@ export default function LabDailyChart({series}){
   {points.map((p,i)=><button type="button" className={'qc-daily-bucket'+(p.value===null?' qc-daily-missing':p.value===0?' qc-daily-zero':'')} key={p.date}
     tabIndex={i===index?0:-1} aria-pressed={i===index} aria-label={date(p.date)+', '+(p.value===null?'Keine Daten':print(p.value)+' Klicks')}
     onClick={()=>setIndex(i)} onFocus={()=>setIndex(i)}
-    onPointerEnter={e=>{if(e.pointerType==='mouse')setIndex(i);}}
+    onPointerEnter={e=>{if(e.pointerType==='mouse' && !e.currentTarget.parentElement.contains(e.currentTarget.ownerDocument.activeElement))setIndex(i);}}
     onKeyDown={e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();const n=e.key==='Home'?0:e.key==='End'?6:Math.max(0,Math.min(6,i+(e.key==='ArrowLeft'?-1:1)));e.currentTarget.parentElement.children[n].focus();}}}
   ><span aria-hidden="true" style={{'--qc-height':p.value===null?'100%':(100*p.value/max)+'%'}}/><small aria-hidden="true">{p.date.slice(-2)}</small></button>)}
   </div>

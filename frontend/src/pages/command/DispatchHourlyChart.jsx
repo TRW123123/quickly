@@ -17,7 +17,7 @@ export default function DispatchHourlyChart({series}){
     {points.map((bucket,i)=><button type="button" className={'qc-daily-bucket'+(bucket.value===0?' qc-daily-zero':'')} key={bucket.start}
      tabIndex={i===selected?0:-1} aria-pressed={i===selected} aria-label={label(bucket)+', '+format.format(bucket.value)+' erfasste Versände'}
      onClick={()=>setSelected(i)} onFocus={()=>setSelected(i)}
-     onPointerEnter={e=>{if(e.pointerType==='mouse')setSelected(i);}}
+     onPointerEnter={e=>{if(e.pointerType==='mouse' && !e.currentTarget.parentElement.contains(e.currentTarget.ownerDocument.activeElement))setSelected(i);}}
      onKeyDown={e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();const n=e.key==='Home'?0:e.key==='End'?points.length-1:Math.max(0,Math.min(points.length-1,i+(e.key==='ArrowLeft'?-1:1)));e.currentTarget.parentElement.children[n].focus();}}}
      ><span aria-hidden="true" style={{'--qc-height':(100*bucket.value/max)+'%'}}/><small aria-hidden="true">{axis.format(new Date(bucket.start))}</small></button>)}
    </div>
