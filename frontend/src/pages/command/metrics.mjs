@@ -1,3 +1,4 @@
+import { dispatchEnvelope } from './dispatchHourly.mjs';
 import { matchesLabDailyWindow } from './labDailySeries.mjs';
 import { overviewWindow } from '../mobile/overviewWindow.mjs';
 
@@ -62,15 +63,14 @@ export function withLabDaily(areas, mode, daily, now=Date.now()) {
   });
 }
 
-export function withQuicklyDispatch(areas, mode, hours, request) {
+export function withQuicklyDispatch(areas, mode, hours, request, now=Date.now()) {
   if (mode !== 'connected') return areas;
   const data = request?.selectedHours === hours ? request.data : { status:'loading' };
-  const end = typeof data?.end === 'string' && data.end.endsWith('Z') ? Date.parse(data.end) : NaN;
-  const start = typeof data?.start === 'string' && data.start.endsWith('Z') ? Date.parse(data.start) : NaN;
-  const hasValue = data?.status === 'fresh' && data.hours === hours && Number.isFinite(end) &&
-    end - start === hours * 3600000 && Number.isSafeInteger(data.value) && data.value >= 0;
-  const allowed = ['loading','disconnected','error','partial'];
-  const status = hasValue ? 'fresh' : (allowed.includes(data?.status) ? data.status : 'error');
+  const scope=dispatchEnvelope(request,hours,now);
+  const hasValue=!!scope&&!scope.stale;
+  const allowed=['loading','disconnected','error','partial'];
+  const status=hasValue?'fresh':scope?.stale?'stale':(allowed.includes(data?.status)?data.status:'error');
+  const end=scope?.endMs;
   return areas.map(area => area.id !== 'quickly' ? area : {
     ...area,
     status: hasValue ? 'partial' : status,

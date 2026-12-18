@@ -7,14 +7,24 @@ function utc(value){
  if(!Number.isFinite(ms)||new Date(ms).toISOString().slice(0,19)!==match[1])return null;
  return BigInt(ms)*1000n+BigInt((match[2]||'').padEnd(6,'0'));
 }
-export function normalizeDispatchHourly(dispatch,hours,now=Date.now()){
- const x=dispatch?.selectedHours===hours?dispatch.data:null;
- const buckets=x?.series?.dispatches;
- if(![4,6].includes(hours)||x?.status!=='fresh'||x.hours!==hours||!Array.isArray(buckets)||buckets.length!==hours)return null;
- const start=utc(x.start),end=utc(x.end);
+const freshnessMs=300000;
+export function dispatchEnvelope(request,hours,now=Date.now()){
+ const data=request?.selectedHours===hours?request.data:null;
+ if(![4,6].includes(hours)||data?.status!=='fresh'||data.hours!==hours||
+    !Number.isSafeInteger(data.value)||data.value<0)return null;
+ const start=utc(data.start),end=utc(data.end);
  if(start===null||end===null||end-start!==BigInt(hours)*hourUs)return null;
  const current=BigInt(Math.floor(now))*1000n;
- if(end>current+60000000n||end<current-300000000n)return null;
+ if(end>current+60000000n)return null;
+ const endMs=Math.floor(Number(end)/1000);
+ return {data,start,end,endMs,expires:endMs+freshnessMs+1,stale:end<current-BigInt(freshnessMs)*1000n};
+}
+export function normalizeDispatchHourly(dispatch,hours,now=Date.now()){
+ const scope=dispatchEnvelope(dispatch,hours,now);
+ if(!scope||scope.stale)return null;
+ const {data:x,start}=scope;
+ const buckets=x.series?.dispatches;
+ if(!Array.isArray(buckets)||buckets.length!==hours)return null;
  let total=0;
  const points=[];
  for(let i=0;i<hours;i++){
