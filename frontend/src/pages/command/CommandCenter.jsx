@@ -7,7 +7,7 @@ import CommandCenterView from './CommandCenterView';
 
 const fixtureTime = Date.parse('2026-12-17T12:51:00Z');
 
-export default function CommandCenter({ surface = 'desktop', mode = 'connected', crm, dailyLab, dispatch, onWindowChange }) {
+export default function CommandCenter({ surface = 'desktop', mode = 'connected', crm, dailyLab, dispatch, onWindowChange, onLabRetry }) {
   const [, expireHourly] = useState(0);
   const [hours, setHours] = useState(6);
   const [asOf, setAsOf] = useState(() => Date.now());
@@ -26,6 +26,7 @@ export default function CommandCenter({ surface = 'desktop', mode = 'connected',
   },[until]);
   return <CommandCenterView
     mode={mode}
+    onLabRetry={onLabRetry}
     dispatchHourly={dispatchHourly}
     labDailySeries={mode==='connected'?normalizeLabDaily(dailyLab):null}
     surface={surface}
