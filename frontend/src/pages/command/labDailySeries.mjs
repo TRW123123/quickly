@@ -4,13 +4,30 @@ function day(value) {
   const n=Date.parse(value+'T00:00:00Z');
   return Number.isFinite(n)&&new Date(n).toISOString().slice(0,10)===value?n:NaN;
 }
+const berlinFormatter = new Intl.DateTimeFormat('en-CA', {timeZone:'Europe/Berlin', year:'numeric', month:'2-digit', day:'2-digit'});
+function berlinDay(now) {
+  const p = Object.fromEntries(berlinFormatter.formatToParts(now).map(({type,value})=>[type,value]));
+  return day(p.year+'-'+p.month+'-'+p.day);
+}
+export function matchesLabDailyWindow(daily, now=Date.now()) {
+  const end=berlinDay(now)-dayMs;
+  return day(daily?.start)===end-6*dayMs && day(daily?.end)===end;
+}
+export function nextBerlinDayStart(now=Date.now()) {
+  const current=berlinDay(now);
+  let lower=Math.floor(now), upper=lower+26*3600000;
+  while(upper-lower>1){
+    const mid=Math.floor((lower+upper)/2);
+    if(berlinDay(mid)===current)lower=mid;
+    else upper=mid;
+  }
+  return upper;
+}
 export function normalizeLabDaily(daily,now=Date.now()) {
   const rows=daily?.series?.utm_closed_days;
   if(!['fresh','partial'].includes(daily?.status)||!Array.isArray(rows)||rows.length!==7)return null;
-  const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Berlin',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(now).map(p=>[p.type,p.value]));
-  const end=day(parts.year+'-'+parts.month+'-'+parts.day)-dayMs;
-  const first=end-6*dayMs;
-  if(day(daily.start)!==first||day(daily.end)!==end)return null;
+  if(!matchesLabDailyWindow(daily,now))return null;
+  const first=day(daily.start);
   let covered=0,sum=0;
   let points=[];
   for(let i=0;i<rows.length;i++){

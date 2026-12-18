@@ -1,3 +1,4 @@
+import { matchesLabDailyWindow } from './labDailySeries.mjs';
 import { overviewWindow } from '../mobile/overviewWindow.mjs';
 
 const definitions = [
@@ -35,14 +36,15 @@ export function assembleAreas({ hours, mode }) {
   }));
 }
 
-export function withLabDaily(areas, mode, daily) {
+export function withLabDaily(areas, mode, daily, now=Date.now()) {
   if (mode !== 'connected' || !daily) return areas;
   const validDate = (d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d);
   const known = ['loading','disconnected','error','partial','fresh'];
   const hasRange = validDate(daily.start) && validDate(daily.end);
-  const hasValue = daily.status === 'fresh' && hasRange && daily.covered_days === 7 &&
+  const hasValue = daily.status === 'fresh' && matchesLabDailyWindow(daily,now) && daily.covered_days === 7 &&
     Number.isSafeInteger(daily.value) && daily.value >= 0;
-  const status = daily.status === 'fresh' && !hasValue ? 'error' :
+  const status = ['fresh','partial'].includes(daily.status) && hasRange && !matchesLabDailyWindow(daily,now) ? 'stale' :
+    daily.status === 'fresh' && !hasValue ? 'error' :
     (known.includes(daily.status) ? daily.status : 'error');
   return areas.map(area => area.id !== 'profilfoto' ? area : {
     ...area,

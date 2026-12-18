@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { api } from '../../api';
 import CommandCenter from './CommandCenter';
+import { nextBerlinDayStart } from './labDailySeries.mjs';
 
 const empty = (hours, status) => ({
   crm:{ status, scope:'snapshot', metrics:null },
@@ -24,13 +25,15 @@ export default function ConnectedCommandCenter({ surface }) {
     let dispatchEpoch = 0;
     let parked = false;
     let labRetryEpoch = null;
+    let labEpoch = 0;
+    let labTimer;
     const visible = () => document.visibilityState === 'visible';
     const connected = () => navigator.onLine !== false;
-    const current=(seq,dispatchSeq)=>!disposed&&seq===epoch.current&&(dispatchSeq==null||dispatchSeq===dispatchEpoch);
-    function read(key,path,normalize,seq,dispatchSeq) {
-      const put=value=>{if(current(seq,dispatchSeq))setData(d=>({...d,[key]:normalize(value)}));};
+    const current=(seq,dispatchSeq,labSeq)=>!disposed&&seq===epoch.current&&(dispatchSeq==null||dispatchSeq===dispatchEpoch)&&(labSeq==null||labSeq===labEpoch);
+    function read(key,path,normalize,seq,dispatchSeq,labSeq) {
+      const put=value=>{if(current(seq,dispatchSeq,labSeq))setData(d=>({...d,[key]:normalize(value)}));};
       return api.getPrivate(path).then(put).catch(error=>{
-        if(!current(seq,dispatchSeq))return;
+        if(!current(seq,dispatchSeq,labSeq))return;
         if(sessionEnded(error)){
           ++epoch.current;
           parked=true;
@@ -50,12 +53,26 @@ export default function ConnectedCommandCenter({ surface }) {
       setData(d=>({...d,dispatch:{selectedHours:value,data:{status:ready?'loading':'disconnected'}}}));
       if(ready)refreshDispatch(epoch.current);
     };
+    function refreshLab(seq) {
+      return read('lab','/command-center/profilfoto/daily',x=>x,seq,undefined,++labEpoch);
+    }
+    function scheduleLabRollover() {
+      const now=Date.now();
+      labTimer=setTimeout(()=>{
+        if(disposed)return;
+        if(!parked&&visible()&&connected()){
+          setData(d=>({...d,lab:{status:'loading',value:null}}));
+          refreshLab(epoch.current);
+        }
+        scheduleLabRollover();
+      },Math.max(1,nextBerlinDayStart(now)-now));
+    }
     retryLab.current = () => {
       const seq = epoch.current;
       if (disposed || parked || !visible() || !connected() || labRetryEpoch === seq) return;
       labRetryEpoch = seq;
       setData(d=>({...d,lab:{status:'loading',value:null}}));
-      read('lab','/command-center/profilfoto/daily',x=>x,seq).finally(()=>{
+      refreshLab(seq).finally(()=>{
         if (labRetryEpoch === seq) labRetryEpoch = null;
       });
     };
@@ -66,7 +83,7 @@ export default function ConnectedCommandCenter({ surface }) {
       const seq = ++epoch.current;
       setData(empty(selectedHours.current,'loading'));
       read('crm','/command-center/crm/snapshot',x=>x,seq);
-      read('lab','/command-center/profilfoto/daily',x=>x,seq);
+      refreshLab(seq);
       refreshDispatch(seq);
     }
     function hide() {
@@ -86,6 +103,7 @@ export default function ConnectedCommandCenter({ surface }) {
     window.addEventListener('focus',restore);
     window.addEventListener('offline',hide);
     window.addEventListener('online',restore);
+    scheduleLabRollover();
     if (visible() && connected()) run();
     else {
       parked = true;
@@ -93,6 +111,7 @@ export default function ConnectedCommandCenter({ surface }) {
     }
     return () => {
       disposed = true;
+      clearTimeout(labTimer);
       changeRange.current=null;
       retryLab.current=null;
       ++epoch.current;
