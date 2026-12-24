@@ -6,9 +6,10 @@ subject, a plain-text snippet and a classification.  External bots read that
 table directly in Postgres and move ``status`` from ``neu`` to ``gesehen`` /
 ``erledigt``.
 
-SAFETY: this module only READS mail mirrors and WRITES the ``reply_inbox`` row
-plus ``campaign_lead.interest_status``.  It must never send, answer or queue an
-email.  Do not import ``app.sender``, ``app.jobs`` or any provider send helper
+SAFETY: this module only READS mail mirrors and WRITES the ``reply_inbox`` row,
+``campaign_lead.interest_status`` and, for ``unsubscribed`` replies, the global
+opt-out (``app/optout.py``: lead status, blocklist, queued mails removed).  It must
+never send, answer or queue an email.  Do not import ``app.sender``, ``app.jobs`` or any provider send helper
 here; ``tests/test_reply_inbox.py`` enforces that.
 
 Classification
@@ -57,6 +58,7 @@ from app.models import (
     ReplyInbox,
     SmtpMessage,
 )
+from app.optout import REASON, REASON_HEURISTIC, global_opt_out, lift_heuristic_opt_out
 
 log = logging.getLogger("quickly.reply_inbox")
 
@@ -106,7 +108,10 @@ _UNSUB_RE = re.compile(
     r"abmelden|abmeldung|austragen|unsubscribe|remove me|opt[- ]?out|take me off"
     r"|entfernen sie mich|nehmen sie mich aus|keine (weiteren )?(e-?mails|mails|nachrichten) mehr"
     r"|keine weiteren (e-?mails|mails|nachrichten)|nicht mehr (kontaktieren|anschreiben)"
-    r"|do not (contact|email) me|stop (emailing|contacting|sending)|^\s*stop\b",
+    r"|do not (contact|email) me|stop (emailing|contacting|sending)|^\s*stop\b"
+    r"|sehen sie (bitte )?((in zukunft|k(ü|ue)nftig|zuk(ü|ue)nftig|ab sofort) )?(bitte )?von .{0,60}?(mail|anfrag|nachricht|kontakt|werbung|zusendung)\w*.{0,20}?\bab\b"
+    r"|von (weiteren |k(ü|ue)nftigen )?(e-?mails|mails|anfragen|nachrichten|kontaktaufnahmen|zusendungen) (bitte )?abzusehen"
+    r"|unterlassen sie|l(ö|oe)schen sie (bitte )?(meine|unsere) (daten|adresse|e-?mail)",
     re.IGNORECASE,
 )
 _NOT_INTERESTED_RE = re.compile(
@@ -124,7 +129,12 @@ _QUOTE_START_RE = re.compile(
     r"|(^|\n)[ \t]*_{5,}"
     r"|(^|\n)[ \t]*(von|from|gesendet|sent)[ \t]*:[^\n]*\n"
     r"|\bOn .{5,200}?wrote:"
-    r"|\bAm .{5,200}?schrieb[^\n]*:",
+    r"|\bAm .{5,200}?schrieb[^\n]*:"
+    # Outlook/help-desk replies whose HTML collapsed into one line: header block mid-line
+    r"|-{3,}\s*(urspr(ü|ue)ngliche nachricht|original message)"
+    r"|\b(von|from):\s.{3,160}?\b(datum|gesendet|date|sent):\s.{5,80}?\b(an|to):\s"
+    # Footer of the sender's own mail tool ("unsubscribe from this list")
+    r"|\bthis e-?mail was sent to\s",
     re.IGNORECASE | re.DOTALL,
 )
 _HTML_QUOTE_RE = re.compile(r"<blockquote[^>]*>.*?</blockquote>", re.IGNORECASE | re.DOTALL)
@@ -438,6 +448,10 @@ async def sync_reply_inbox(db: AsyncSession, *, now: datetime | None = None) -> 
         result = await db.execute(_upsert_stmt(db, values))
         if result.rowcount:
             stats["inserted"] += 1
+            if classification == "unsubscribed":
+                await global_opt_out(
+                    db, lead.email, reason=REASON if source == "quickly" else REASON_HEURISTIC
+                )
             if is_positive:
                 await _mark_positive(db, cl)
 
@@ -466,6 +480,10 @@ async def sync_reply_inbox(db: AsyncSession, *, now: datetime | None = None) -> 
         if not q_class:
             continue
         is_positive, status = derive_flags(q_class)
+        if q_class == "unsubscribed":
+            await global_opt_out(db, row.from_email)
+        elif q_class == "interested" and row.classification == "unsubscribed":
+            await lift_heuristic_opt_out(db, row.from_email)
         row.classification = q_class
         row.classification_source = "quickly"
         row.is_positive = is_positive

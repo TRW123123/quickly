@@ -964,6 +964,13 @@ async def _classify_and_notify_bg(
 
             from app.models import CampaignLead as _CL
 
+            if classification == "unsubscribed":
+                # "No more mails" means every campaign, not only this one.
+                from app.optout import global_opt_out
+
+                lead_row = await session.get(Lead, lead_id)
+                await global_opt_out(session, lead_row.email if lead_row else lead_email)
+
             for camp_id in campaign_ids:
                 cl_res = await session.execute(
                     select(_CL).where(
