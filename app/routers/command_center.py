@@ -942,6 +942,28 @@ def _aggregate_utm_by_channel(
     return out
 
 
+async def _fetch_app_downloads(client: httpx.AsyncClient) -> list[dict[str, Any]]:
+    """Neue iPhone-Downloads je App: letzter Apple-Tag, 30 Tage und gesamt."""
+    data = await _sb_rpc(client, "CRM", "lab_app_downloads_daily", {"p_days": 400})
+    rows = data if isinstance(data, list) else []
+    days30 = set(_last_days(30))
+    newest = max((str(r.get("day")) for r in rows), default="")
+    apps: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        name = str(r.get("app_name") or "")
+        a = apps.setdefault(name, {"app": name, "last_day": 0, "days_30": 0, "total": 0})
+        n = _safe_int(r.get("downloads"))
+        a["total"] += n
+        if str(r.get("day")) in days30:
+            a["days_30"] += n
+        if str(r.get("day")) == newest:
+            a["last_day"] += n
+    return [
+        {**a, "as_of": newest}
+        for a in sorted(apps.values(), key=lambda x: (-x["days_30"], x["app"]))
+    ]
+
+
 async def _load_analytics_bundle(
     days: Optional[int] = None,
     *,
@@ -962,7 +984,7 @@ async def _load_analytics_bundle(
     }
 
     async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
-        rev_res, pf_clicks_res, site_clicks_res, kikarte_res = await asyncio.gather(
+        rev_res, pf_clicks_res, site_clicks_res, kikarte_res, downloads_res = await asyncio.gather(
             _fetch_pfapp_revenue(client),
             _fetch_pfapp_clicks_daily(client, utm_days),
             _fetch_site_clicks_daily(client, utm_days),
@@ -972,10 +994,16 @@ async def _load_analytics_bundle(
                 date_to=date_to,
                 period_label=period_label,
             ),
+            _fetch_app_downloads(client),
             return_exceptions=True,
         )
 
     all_ok = True
+
+    if isinstance(downloads_res, BaseException):
+        all_ok = False
+        warnings.append(f"iPhone-Downloads: {_sanitize_error(downloads_res)}")
+        downloads_res = []
 
     if isinstance(rev_res, BaseException):
         all_ok = False
@@ -1032,6 +1060,7 @@ async def _load_analytics_bundle(
         "utm_daily": _aggregate_daily_clicks(pf_daily, site_daily, utm_days),
         "utm_by_channel": _aggregate_utm_by_channel(pf_daily, site_daily, utm_days),
         "kikarte": kikarte,
+        "app_downloads": downloads_res,
         "source_status": source_status,
         "warnings": warnings,
     }
@@ -1428,6 +1457,7 @@ async def hub_numbers(
         },
         "utm_daily": bundle["utm_daily"],
         "utm_by_channel": bundle["utm_by_channel"],
+        "app_downloads": bundle.get("app_downloads", []),
         "kikarte": {
             "available": kk["available"],
             "period_label": kk["period_label"],

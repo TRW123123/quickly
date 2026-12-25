@@ -138,6 +138,8 @@ def _default_mock_handler(
         if crm_status != 200:
             return httpx.Response(crm_status, json={"message": "payment required"}, request=request)
 
+        if path.endswith("/rpc/lab_app_downloads_daily"):
+            return httpx.Response(200, json=[{"day": today_s, "app_name": "Motor Check NVH", "downloads": 3}])
         if path.endswith("/rpc/lab_site_clicks_daily"):
             return httpx.Response(
                 200,
@@ -733,6 +735,7 @@ async def test_overview_shares_14d_analytics_cache_with_numbers(session, monkeyp
     # Switching to /numbers?days=14 must be a 0-HTTP-call cache hit
     nums = await cc.hub_numbers(days=14, user=USER)
     assert len(nums["utm_daily"]) == 14
+    assert nums["app_downloads"][0]["days_30"] == 3
     assert len(calls) == calls_after_overview
     assert ov["clicks_7d"] == nums["utm_daily"][-7:]
 

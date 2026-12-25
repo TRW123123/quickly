@@ -123,6 +123,7 @@ export default function MobileZahlen() {
   const utmDaily = Array.isArray(data?.utm_daily) ? data.utm_daily : [];
   const utmByChannel = Array.isArray(data?.utm_by_channel) ? data.utm_by_channel : [];
   const kikarte = data?.kikarte || { available: false, steps: [], roles: null, total_views: 0 };
+  const appDownloads = Array.isArray(data?.app_downloads) ? data.app_downloads : [];
   const warnings = Array.isArray(data?.warnings) ? data.warnings.filter(Boolean) : [];
 
   const funnelSteps = [
@@ -215,6 +216,35 @@ export default function MobileZahlen() {
             <KikarteFunnelSvg steps={kikarte.steps} roles={kikarte.roles} />
           )}
         </section>
+
+        {appDownloads.length > 0 && (
+          <section className="rounded-2xl border border-slate-200/80 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+            <h2 className="text-sm font-semibold text-slate-900">iPhone-Downloads</h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Neue Downloads · Apple-Stand {appDownloads[0].as_of.slice(8)}.{appDownloads[0].as_of.slice(5, 7)}.
+            </p>
+            <table className="mt-3 w-full text-sm tabular-nums">
+              <thead>
+                <tr className="text-xs text-slate-400">
+                  <th className="pb-1 text-left font-medium">App</th>
+                  <th className="pb-1 text-right font-medium">Letzter Tag</th>
+                  <th className="pb-1 text-right font-medium">30 Tage</th>
+                  <th className="pb-1 text-right font-medium">Gesamt</th>
+                </tr>
+              </thead>
+              <tbody>
+                {appDownloads.map((a) => (
+                  <tr key={a.app} className="border-t border-slate-100">
+                    <td className="py-1.5 pr-2 text-slate-700">{a.app}</td>
+                    <td className="py-1.5 text-right text-slate-500">{formatInt(a.last_day)}</td>
+                    <td className="py-1.5 text-right font-bold text-slate-900">{formatInt(a.days_30)}</td>
+                    <td className="py-1.5 text-right text-slate-500">{formatInt(a.total)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        )}
 
         {/* Block 2: UTM-Klicks pro Tag (bereinigte echte Social-/UTM-Klicks) */}
         <section className="rounded-2xl border border-slate-200/80 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
