@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
+import type { PointerEvent as ReactPointerEvent } from 'react';
 
 interface RetentionCurveChartProps {
   series: unknown[];
@@ -15,6 +16,11 @@ interface NormalizedCurve {
   sampleCount?: number;
 }
 
+interface PlotPoint {
+  x: number;
+  y: number;
+}
+
 const PLATFORM_META: Record<string, { label: string; color: string }> = {
   ig: { label: 'Instagram', color: '#e11d48' },
   instagram: { label: 'Instagram', color: '#e11d48' },
@@ -27,7 +33,7 @@ const PLATFORM_META: Record<string, { label: string; color: string }> = {
   all: { label: 'Gesamt', color: '#0d9488' },
 };
 
-const FALLBACK_COLORS = ['#0d9488', '#7c3aed', '#2563eb', '#d97706', '#059669'];
+const FALLBACK_COLORS = ['#4f46e5', '#0d9488', '#7c3aed', '#d97706', '#059669'];
 
 function clampPct(val: unknown): number | null {
   if (val === null || val === undefined || val === '') return null;
@@ -160,12 +166,82 @@ function parseCurves(series: unknown[]): { curves: NormalizedCurve[]; xLabels: s
   return { curves, xLabels };
 }
 
+/**
+ * Builds a Fritsch-Carlson monotone cubic Bézier path through a contiguous
+ * run of points so retention curves are silky smooth without vertical overshoot.
+ */
+function buildMonotonePath(pts: PlotPoint[]): string {
+  const n = pts.length;
+  if (n === 0) return '';
+  if (n === 1) return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  if (n === 2) {
+    return `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)} L ${pts[1].x.toFixed(1)} ${pts[1].y.toFixed(1)}`;
+  }
+
+  const dx: number[] = new Array(n - 1);
+  const slopes: number[] = new Array(n - 1);
+  for (let i = 0; i < n - 1; i++) {
+    dx[i] = pts[i + 1].x - pts[i].x;
+    slopes[i] = dx[i] !== 0 ? (pts[i + 1].y - pts[i].y) / dx[i] : 0;
+  }
+
+  const tangents: number[] = new Array(n);
+  tangents[0] = slopes[0];
+  tangents[n - 1] = slopes[n - 2];
+
+  for (let i = 1; i < n - 1; i++) {
+    if (slopes[i - 1] * slopes[i] <= 0) {
+      tangents[i] = 0;
+    } else {
+      const w1 = 2 * dx[i] + dx[i - 1];
+      const w2 = dx[i] + 2 * dx[i - 1];
+      tangents[i] = (w1 + w2) / (w1 / slopes[i - 1] + w2 / slopes[i]);
+    }
+  }
+
+  const cmds: string[] = [`M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`];
+  for (let i = 0; i < n - 1; i++) {
+    const h = dx[i] / 3;
+    const c1x = pts[i].x + h;
+    const c1y = pts[i].y + tangents[i] * h;
+    const c2x = pts[i + 1].x - h;
+    const c2y = pts[i + 1].y - tangents[i + 1] * h;
+    cmds.push(
+      `C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${pts[i + 1].x.toFixed(1)} ${pts[i + 1].y.toFixed(1)}`
+    );
+  }
+  return cmds.join(' ');
+}
+
+function splitContiguousRuns(
+  points: (number | null)[],
+  xForIndex: (idx: number, total: number) => number,
+  yForPct: (pct: number) => number
+): PlotPoint[][] {
+  const runs: PlotPoint[][] = [];
+  let current: PlotPoint[] = [];
+  points.forEach((val, idx) => {
+    if (val === null) {
+      if (current.length > 0) {
+        runs.push(current);
+        current = [];
+      }
+      return;
+    }
+    current.push({ x: xForIndex(idx, points.length), y: yForPct(val) });
+  });
+  if (current.length > 0) runs.push(current);
+  return runs;
+}
+
 export default function RetentionCurveChart({
   series,
   title = 'Haltekurve (0–100 %)',
   loading = false,
   hook3sPct = 10,
 }: RetentionCurveChartProps) {
+  const uid = useId().replace(/:/g, '');
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const { curves, xLabels } = useMemo(() => parseCurves(series), [series]);
   const [hiddenIds, setHiddenIds] = useState<Record<string, boolean>>({});
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
@@ -183,22 +259,23 @@ export default function RetentionCurveChart({
 
   if (loading && curves.length === 0) {
     return (
-      <section className="rounded-2xl border border-slate-200/80 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+      <section className="rounded-2xl border border-slate-200/75 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.03),0_4px_12px_-4px_rgba(15,23,42,0.04)]">
         <div className="mb-3 h-3.5 w-40 animate-pulse rounded bg-slate-200" />
-        <div className="h-44 w-full animate-pulse rounded-xl bg-slate-100" />
+        <div className="h-48 w-full animate-pulse rounded-xl bg-slate-100" />
       </section>
     );
   }
 
   // SVG coordinate system
   const vbW = 340;
-  const vbH = 176;
-  const padL = 30;
+  const vbH = 186;
+  const padL = 32;
   const padR = 12;
-  const padT = 16;
+  const padT = 20;
   const padB = 24;
   const plotW = vbW - padL - padR;
   const plotH = vbH - padT - padB;
+  const baseY = vbH - padB;
 
   const xForIndex = (idx: number, total: number) =>
     total <= 1 ? padL : padL + (idx / (total - 1)) * plotW;
@@ -210,21 +287,41 @@ export default function RetentionCurveChart({
     setHiddenIds((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
+  const resolveIndexFromPointer = (clientX: number): number | null => {
+    const svg = svgRef.current;
+    if (!svg || pointCount <= 0) return null;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width <= 0) return null;
+    const relX = ((clientX - rect.left) / rect.width) * vbW;
+    const norm = Math.max(0, Math.min(1, (relX - padL) / plotW));
+    return Math.round(norm * Math.max(0, pointCount - 1));
+  };
+
+  const handlePointerInspect = (e: ReactPointerEvent<SVGSVGElement>) => {
+    const idx = resolveIndexFromPointer(e.clientX);
+    if (idx !== null) setActiveIdx(idx);
+  };
+
   return (
-    <section className="rounded-2xl border border-slate-200/80 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+    <section className="rounded-2xl border border-slate-200/75 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.03),0_4px_12px_-4px_rgba(15,23,42,0.04)]">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">{title}</h2>
-        <span className="text-[11px] font-medium text-amber-700">3s-Hook markiert</span>
+        <h2 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-400">
+          {title}
+        </h2>
+        <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-200/70 bg-amber-50/70 px-2 py-0.5 text-[10.5px] font-medium text-amber-800">
+          <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true" />
+          3s-Hook
+        </span>
       </div>
 
       {curves.length === 0 || pointCount === 0 ? (
-        <p className="py-6 text-center text-sm text-slate-500">
+        <p className="py-6 text-center text-sm text-slate-400">
           Keine normierten Haltekurven für die aktuelle Auswahl vorhanden.
         </p>
       ) : (
         <>
           {/* Platform legend / toggles */}
-          <div className="mb-2.5 flex flex-wrap gap-1.5">
+          <div className="mb-3 flex flex-wrap gap-1.5">
             {curves.map((c) => {
               const hidden = Boolean(hiddenIds[c.id]);
               return (
@@ -233,10 +330,10 @@ export default function RetentionCurveChart({
                   type="button"
                   onClick={() => toggleCurve(c.id)}
                   aria-pressed={!hidden}
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-opacity ${
+                  className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-all ${
                     hidden
-                      ? 'border-slate-200 bg-slate-50 text-slate-400 opacity-60'
-                      : 'border-slate-200/90 bg-white text-slate-700 shadow-[0_1px_1px_rgba(15,23,42,0.04)]'
+                      ? 'border-slate-200/80 bg-slate-50 text-slate-400 opacity-55'
+                      : 'border-slate-200/80 bg-white text-slate-700 shadow-[0_1px_2px_rgba(15,23,42,0.04)] active:bg-slate-50'
                   }`}
                 >
                   <span
@@ -246,21 +343,50 @@ export default function RetentionCurveChart({
                   />
                   <span>{c.label}</span>
                   {c.sampleCount !== undefined && (
-                    <span className="text-slate-400 tabular-nums">({c.sampleCount})</span>
+                    <span className="text-[10.5px] text-slate-400 tabular-nums">
+                      {c.sampleCount}
+                    </span>
                   )}
                 </button>
               );
             })}
           </div>
 
-          {/* Responsive SVG Chart */}
-          <div className="w-full">
+          {/* Responsive Smooth Analytics SVG Chart */}
+          <div className="w-full touch-pan-y">
             <svg
+              ref={svgRef}
               viewBox={`0 0 ${vbW} ${vbH}`}
               className="h-auto w-full select-none overflow-visible"
               role="img"
               aria-label="Normierte Haltekurven nach Plattform"
+              onPointerDown={handlePointerInspect}
+              onPointerMove={(e) => {
+                if (e.buttons > 0 || e.pointerType === 'mouse') {
+                  handlePointerInspect(e);
+                }
+              }}
+              onPointerLeave={() => {
+                // Keep tapped inspection visible on touch; mouse leave keeps last or clears cleanly
+              }}
             >
+              <defs>
+                {visibleCurves.map((curve, idx) => (
+                  <linearGradient
+                    key={curve.id}
+                    id={`rc-grad-${uid}-${idx}`}
+                    x1="0"
+                    y1="0"
+                    x2="0"
+                    y2="1"
+                  >
+                    <stop offset="0%" stopColor={curve.color} stopOpacity="0.16" />
+                    <stop offset="85%" stopColor={curve.color} stopOpacity="0.02" />
+                    <stop offset="100%" stopColor={curve.color} stopOpacity="0" />
+                  </linearGradient>
+                ))}
+              </defs>
+
               {/* Horizontal gridlines (0, 25, 50, 75, 100%) */}
               {[0, 25, 50, 75, 100].map((tick) => {
                 const y = yForPct(tick);
@@ -272,11 +398,11 @@ export default function RetentionCurveChart({
                       y1={y}
                       y2={y}
                       stroke={tick === 0 ? '#cbd5e1' : '#e2e8f0'}
-                      strokeDasharray={tick === 0 || tick === 100 ? undefined : '2 3'}
+                      strokeDasharray={tick === 0 ? undefined : '2 3'}
                       strokeWidth="1"
                     />
                     <text
-                      x={padL - 5}
+                      x={padL - 6}
                       y={y + 3}
                       textAnchor="end"
                       className="fill-slate-400 text-[9px] tabular-nums"
@@ -287,23 +413,37 @@ export default function RetentionCurveChart({
                 );
               })}
 
-              {/* 3s Hook Marker */}
-              <line
-                x1={hookX}
-                x2={hookX}
-                y1={padT}
-                y2={vbH - padB}
-                stroke="#d97706"
-                strokeWidth="1.25"
-                strokeDasharray="3 3"
-              />
-              <text
-                x={hookX + 3}
-                y={padT + 8}
-                className="fill-amber-700 text-[9px] font-semibold"
-              >
-                3s
-              </text>
+              {/* 3s Hook Vertical Reference Line + Compact Badge */}
+              <g>
+                <line
+                  x1={hookX}
+                  x2={hookX}
+                  y1={padT}
+                  y2={baseY}
+                  stroke="#d97706"
+                  strokeOpacity="0.7"
+                  strokeWidth="1.2"
+                  strokeDasharray="3 3"
+                />
+                <rect
+                  x={hookX - 11}
+                  y={4}
+                  width={22}
+                  height={13}
+                  rx={4}
+                  fill="#fef3c7"
+                  stroke="#fcd34d"
+                  strokeWidth="0.75"
+                />
+                <text
+                  x={hookX}
+                  y={13}
+                  textAnchor="middle"
+                  className="fill-amber-800 text-[8.5px] font-bold tabular-nums"
+                >
+                  3s
+                </text>
+              </g>
 
               {/* X-Axis ticks */}
               {[0, 25, 50, 75, 100].map((pct) => {
@@ -321,38 +461,22 @@ export default function RetentionCurveChart({
                 );
               })}
 
-              {/* Active vertical guide */}
+              {/* Active vertical crosshair */}
               {activeIdx !== null && (
                 <line
                   x1={xForIndex(activeIdx, pointCount)}
                   x2={xForIndex(activeIdx, pointCount)}
                   y1={padT}
-                  y2={vbH - padB}
-                  stroke="#94a3b8"
+                  y2={baseY}
+                  stroke="#64748b"
+                  strokeOpacity="0.55"
                   strokeWidth="1"
                 />
               )}
 
-              {/* Platform curves */}
-              {visibleCurves.map((curve) => {
-                const segments: string[] = [];
-                let currentCmd = '';
-                curve.points.forEach((val, idx) => {
-                  if (val === null) {
-                    currentCmd = '';
-                    return;
-                  }
-                  const x = xForIndex(idx, curve.points.length).toFixed(1);
-                  const y = yForPct(val).toFixed(1);
-                  if (!currentCmd) {
-                    currentCmd = `M ${x} ${y}`;
-                    segments.push(currentCmd);
-                  } else {
-                    segments.push(`L ${x} ${y}`);
-                  }
-                });
-
-                const pathD = segments.join(' ');
+              {/* Smooth Monotone Platform Curves + Soft Vertical Area Gradient */}
+              {visibleCurves.map((curve, cIdx) => {
+                const runs = splitContiguousRuns(curve.points, xForIndex, yForPct);
                 const activeVal =
                   activeIdx !== null && activeIdx < curve.points.length
                     ? curve.points[activeIdx]
@@ -360,31 +484,58 @@ export default function RetentionCurveChart({
 
                 return (
                   <g key={curve.id}>
-                    {pathD && (
-                      <path
-                        d={pathD}
-                        fill="none"
-                        stroke={curve.color}
-                        strokeWidth="2.2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    )}
+                    {runs.map((run, rIdx) => {
+                      const strokePath = buildMonotonePath(run);
+                      const areaPath =
+                        run.length >= 2
+                          ? `${strokePath} L ${run[run.length - 1].x.toFixed(1)} ${baseY.toFixed(1)} L ${run[0].x.toFixed(1)} ${baseY.toFixed(1)} Z`
+                          : '';
+                      return (
+                        <g key={rIdx}>
+                          {areaPath && (
+                            <path
+                              d={areaPath}
+                              fill={`url(#rc-grad-${uid}-${cIdx})`}
+                            />
+                          )}
+                          {strokePath && (
+                            <path
+                              d={strokePath}
+                              fill="none"
+                              stroke={curve.color}
+                              strokeWidth="2.2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          )}
+                        </g>
+                      );
+                    })}
+
                     {activeIdx !== null && activeVal !== null && (
-                      <circle
-                        cx={xForIndex(activeIdx, curve.points.length)}
-                        cy={yForPct(activeVal)}
-                        r="3.5"
-                        fill={curve.color}
-                        stroke="#ffffff"
-                        strokeWidth="1.5"
-                      />
+                      <g>
+                        <circle
+                          cx={xForIndex(activeIdx, curve.points.length)}
+                          cy={yForPct(activeVal)}
+                          r="6.5"
+                          fill={curve.color}
+                          fillOpacity="0.16"
+                        />
+                        <circle
+                          cx={xForIndex(activeIdx, curve.points.length)}
+                          cy={yForPct(activeVal)}
+                          r="3.5"
+                          fill={curve.color}
+                          stroke="#ffffff"
+                          strokeWidth="1.75"
+                        />
+                      </g>
                     )}
                   </g>
                 );
               })}
 
-              {/* Invisible tap/hover columns for inspecting any point */}
+              {/* Transparent hit targets for crisp keyboard/click inspection */}
               {Array.from({ length: pointCount }, (_, idx) => {
                 const colW = plotW / Math.max(1, pointCount);
                 const x = xForIndex(idx, pointCount) - colW / 2;
@@ -398,38 +549,53 @@ export default function RetentionCurveChart({
                     fill="transparent"
                     className="cursor-pointer"
                     onClick={() => setActiveIdx((cur) => (cur === idx ? null : idx))}
-                    onMouseEnter={() => setActiveIdx(idx)}
                   />
                 );
               })}
             </svg>
           </div>
 
-          {/* Selected point inspector */}
-          {activeIdx !== null && (
-            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50 px-3 py-2 text-xs">
-              <span className="font-semibold text-slate-700 tabular-nums">
-                Position {xLabels[activeIdx] ?? `${activeIdx + 1}/${pointCount}`}
-              </span>
-              <div className="flex flex-wrap items-center gap-3 tabular-nums">
-                {visibleCurves.map((c) => {
-                  const val = activeIdx < c.points.length ? c.points[activeIdx] : null;
-                  return (
-                    <span key={c.id} className="inline-flex items-center gap-1 text-slate-700">
-                      <span
-                        className="h-2 w-2 rounded-full"
-                        style={{ backgroundColor: c.color }}
-                        aria-hidden="true"
-                      />
-                      <span className="text-slate-500">{c.label}:</span>
-                      <strong className="text-slate-900">
-                        {val !== null ? `${Math.round(val)} %` : '—'}
-                      </strong>
-                    </span>
-                  );
-                })}
+          {/* Interactive Touch Inspector Bar */}
+          {activeIdx !== null ? (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/90 px-3 py-2 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="rounded-md bg-white px-1.5 py-0.5 text-[11px] font-semibold text-slate-800 shadow-[0_1px_1px_rgba(15,23,42,0.06)] tabular-nums">
+                  {xLabels[activeIdx] ?? `${activeIdx + 1}/${pointCount}`}
+                </span>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
+                  {visibleCurves.map((c) => {
+                    const val = activeIdx < c.points.length ? c.points[activeIdx] : null;
+                    return (
+                      <span key={c.id} className="inline-flex items-center gap-1.5 text-slate-600">
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: c.color }}
+                          aria-hidden="true"
+                        />
+                        <span className="text-[11px]">{c.label}</span>
+                        <strong className="font-semibold text-slate-950">
+                          {val !== null ? `${Math.round(val)} %` : '—'}
+                        </strong>
+                      </span>
+                    );
+                  })}
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={() => setActiveIdx(null)}
+                aria-label="Inspektor zurücksetzen"
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 active:bg-slate-200/70 active:text-slate-700"
+              >
+                <svg viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+                  <path d="M6 6l8 8M14 6l-8 8" />
+                </svg>
+              </button>
             </div>
+          ) : (
+            <p className="mt-2 text-center text-[11px] text-slate-400">
+              Tippen oder ziehen zum Prüfen einzelner Zeitpunkte
+            </p>
           )}
         </>
       )}

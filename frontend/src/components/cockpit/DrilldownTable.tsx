@@ -181,7 +181,6 @@ function inferColumns(rows: Record<string, unknown>[]): DrilldownColumn[] {
   const keys = Array.from(keysSet);
   if (keys.length === 0) return [];
 
-  // Put primary text key first
   const primary =
     PRIMARY_KEY_PRIORITY.find((k) => keysSet.has(k)) ??
     keys.find((k) => typeof rows[0]?.[k] === 'string') ??
@@ -256,7 +255,7 @@ export default function DrilldownTable({
 
   if (loading && (!rows || rows.length === 0)) {
     return (
-      <section className="rounded-2xl border border-slate-200/80 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+      <section className="rounded-2xl border border-slate-200/75 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.03),0_4px_12px_-4px_rgba(15,23,42,0.04)]">
         <div className="mb-3 h-3.5 w-32 animate-pulse rounded bg-slate-200" />
         <div className="space-y-2.5">
           {[0, 1, 2, 3].map((i) => (
@@ -274,12 +273,14 @@ export default function DrilldownTable({
   const secondaryCols = metricCols.filter((c) => c.key !== highlightCol?.key);
 
   return (
-    <section className="rounded-2xl border border-slate-200/80 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+    <section className="rounded-2xl border border-slate-200/75 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.03),0_4px_12px_-4px_rgba(15,23,42,0.04)]">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-baseline gap-2">
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">{title}</h2>
+        <div className="flex items-center gap-2">
+          <h2 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-400">
+            {title}
+          </h2>
           {sortedRows.length > 0 && (
-            <span className="text-[11px] font-medium text-slate-400 tabular-nums">
+            <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10.5px] font-semibold text-slate-500 tabular-nums">
               {sortedRows.length}
             </span>
           )}
@@ -298,7 +299,7 @@ export default function DrilldownTable({
                 setSortKey(e.target.value);
                 setSortDir('desc');
               }}
-              className="w-auto max-w-[140px] rounded-lg border border-slate-200 bg-slate-50 py-1 pl-2 pr-6 text-[11px] font-medium text-slate-700 focus:border-indigo-400 focus:outline-none"
+              className="min-h-[36px] w-auto max-w-[144px] rounded-xl border border-slate-200/80 bg-slate-50/90 py-1 pl-2.5 pr-7 text-xs font-medium text-slate-700 focus:border-indigo-400 focus:bg-white focus:outline-none"
             >
               {resolvedColumns.map((col) => (
                 <option key={col.key} value={col.key}>
@@ -310,7 +311,7 @@ export default function DrilldownTable({
               type="button"
               onClick={() => setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
               aria-label={sortDir === 'desc' ? 'Absteigend sortiert' : 'Aufsteigend sortiert'}
-              className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-600 active:bg-slate-200"
+              className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200/80 bg-slate-50/90 text-xs font-semibold text-slate-600 transition-colors active:bg-slate-200/70"
             >
               {sortDir === 'desc' ? '↓' : '↑'}
             </button>
@@ -319,7 +320,7 @@ export default function DrilldownTable({
       </div>
 
       {sortedRows.length === 0 || !primaryCol ? (
-        <p className="py-4 text-sm text-slate-500">{emptyMessage}</p>
+        <p className="py-5 text-center text-sm text-slate-400">{emptyMessage}</p>
       ) : (
         <>
           {/* Mobile card list (< sm): zero horizontal overflow on 375px */}
@@ -330,7 +331,7 @@ export default function DrilldownTable({
               const extraMetrics = secondaryCols.slice(3);
 
               return (
-                <div key={idx} className="py-2.5 first:pt-1 last:pb-0">
+                <div key={idx} className="py-3 first:pt-1 last:pb-0">
                   <button
                     type="button"
                     onClick={() =>
@@ -338,35 +339,52 @@ export default function DrilldownTable({
                         ? setExpandedRow((cur) => (cur === idx ? null : idx))
                         : undefined
                     }
-                    className={`block w-full text-left ${
+                    className={`block min-h-[44px] w-full text-left ${
                       extraMetrics.length > 0 ? 'cursor-pointer' : 'cursor-default'
                     }`}
                     aria-expanded={extraMetrics.length > 0 ? isExpanded : undefined}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="min-w-0 break-words text-sm font-semibold leading-snug text-slate-900">
+                    <div className="flex items-start justify-between gap-3">
+                      <span className="min-w-0 break-words text-[13.5px] font-semibold leading-snug text-slate-900">
                         {formatCell(row[primaryCol.key], primaryCol.format)}
                       </span>
                       {highlightCol && (
-                        <span className="shrink-0 text-sm font-bold text-indigo-700 tabular-nums">
-                          {formatCell(row[highlightCol.key], highlightCol.format)}
-                        </span>
+                        <div className="shrink-0 text-right tabular-nums">
+                          <div className="text-[14px] font-bold leading-tight text-slate-950">
+                            {formatCell(row[highlightCol.key], highlightCol.format)}
+                          </div>
+                          <div className="text-[9.5px] font-medium text-slate-400">
+                            {highlightCol.label}
+                          </div>
+                        </div>
                       )}
                     </div>
 
                     {inlineMetrics.length > 0 && (
-                      <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-500 tabular-nums">
+                      <div className="mt-2 flex flex-wrap items-center gap-x-3.5 gap-y-1 text-[11.5px] text-slate-500 tabular-nums">
                         {inlineMetrics.map((col) => (
                           <span key={col.key} className="inline-flex items-baseline gap-1">
-                            <span>{col.label}:</span>
+                            <span className="text-slate-400">{col.label}</span>
                             <strong className="font-semibold text-slate-700">
                               {formatCell(row[col.key], col.format)}
                             </strong>
                           </span>
                         ))}
                         {extraMetrics.length > 0 && (
-                          <span className="ml-auto font-medium text-indigo-600">
-                            {isExpanded ? 'Weniger ▲' : `+${extraMetrics.length} mehr ▼`}
+                          <span className="ml-auto inline-flex items-center gap-0.5 text-[11px] font-semibold text-indigo-600">
+                            <span>{isExpanded ? 'Weniger' : `+${extraMetrics.length}`}</span>
+                            <svg
+                              viewBox="0 0 20 20"
+                              className={`h-3.5 w-3.5 transition-transform ${isExpanded ? 'rotate-180' : ''}`}
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="M5.5 7.5 10 12l4.5-4.5" />
+                            </svg>
                           </span>
                         )}
                       </div>
@@ -374,11 +392,11 @@ export default function DrilldownTable({
                   </button>
 
                   {isExpanded && extraMetrics.length > 0 && (
-                    <div className="mt-2 grid grid-cols-2 gap-1.5 rounded-xl bg-slate-50 px-2.5 py-2 text-[11px] tabular-nums">
+                    <div className="mt-2.5 grid grid-cols-2 gap-x-4 gap-y-1.5 rounded-xl border border-slate-200/60 bg-slate-50/80 px-3 py-2.5 text-[11.5px] tabular-nums">
                       {extraMetrics.map((col) => (
-                        <div key={col.key} className="flex items-baseline justify-between gap-1">
+                        <div key={col.key} className="flex items-baseline justify-between gap-2">
                           <span className="truncate text-slate-500">{col.label}</span>
-                          <span className="shrink-0 font-semibold text-slate-800">
+                          <span className="shrink-0 text-right font-semibold text-slate-900">
                             {formatCell(row[col.key], col.format)}
                           </span>
                         </div>
@@ -398,8 +416,8 @@ export default function DrilldownTable({
                   {resolvedColumns.slice(0, 6).map((col, idx) => (
                     <th
                       key={col.key}
-                      className={`pb-2 font-medium ${
-                        idx === 0 ? 'pr-2 text-left' : 'px-1.5 text-right'
+                      className={`pb-2.5 font-medium ${
+                        idx === 0 ? 'pr-3 text-left' : 'px-2 text-right'
                       }`}
                     >
                       <button
@@ -416,21 +434,26 @@ export default function DrilldownTable({
                   ))}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100/80">
+              <tbody className="divide-y divide-slate-100">
                 {visibleRows.map((row, idx) => (
-                  <tr key={idx}>
-                    {resolvedColumns.slice(0, 6).map((col, cIdx) => (
-                      <td
-                        key={col.key}
-                        className={`py-2 ${
-                          cIdx === 0
-                            ? 'max-w-[240px] break-words pr-2 font-medium leading-snug text-slate-800'
-                            : 'px-1.5 text-right text-slate-700'
-                        }`}
-                      >
-                        {formatCell(row[col.key], col.format)}
-                      </td>
-                    ))}
+                  <tr key={idx} className="transition-colors hover:bg-slate-50/70">
+                    {resolvedColumns.slice(0, 6).map((col, cIdx) => {
+                      const isSorted = col.key === effectiveSortKey && cIdx > 0;
+                      return (
+                        <td
+                          key={col.key}
+                          className={`py-2.5 ${
+                            cIdx === 0
+                              ? 'max-w-[240px] break-words pr-3 font-medium leading-snug text-slate-900'
+                              : isSorted
+                                ? 'px-2 text-right font-semibold text-slate-950'
+                                : 'px-2 text-right text-slate-600'
+                          }`}
+                        >
+                          {formatCell(row[col.key], col.format)}
+                        </td>
+                      );
+                    })}
                   </tr>
                 ))}
               </tbody>
@@ -441,7 +464,7 @@ export default function DrilldownTable({
             <button
               type="button"
               onClick={() => setShowAll((prev) => !prev)}
-              className="mt-3 w-full rounded-xl border border-slate-200 bg-slate-50 py-2 text-xs font-semibold text-slate-700 transition-colors active:bg-slate-100"
+              className="mt-3.5 min-h-[44px] w-full rounded-xl border border-slate-200/80 bg-slate-50/80 py-2.5 text-xs font-semibold text-slate-700 transition-colors active:bg-slate-100"
             >
               {showAll ? 'Weniger anzeigen' : `Alle ${sortedRows.length} Einträge anzeigen`}
             </button>

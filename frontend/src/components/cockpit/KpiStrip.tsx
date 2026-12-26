@@ -31,19 +31,20 @@ function formatDelta(delta: number | null | undefined, unit: CockpitKpiUnit) {
   if (delta === null || delta === undefined || !Number.isFinite(delta)) {
     return null;
   }
-  const rounded = Math.abs(delta) < 10 ? delta.toFixed(1).replace('.', ',') : String(Math.round(delta));
-  const prefix = delta > 0 ? '+' : '';
-  const isNeutral = Math.abs(delta) < 0.05;
+  const abs = Math.abs(delta);
+  const rounded = abs < 10 ? abs.toFixed(1).replace('.', ',') : String(Math.round(abs));
+  const isNeutral = abs < 0.05;
+  const sign = isNeutral ? '' : delta > 0 ? '+' : '−';
   // For search position (`pos`), lower numbers are better, so negative delta is positive progress.
   const isGood = unit === 'pos' ? delta < 0 : delta > 0;
   const tone = isNeutral
-    ? 'bg-slate-100 text-slate-500'
+    ? 'border-slate-200/80 bg-slate-100/80 text-slate-500'
     : isGood
-      ? 'bg-emerald-50 text-emerald-700'
-      : 'bg-rose-50 text-rose-700';
+      ? 'border-emerald-200/70 bg-emerald-50/80 text-emerald-700'
+      : 'border-rose-200/70 bg-rose-50/80 text-rose-700';
 
   return {
-    text: `${prefix}${rounded} %`,
+    text: `${sign}${rounded} %`,
     tone,
   };
 }
@@ -51,14 +52,17 @@ function formatDelta(delta: number | null | undefined, unit: CockpitKpiUnit) {
 export default function KpiStrip({ kpis, loading = false }: KpiStripProps) {
   if (loading && (!kpis || kpis.length === 0)) {
     return (
-      <div className="grid grid-cols-2 gap-2.5">
+      <div className="grid grid-cols-2 gap-3" aria-busy="true">
         {[0, 1, 2, 3].map((idx) => (
           <div
             key={idx}
-            className="rounded-2xl border border-slate-200/80 bg-white px-3.5 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+            className="flex min-h-[92px] flex-col justify-between rounded-2xl border border-slate-200/75 bg-white px-4 py-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03),0_4px_12px_-4px_rgba(15,23,42,0.04)]"
           >
             <div className="h-3 w-20 animate-pulse rounded bg-slate-100" />
-            <div className="mt-2.5 h-6 w-16 animate-pulse rounded bg-slate-200" />
+            <div className="flex items-baseline justify-between gap-2">
+              <div className="h-7 w-16 animate-pulse rounded-md bg-slate-200/80" />
+              <div className="h-4 w-11 animate-pulse rounded-full bg-slate-100" />
+            </div>
           </div>
         ))}
       </div>
@@ -70,7 +74,7 @@ export default function KpiStrip({ kpis, loading = false }: KpiStripProps) {
   }
 
   return (
-    <div className="grid grid-cols-2 gap-2.5" role="list" aria-label="Kennzahlen">
+    <div className="grid grid-cols-2 gap-3" role="list" aria-label="Kennzahlen">
       {kpis.map((kpi) => {
         const delta = formatDelta(kpi.delta_pct, kpi.unit);
         const valueText = formatKpiValue(kpi.value, kpi.unit);
@@ -80,20 +84,22 @@ export default function KpiStrip({ kpis, loading = false }: KpiStripProps) {
           <div
             key={kpi.key}
             role="listitem"
-            className="min-w-0 rounded-2xl border border-slate-200/80 bg-white px-3.5 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+            className="flex min-h-[92px] min-w-0 flex-col justify-between rounded-2xl border border-slate-200/75 bg-gradient-to-b from-white to-slate-50/35 px-4 py-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_1px_2px_rgba(15,23,42,0.03),0_4px_12px_-4px_rgba(15,23,42,0.04)]"
           >
-            <div className="truncate text-[11px] font-medium text-slate-500">{kpi.label}</div>
-            <div className="mt-1.5 flex items-baseline justify-between gap-1.5">
+            <div className="truncate text-[10.5px] font-semibold uppercase tracking-[0.07em] text-slate-400">
+              {kpi.label}
+            </div>
+            <div className="mt-2.5 flex items-baseline justify-between gap-1.5">
               <span
-                className={`truncate text-lg font-bold tracking-tight tabular-nums ${
-                  isMissing ? 'text-slate-300' : 'text-slate-900'
+                className={`truncate text-[22px] font-bold leading-none tracking-[-0.025em] tabular-nums ${
+                  isMissing ? 'text-slate-300' : 'text-slate-950'
                 }`}
               >
                 {valueText}
               </span>
               {delta && (
                 <span
-                  className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${delta.tone}`}
+                  className={`inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none tabular-nums ${delta.tone}`}
                 >
                   {delta.text}
                 </span>
