@@ -22,19 +22,41 @@ export function useMobileHub() {
 
 function IconHeute({ active }) {
   return (
-    <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth={active ? 2.1 : 1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <rect x="3" y="3" width="7" height="7" rx="1.5" />
-      <rect x="14" y="3" width="7" height="7" rx="1.5" />
-      <rect x="3" y="14" width="7" height="7" rx="1.5" />
-      <rect x="14" y="14" width="7" height="7" rx="1.5" />
+    <svg
+      viewBox="0 0 24 24"
+      className="h-[21px] w-[21px]"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={active ? 2.1 : 1.65}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="3.5" y="3.5" width="7" height="7" rx="1.75" fill={active ? 'currentColor' : 'none'} fillOpacity={active ? 0.14 : 0} />
+      <rect x="13.5" y="3.5" width="7" height="7" rx="1.75" />
+      <rect x="3.5" y="13.5" width="7" height="7" rx="1.75" />
+      <rect x="13.5" y="13.5" width="7" height="7" rx="1.75" fill={active ? 'currentColor' : 'none'} fillOpacity={active ? 0.14 : 0} />
     </svg>
   );
 }
 
 function IconAntworten({ active }) {
   return (
-    <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth={active ? 2.1 : 1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z" />
+    <svg
+      viewBox="0 0 24 24"
+      className="h-[21px] w-[21px]"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={active ? 2.1 : 1.65}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path
+        d="M4 6h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"
+        fill={active ? 'currentColor' : 'none'}
+        fillOpacity={active ? 0.12 : 0}
+      />
       <path d="m22 8-10 6L2 8" />
     </svg>
   );
@@ -42,27 +64,58 @@ function IconAntworten({ active }) {
 
 function IconCrm({ active }) {
   return (
-    <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth={active ? 2.1 : 1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M9 11l3 3L22 4" />
-      <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+    <svg
+      viewBox="0 0 24 24"
+      className="h-[21px] w-[21px]"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={active ? 2.1 : 1.65}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path
+        d="M20.5 12v6.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2H15"
+        fill={active ? 'currentColor' : 'none'}
+        fillOpacity={active ? 0.1 : 0}
+      />
+      <path d="m9 11.5 3 3L21 5.5" />
     </svg>
   );
 }
 
 function IconZahlen({ active }) {
   return (
-    <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth={active ? 2.1 : 1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M3 3v18h18" />
-      <path d="M8 17v-5" />
-      <path d="M13 17V9" />
-      <path d="M18 17V6" />
+    <svg
+      viewBox="0 0 24 24"
+      className="h-[21px] w-[21px]"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={active ? 2.1 : 1.65}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3.5 3.5v17h17" />
+      <path d="M8.5 17v-4.5" />
+      <path d="M13.5 17V9.5" />
+      <path d="M18.5 17V6" />
     </svg>
   );
 }
 
 export function IconSettings() {
   return (
-    <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg
+      viewBox="0 0 24 24"
+      className="h-[20px] w-[20px]"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
       <circle cx="12" cy="12" r="3" />
       <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
     </svg>
@@ -73,10 +126,10 @@ export function IconRefresh({ spinning }) {
   return (
     <svg
       viewBox="0 0 24 24"
-      className={`h-5 w-5 ${spinning ? 'animate-spin' : ''}`}
+      className={`h-[19px] w-[19px] ${spinning ? 'animate-spin' : ''}`}
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.8"
+      strokeWidth="1.75"
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
@@ -87,26 +140,30 @@ export function IconRefresh({ spinning }) {
   );
 }
 
-/** Shared sticky top header for mobile tabs with optional refresh and settings gear. */
+/** Shared sticky top header for mobile tabs with frosted glass, hairline border, refresh and settings. */
 export function MobileHeader({ title, subtitle, onRefresh, refreshing = false, children }) {
   return (
     <header
-      className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/95 backdrop-blur-sm"
+      className="mobile-glass-header sticky top-0 z-20"
       style={{ paddingTop: 'max(0.5rem, env(safe-area-inset-top))' }}
     >
-      <div className="flex items-center justify-between gap-2 px-4 py-2">
+      <div className="mx-auto flex max-w-xl items-center justify-between gap-2 px-4 py-2.5">
         <div className="min-w-0">
-          <h1 className="truncate text-[19px] font-semibold tracking-tight text-slate-900">{title}</h1>
-          {subtitle && <p className="truncate text-xs text-slate-500">{subtitle}</p>}
+          <h1 className="truncate text-[21px] font-semibold leading-tight tracking-[-0.02em] text-slate-950">
+            {title}
+          </h1>
+          {subtitle && (
+            <p className="mt-0.5 truncate text-[12.5px] font-normal text-slate-500">{subtitle}</p>
+          )}
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-0.5">
           {onRefresh && (
             <button
               type="button"
               onClick={onRefresh}
               disabled={refreshing}
               aria-label="Aktualisieren"
-              className="flex h-11 w-11 items-center justify-center rounded-xl text-slate-500 transition-colors active:bg-slate-100 disabled:opacity-50"
+              className="flex h-11 w-11 items-center justify-center rounded-full text-slate-600 transition-colors active:bg-slate-900/[0.06] disabled:opacity-45"
             >
               <IconRefresh spinning={refreshing} />
             </button>
@@ -114,7 +171,7 @@ export function MobileHeader({ title, subtitle, onRefresh, refreshing = false, c
           <Link
             to="/m/settings"
             aria-label="Einstellungen"
-            className="flex h-11 w-11 items-center justify-center rounded-xl text-slate-500 transition-colors active:bg-slate-100"
+            className="flex h-11 w-11 items-center justify-center rounded-full text-slate-600 transition-colors active:bg-slate-900/[0.06]"
           >
             <IconSettings />
           </Link>
@@ -131,14 +188,36 @@ function TabBadge({ count, tone = 'indigo' }) {
   const bg = tone === 'rose' ? 'bg-rose-600 text-white' : 'bg-indigo-600 text-white';
   return (
     <span
-      className={`absolute -right-2.5 -top-1.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 text-[10px] font-semibold leading-none tabular-nums ${bg}`}
+      className={`absolute -right-2 -top-1 flex h-[17px] min-w-[17px] items-center justify-center rounded-full px-1 text-[10px] font-semibold leading-none ring-2 ring-white tabular-nums ${bg}`}
     >
       {label}
     </span>
   );
 }
 
-/** 4-Tab Mobile Command Center Shell with Safe-Area Bottom Navigation. */
+function NavTabItem({ active, icon, label, badgeCount = 0, badgeTone = 'indigo' }) {
+  return (
+    <>
+      <span
+        className={`relative flex h-7 w-12 items-center justify-center rounded-full transition-colors ${
+          active ? 'bg-indigo-600/[0.11] text-indigo-600' : 'text-slate-500'
+        }`}
+      >
+        {icon}
+        <TabBadge count={badgeCount} tone={badgeTone} />
+      </span>
+      <span
+        className={`text-[10.5px] leading-none tracking-[-0.01em] transition-colors ${
+          active ? 'font-semibold text-indigo-600' : 'font-medium text-slate-500'
+        }`}
+      >
+        {label}
+      </span>
+    </>
+  );
+}
+
+/** 4-Tab Mobile Command Center Shell with Frosted-Glass Safe-Area Bottom Navigation. */
 export default function MobileShell() {
   const location = useLocation();
   const [overview, setOverview] = useState(() => getCached(MOBILE_CACHE_KEYS.overview) ?? null);
@@ -195,64 +274,69 @@ export default function MobileShell() {
 
   const isRepliesActive = location.pathname.startsWith('/m/replies');
 
-  const navClass = (active) =>
-    `flex min-h-[56px] flex-1 flex-col items-center justify-center gap-1 px-1 pt-1.5 pb-1 text-[11px] font-medium transition-colors ${
-      active ? 'text-indigo-600' : 'text-slate-500 active:text-slate-900'
-    }`;
+  const navClass = () =>
+    'flex min-h-[58px] flex-1 flex-col items-center justify-center gap-1 px-1 pt-1.5 pb-1 transition-opacity active:opacity-75';
 
   return (
     <MobileHubContext.Provider value={{ overview, loading, error, refreshOverview }}>
-      <div className="mobile-hub flex h-[100dvh] w-full flex-col bg-[#F7F8FA] text-slate-900 antialiased">
+      <div className="mobile-hub flex h-[100dvh] w-full flex-col bg-[#F4F5F7] text-slate-950 antialiased">
         <main className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain">
-          <Suspense fallback={<div className="p-6 text-center text-sm text-slate-400">Lade …</div>}>
+          <Suspense
+            fallback={
+              <div className="mx-auto max-w-xl px-4 py-12 text-center text-sm text-slate-400">
+                Lade …
+              </div>
+            }
+          >
             <Outlet />
           </Suspense>
         </main>
 
         <nav
           aria-label="Hauptnavigation"
-          className="shrink-0 border-t border-slate-200/90 bg-white/95 backdrop-blur-sm pb-[env(safe-area-inset-bottom)]"
+          className="mobile-glass-nav shrink-0"
+          style={{ paddingBottom: 'max(0.25rem, env(safe-area-inset-bottom))' }}
         >
           <div className="mx-auto flex max-w-xl items-stretch">
-            <NavLink to="/m/heute" className={({ isActive }) => navClass(isActive)}>
+            <NavLink to="/m/heute" className={navClass}>
               {({ isActive }) => (
-                <>
-                  <span className="relative flex items-center justify-center">
-                    <IconHeute active={isActive} />
-                  </span>
-                  <span>Heute</span>
-                </>
+                <NavTabItem
+                  active={isActive}
+                  icon={<IconHeute active={isActive} />}
+                  label="Heute"
+                />
               )}
             </NavLink>
 
-            <NavLink to="/m/replies" className={() => navClass(isRepliesActive)}>
-              <span className="relative flex items-center justify-center">
-                <IconAntworten active={isRepliesActive} />
-                <TabBadge count={unansweredCount} tone="indigo" />
-              </span>
-              <span>Antworten</span>
+            <NavLink to="/m/replies" className={navClass}>
+              <NavTabItem
+                active={isRepliesActive}
+                icon={<IconAntworten active={isRepliesActive} />}
+                label="Antworten"
+                badgeCount={unansweredCount}
+                badgeTone="indigo"
+              />
             </NavLink>
 
-            <NavLink to="/m/crm" className={({ isActive }) => navClass(isActive)}>
+            <NavLink to="/m/crm" className={navClass}>
               {({ isActive }) => (
-                <>
-                  <span className="relative flex items-center justify-center">
-                    <IconCrm active={isActive} />
-                    <TabBadge count={overdueCount} tone="rose" />
-                  </span>
-                  <span>CRM</span>
-                </>
+                <NavTabItem
+                  active={isActive}
+                  icon={<IconCrm active={isActive} />}
+                  label="CRM"
+                  badgeCount={overdueCount}
+                  badgeTone="rose"
+                />
               )}
             </NavLink>
 
-            <NavLink to="/m/zahlen" className={({ isActive }) => navClass(isActive)}>
+            <NavLink to="/m/zahlen" className={navClass}>
               {({ isActive }) => (
-                <>
-                  <span className="relative flex items-center justify-center">
-                    <IconZahlen active={isActive} />
-                  </span>
-                  <span>Zahlen</span>
-                </>
+                <NavTabItem
+                  active={isActive}
+                  icon={<IconZahlen active={isActive} />}
+                  label="Zahlen"
+                />
               )}
             </NavLink>
           </div>

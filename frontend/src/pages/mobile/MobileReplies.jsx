@@ -11,17 +11,17 @@ const FILTERS = [
 ];
 
 const CLASSIFICATION_MAP = {
-  interested: { label: 'Interessiert', cls: 'bg-emerald-50 text-emerald-700' },
-  meeting_request: { label: 'Termin', cls: 'bg-emerald-50 text-emerald-700' },
-  positive: { label: 'Positiv', cls: 'bg-emerald-50 text-emerald-700' },
-  referral: { label: 'Weiterleitung', cls: 'bg-indigo-50 text-indigo-700' },
-  question: { label: 'Rückfrage', cls: 'bg-indigo-50 text-indigo-700' },
-  not_interested: { label: 'Absage', cls: 'bg-slate-100 text-slate-600' },
-  unsubscribed: { label: 'Abgemeldet', cls: 'bg-rose-50 text-rose-700' },
-  bounce: { label: 'Bounce', cls: 'bg-amber-50 text-amber-800' },
-  out_of_office: { label: 'Abwesenheit', cls: 'bg-amber-50 text-amber-800' },
-  auto_reply: { label: 'Auto', cls: 'bg-amber-50 text-amber-800' },
-  wrong_person: { label: 'Falscher Kontakt', cls: 'bg-slate-100 text-slate-600' },
+  interested: { label: 'Interessiert', dot: 'bg-emerald-500', text: 'text-emerald-700' },
+  meeting_request: { label: 'Termin', dot: 'bg-emerald-500', text: 'text-emerald-700' },
+  positive: { label: 'Positiv', dot: 'bg-emerald-500', text: 'text-emerald-700' },
+  referral: { label: 'Weiterleitung', dot: 'bg-indigo-500', text: 'text-indigo-700' },
+  question: { label: 'Rückfrage', dot: 'bg-indigo-500', text: 'text-indigo-700' },
+  not_interested: { label: 'Absage', dot: 'bg-slate-400', text: 'text-slate-500' },
+  unsubscribed: { label: 'Abgemeldet', dot: 'bg-rose-500', text: 'text-rose-700' },
+  bounce: { label: 'Bounce', dot: 'bg-amber-500', text: 'text-amber-700' },
+  out_of_office: { label: 'Abwesenheit', dot: 'bg-amber-500', text: 'text-amber-700' },
+  auto_reply: { label: 'Auto', dot: 'bg-amber-500', text: 'text-amber-700' },
+  wrong_person: { label: 'Falscher Kontakt', dot: 'bg-slate-400', text: 'text-slate-500' },
 };
 
 export function formatWhen(value) {
@@ -36,14 +36,18 @@ export function formatWhen(value) {
     : d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' });
 }
 
-function getClassificationBadge(classification, isPositive) {
+function getClassificationMeta(classification, isPositive) {
   if (classification) {
     const key = String(classification).toLowerCase().trim();
     if (CLASSIFICATION_MAP[key]) return CLASSIFICATION_MAP[key];
     return {
       label: key.replace(/_/g, ' '),
-      cls: isPositive ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600',
+      dot: isPositive ? 'bg-emerald-500' : 'bg-slate-400',
+      text: isPositive ? 'text-emerald-700' : 'text-slate-500',
     };
+  }
+  if (isPositive) {
+    return { label: 'Positiv', dot: 'bg-emerald-500', text: 'text-emerald-700' };
   }
   return null;
 }
@@ -116,10 +120,15 @@ export default function MobileReplies() {
   };
 
   return (
-    <div className="pb-6">
+    <div className="pb-8">
       <MobileHeader title="Antworten" onRefresh={handleRefresh} refreshing={loading}>
-        <div className="flex items-center justify-between gap-2 px-4 pb-3">
-          <div className="flex items-center gap-1.5" role="tablist" aria-label="Antworten-Filter">
+        <div className="mx-auto flex max-w-xl items-center justify-between gap-2 px-4 pb-3">
+          {/* Segmented filter control */}
+          <div
+            className="inline-flex flex-1 items-center rounded-xl bg-slate-900/[0.055] p-1"
+            role="tablist"
+            aria-label="Antworten-Filter"
+          >
             {FILTERS.map((f) => {
               const active = filter === f.id;
               return (
@@ -129,10 +138,10 @@ export default function MobileReplies() {
                   role="tab"
                   aria-selected={active}
                   onClick={() => setFilter(f.id)}
-                  className={`min-h-[40px] rounded-full px-3.5 text-sm font-medium transition-colors ${
+                  className={`min-h-[36px] flex-1 rounded-[9px] px-2.5 text-[13px] transition-all ${
                     active
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-slate-100 text-slate-600 active:bg-slate-200'
+                      ? 'bg-white font-semibold text-slate-950 shadow-[0_1px_2px_rgba(15,23,42,0.08)]'
+                      : 'font-medium text-slate-500 active:text-slate-800'
                   }`}
                 >
                   {f.label}
@@ -141,44 +150,58 @@ export default function MobileReplies() {
             })}
           </div>
 
+          {/* Quiet Auto/Bounces toggle */}
           <button
             type="button"
             role="switch"
             aria-checked={includeAuto}
             onClick={() => setIncludeAuto((v) => !v)}
-            className={`flex min-h-[40px] shrink-0 items-center gap-2 rounded-full border px-3 text-xs font-medium transition-colors ${
+            className={`flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl border px-3 text-[12.5px] font-medium transition-colors ${
               includeAuto
-                ? 'border-amber-300 bg-amber-50 text-amber-900'
-                : 'border-slate-200 bg-white text-slate-600 active:bg-slate-50'
+                ? 'border-amber-300/90 bg-amber-50 text-amber-900'
+                : 'border-slate-900/[0.08] bg-white text-slate-600 active:bg-slate-50'
             }`}
           >
             <span
-              className={`h-2 w-2 rounded-full ${includeAuto ? 'bg-amber-500' : 'bg-slate-300'}`}
+              className={`h-2 w-2 rounded-full transition-colors ${
+                includeAuto ? 'bg-amber-500' : 'bg-slate-300'
+              }`}
               aria-hidden="true"
             />
-            <span>Auto/Bounces</span>
+            <span>Auto</span>
           </button>
         </div>
       </MobileHeader>
 
-      <div className="mx-auto max-w-xl">
+      <div className="mx-auto max-w-xl px-4 pt-3.5">
         {error && (
-          <div className="mx-4 mt-4 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800">
+          <div className="mb-3 rounded-2xl border border-rose-200/80 bg-rose-50 px-4 py-3 text-sm text-rose-800">
             {error}
           </div>
         )}
 
         {items === null && (
-          <p className="px-4 py-8 text-center text-sm text-slate-400">Lade Antworten …</p>
+          <div className="mobile-card divide-y divide-slate-900/[0.05] overflow-hidden rounded-[20px]">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="space-y-2 px-4 py-4">
+                <div className="flex items-center justify-between gap-4">
+                  <div className="h-4 w-36 animate-pulse rounded bg-slate-200/80" />
+                  <div className="h-3 w-10 animate-pulse rounded bg-slate-100" />
+                </div>
+                <div className="h-3 w-48 animate-pulse rounded bg-slate-100" />
+                <div className="h-3.5 w-full animate-pulse rounded bg-slate-100" />
+              </div>
+            ))}
+          </div>
         )}
 
         {items && items.length === 0 && !error && (
-          <div className="px-6 py-14 text-center">
-            <p className="text-sm font-medium text-slate-700">
+          <div className="mobile-card rounded-[20px] px-6 py-14 text-center">
+            <p className="text-[15px] font-semibold text-slate-800">
               {filter === 'unanswered' ? 'Alles beantwortet.' : 'Keine Antworten in dieser Ansicht.'}
             </p>
             {!includeAuto && filter !== 'done' && (
-              <p className="mt-1 text-xs text-slate-400">
+              <p className="mt-1 text-[13px] text-slate-500">
                 Automatische Mails &amp; Bounces sind ausgeblendet.
               </p>
             )}
@@ -186,18 +209,19 @@ export default function MobileReplies() {
         )}
 
         {items && items.length > 0 && (
-          <ul className="divide-y divide-slate-100 border-b border-slate-200/80 bg-white">
+          <ul className="mobile-card divide-y divide-slate-900/[0.05] overflow-hidden rounded-[20px]">
             {items.map((it) => {
-              const clsBadge = getClassificationBadge(it.classification, it.is_positive);
-              const showPositive = Boolean(it.is_positive) && clsBadge?.label !== 'Positiv';
+              const clsMeta = getClassificationMeta(it.classification, it.is_positive);
               const isNew = it.status === 'neu';
+              const sender = it.from_name || it.company || it.from_email;
 
               return (
                 <li key={it.id}>
                   <Link
                     to={`/m/replies/${it.id}`}
-                    className="block min-h-[72px] px-4 py-3.5 transition-colors active:bg-slate-50"
+                    className="block min-h-[78px] px-4 py-3.5 transition-colors active:bg-slate-50"
                   >
+                    {/* Top row: Unread dot + Sender + Timestamp */}
                     <div className="flex items-baseline justify-between gap-3">
                       <div className="flex min-w-0 items-center gap-2">
                         {isNew && (
@@ -207,42 +231,40 @@ export default function MobileReplies() {
                           />
                         )}
                         <span
-                          className={`truncate text-[15px] text-slate-900 ${
-                            isNew ? 'font-semibold' : 'font-medium'
+                          className={`truncate text-[15px] tracking-[-0.01em] ${
+                            isNew ? 'font-semibold text-slate-950' : 'font-medium text-slate-700'
                           }`}
                         >
-                          {it.from_name || it.company || it.from_email}
+                          {sender}
                         </span>
                       </div>
-                      <span className="shrink-0 text-xs text-slate-400 tabular-nums">
+                      <span className="shrink-0 text-[12px] text-slate-400 tabular-nums">
                         {formatWhen(it.received_at)}
                       </span>
                     </div>
 
-                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                      {it.campaign_name && (
-                        <span className="max-w-[200px] truncate text-xs font-medium text-indigo-700">
-                          {it.campaign_name}
-                        </span>
-                      )}
-                      {showPositive && (
-                        <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
-                          Positiv
-                        </span>
-                      )}
-                      {clsBadge && (
-                        <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${clsBadge.cls}`}>
-                          {clsBadge.label}
-                        </span>
-                      )}
-                      {it.has_note && (
-                        <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
-                          Notiz
-                        </span>
-                      )}
-                    </div>
+                    {/* Meta row: Campaign · Classification · Note (calm, no pill soup) */}
+                    {(it.campaign_name || clsMeta || it.has_note) && (
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px]">
+                        {it.campaign_name && (
+                          <span className="max-w-[180px] truncate font-medium text-slate-600">
+                            {it.campaign_name}
+                          </span>
+                        )}
+                        {clsMeta && (
+                          <span className={`inline-flex items-center gap-1.5 font-medium ${clsMeta.text}`}>
+                            <span className={`h-1.5 w-1.5 rounded-full ${clsMeta.dot}`} aria-hidden="true" />
+                            <span>{clsMeta.label}</span>
+                          </span>
+                        )}
+                        {it.has_note && (
+                          <span className="font-medium text-amber-700">· Notiz</span>
+                        )}
+                      </div>
+                    )}
 
-                    <p className="mt-1.5 line-clamp-2 text-sm leading-snug text-slate-600">
+                    {/* Snippet */}
+                    <p className="mt-1.5 line-clamp-2 text-[13.5px] leading-[1.45] text-slate-500">
                       {it.snippet || it.subject || 'Ohne Vorschau'}
                     </p>
                   </Link>
