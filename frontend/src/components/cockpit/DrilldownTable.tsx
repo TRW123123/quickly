@@ -343,8 +343,8 @@ export default function DrilldownTable({
                     }`}
                     aria-expanded={extraMetrics.length > 0 ? isExpanded : undefined}
                   >
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="min-w-0 truncate text-sm font-semibold text-slate-900">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="min-w-0 break-words text-sm font-semibold leading-snug text-slate-900">
                         {formatCell(row[primaryCol.key], primaryCol.format)}
                       </span>
                       {highlightCol && (
@@ -424,7 +424,7 @@ export default function DrilldownTable({
                         key={col.key}
                         className={`py-2 ${
                           cIdx === 0
-                            ? 'max-w-[180px] truncate pr-2 font-medium text-slate-800'
+                            ? 'max-w-[240px] break-words pr-2 font-medium leading-snug text-slate-800'
                             : 'px-1.5 text-right text-slate-700'
                         }`}
                       >
