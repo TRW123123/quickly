@@ -29,29 +29,60 @@ const KNOWN_LABELS: Record<string, string> = {
   segment: 'Segment',
   reel: 'Reel',
   reel_id: 'Reel',
+  piece_key: 'Reel',
   sent: 'Gesendet',
+  delivered: 'Zugestellt',
+  bounced: 'Bounced',
   dms: 'DMs',
   replies: 'Antworten',
+  replied: 'Antworten',
   reply_rate: 'Antwort-%',
   reply_rate_pct: 'Antwort-%',
   positive: 'Positiv',
   warm: 'Warm',
+  warm_hot: 'Warm/Hot',
+  crm_converted: 'CRM',
   deals: 'Deals',
+  deals_count: 'Deals',
+  deals_eur: 'Deals €',
+  angebote_count: 'Angebote',
+  angebote_eur: 'Angebote €',
+  paid_count: 'Bezahlt',
+  paid_eur: 'Umsatz',
+  due_followups: 'Follow-ups',
   won: 'Gewonnen',
   clicks: 'Klicks',
+  clicks_delta_pct: 'Δ Klicks',
   impressions: 'Impr.',
   ctr: 'CTR',
   ctr_pct: 'CTR',
   position: 'Ø Pos.',
   avg_position: 'Ø Pos.',
   citations: 'GEO-Zitate',
+  geo_citations: 'GEO-Zitate',
   pages_built: 'Seiten',
+  trend: 'Trend',
   views: 'Views',
   watch_pct: 'Watch-%',
   hook_3s: '3s-Hook',
   hook_3s_pct: '3s-Hook',
+  ret_3s_pct: '3s-Hold',
+  ret_50_pct: '50%-Hold',
+  completion_rate: 'Completion',
   skip_rate: 'Skip-%',
   avg_watch_sec: 'Ø Dauer',
+  avg_watch_s: 'Ø Dauer',
+  utm_clicks: 'UTM-Klicks',
+  hook_type: 'Hook-Typ',
+  published_at: 'Datum',
+  has_curve: 'Kurve',
+  visits: 'Besuche',
+  signups: 'Signups',
+  uploaders_corrected: 'Uploader',
+  generations: 'Gen.',
+  other_utm: 'Sonst. UTM',
+  total: 'Gesamt',
+  kind: 'Typ',
   revenue: 'Umsatz',
   revenue_eur: 'Umsatz',
   umsatz: 'Umsatz',
@@ -70,6 +101,7 @@ const PRIMARY_KEY_PRIORITY = [
   'label',
   'name',
   'title',
+  'piece_key',
   'campaign',
   'domain',
   'site',
@@ -92,7 +124,7 @@ function inferFormat(key: string): DrilldownColumn['format'] {
   if (k === 'position' || k === 'avg_position' || k.endsWith('_pos')) {
     return 'pos';
   }
-  if (k.endsWith('_sec') || k.includes('duration_s')) {
+  if (k.endsWith('_sec') || k.endsWith('_s') || k.includes('duration_s')) {
     return 'sec';
   }
   return 'count';
@@ -140,7 +172,7 @@ function inferColumns(rows: Record<string, unknown>[]): DrilldownColumn[] {
   const keysSet = new Set<string>();
   rows.slice(0, 15).forEach((row) => {
     Object.entries(row).forEach(([k, v]) => {
-      if (k.startsWith('_') || k === 'id' || k === 'url') return;
+      if (k.startsWith('_') || k === 'id' || k === 'campaign_id' || k === 'url') return;
       if (v !== null && typeof v === 'object') return;
       keysSet.add(k);
     });

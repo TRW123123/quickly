@@ -404,6 +404,15 @@ async def _sb_rpc(
 
 # ── Local `cockpit.*` schema-first helper ────────────────────────────────────
 
+def _get_db_lock(db: AsyncSession) -> asyncio.Lock:
+    """Return a per-session asyncio.Lock so concurrent gathers never collide on one AsyncSession."""
+    lock = db.info.get("_cockpit_db_lock")
+    if not isinstance(lock, asyncio.Lock):
+        lock = asyncio.Lock()
+        db.info["_cockpit_db_lock"] = lock
+    return lock
+
+
 async def _query_cockpit_table(
     db: Optional[AsyncSession],
     sql: str,
@@ -417,12 +426,13 @@ async def _query_cockpit_table(
     """
     if db is None:
         return None
-    try:
-        async with db.begin_nested():
-            res = await db.execute(text(sql), params or {})
-            return [dict(r) for r in res.mappings().all()]
-    except Exception:
-        return None
+    async with _get_db_lock(db):
+        try:
+            async with db.begin_nested():
+                res = await db.execute(text(sql), params or {})
+                return [dict(r) for r in res.mappings().all()]
+        except Exception:
+            return None
 
 
 # ── 1. OUTREACH ──────────────────────────────────────────────────────────────
@@ -452,6 +462,14 @@ async def _fetch_quickly_outreach_live(
     if db is None:
         return empty
 
+    async with _get_db_lock(db):
+        return await _fetch_quickly_outreach_live_locked(db, date_from)
+
+
+async def _fetch_quickly_outreach_live_locked(
+    db: AsyncSession,
+    date_from: date,
+) -> dict[str, Any]:
     since_dt = datetime.combine(date_from, datetime.min.time())
 
     campaigns = list((await db.execute(select(Campaign))).scalars().all())
@@ -1338,7 +1356,14 @@ async def get_retention_cockpit(
     """Retention cockpit: Views -> 3s-Hold -> 50%-Hold -> Completion -> UTM-Clicks + 20-pt curves."""
     period_key, _days, date_from, _date_to = _resolve_period(period)
     brand_f = (brand or "all").strip().lower()
-    plat_f = (platform or "all").strip().lower()
+    _plat_aliases = {
+        "instagram": "ig",
+        "tiktok": "tt",
+        "youtube": "yt",
+        "facebook": "fb",
+    }
+    raw_plat = (platform or "all").strip().lower()
+    plat_f = _plat_aliases.get(raw_plat, raw_plat)
     pk_f = (piece_key or "").strip().lower() or None
     cache_key = f"retention:{period_key}:{brand_f}:{plat_f}:{pk_f or 'all'}"
     hit, cached = _cache_get(cache_key)
@@ -1354,6 +1379,7 @@ async def get_retention_cockpit(
         db,
         """
         SELECT p.piece_key, p.brand, p.platform, p.hook_type, p.published_at,
+               s.window_label, s.measured_at,
                s.views, s.likes, s.comments, s.shares, s.saves,
                s.avg_watch_s, s.ret_3s_pct, s.ret_50_pct, s.completion_rate,
                s.skip_rate, s.utm_clicks, s.curve_20
@@ -1367,7 +1393,20 @@ async def get_retention_cockpit(
     )
 
     if cockpit_rows:
+        # Deduplicate multi-window snapshots per (piece_key, platform), preferring latest > 28d > 7d > 72h > 24h
+        _win_rank = {"latest": 5, "28d": 4, "7d": 3, "72h": 2, "24h": 1}
+        best_rows: dict[tuple[str, str], tuple[int, str, dict[str, Any]]] = {}
         for r in cockpit_rows:
+            pk = str(r.get("piece_key") or "")
+            pl = str(r.get("platform") or "").lower()
+            w_rank = _win_rank.get(str(r.get("window_label") or "latest").lower(), 0)
+            m_at = str(r.get("measured_at") or "")
+            dedup_key = (pk.lower(), pl)
+            prev = best_rows.get(dedup_key)
+            if prev is None or (w_rank, m_at) > (prev[0], prev[1]):
+                best_rows[dedup_key] = (w_rank, m_at, r)
+
+        for _rank, _mat, r in best_rows.values():
             b = str(r.get("brand") or "").lower()
             pl = str(r.get("platform") or "").lower()
             pk = str(r.get("piece_key") or "")

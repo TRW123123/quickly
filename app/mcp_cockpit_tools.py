@@ -247,17 +247,21 @@ def _normalize_service_payload(
     period: str,
 ) -> dict[str, Any]:
     """Ensure payloads delegated from ``app.services.cockpit_service`` match the MCP contract."""
+    kpis = list(raw.get("kpis") or [])
+    gaps = list(raw.get("gaps") or [])
+    if area == "data_gaps" and not kpis:
+        kpis = [_kpi("gaps_total", "Offene Datenlücken", len(gaps), "count")]
     return {
-        "area": raw.get("area") or area,
+        "area": area,
         "period": raw.get("period") or period,
         "updated_at": raw.get("updated_at") or _now_iso(),
         "source": "cockpit_service",
-        "kpis": list(raw.get("kpis") or []),
+        "kpis": kpis,
         "funnel": raw.get("funnel") or {"title": area, "stages": []},
         "series": list(raw.get("series") or []),
         "breakdown": list(raw.get("breakdown") or []),
         "alerts": list(raw.get("alerts") or []),
-        "gaps": list(raw.get("gaps") or []),
+        "gaps": gaps,
     }
 
 
@@ -1347,18 +1351,32 @@ async def cockpit_overview_core(
             }
         )
 
-    def _get_kpi(pillar: str, key: str, default: int | float = 0) -> int | float:
-        for item in (pillars.get(pillar, {}).get("kpis") or []):
-            if item.get("key") == key:
-                return item.get("value", default)
+    def _get_kpi(pillar: str, *keys: str, default: int | float = 0) -> int | float:
+        kpi_list = pillars.get(pillar, {}).get("kpis") or []
+        for key in keys:
+            for item in kpi_list:
+                if item.get("key") == key and item.get("value") is not None:
+                    return item["value"]
+        return default
+
+    def _get_stage_count(pillar: str, *keys: str, default: int = 0) -> int:
+        stages = (pillars.get(pillar, {}).get("funnel") or {}).get("stages") or []
+        for key in keys:
+            for st in stages:
+                if st.get("key") == key and st.get("count") is not None:
+                    return cc._safe_int(st["count"])
         return default
 
     outreach_sent = cc._safe_int(_get_kpi("outreach", "sent"))
-    outreach_replied = cc._safe_int(_get_kpi("outreach", "replied"))
+    outreach_replied = cc._safe_int(
+        _get_kpi("outreach", "replied", default=_get_stage_count("outreach", "replied"))
+    )
     seo_clicks = cc._safe_int(_get_kpi("seo", "clicks"))
     ret_views = cc._safe_int(_get_kpi("retention", "views"))
-    rev_eur = cc._safe_float(_get_kpi("crm_revenue", "revenue_eur"))
-    paid_orders = cc._safe_int(_get_kpi("crm_revenue", "paid_orders"))
+    rev_eur = cc._safe_float(_get_kpi("crm_revenue", "paid_revenue_eur", "revenue_eur"))
+    paid_orders = cc._safe_int(
+        _get_kpi("crm_revenue", "paid_orders", default=_get_stage_count("crm_revenue", "paid"))
+    )
     due_followups = cc._safe_int(_get_kpi("crm_revenue", "due_followups"))
 
     # Deduplicate and prioritize alerts

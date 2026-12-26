@@ -25,6 +25,7 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 
 from app import mcp_cockpit_tools as mct
+from app.services import cockpit_service as cs
 from app.auth import hash_api_key
 from app.mcp_leads import leads_mcp, leads_mcp_http_asgi
 from app.models import (
@@ -175,8 +176,10 @@ def _clear_supabase_env_and_cache(monkeypatch):
     ):
         monkeypatch.delenv(var, raising=False)
     cc.clear_cache()
+    cs.clear_cache()
     yield
     cc.clear_cache()
+    cs.clear_cache()
 
 
 # ── JSON-RPC HTTP: auth, tools/list, tools/call ─────────────────────────────
@@ -282,7 +285,13 @@ async def test_cockpit_input_validation(session):
 # ── Outreach & Data Gaps against real SQLite test DB ────────────────────────
 
 @pytest.mark.asyncio
-async def test_cockpit_outreach_and_data_gaps_local_db(session):
+async def test_cockpit_outreach_and_data_gaps_local_db(session, monkeypatch):
+    # Exercise the local fallback collector directly (service delegation is tested below).
+    async def _no_service(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(mct, "_try_cockpit_service", _no_service)
+
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     ib_ok = await make_inbox(session, email="ok@example.com")
     ib_bad = await make_inbox(session, email="paused@example.com")
@@ -349,6 +358,12 @@ async def test_cockpit_outreach_and_data_gaps_local_db(session):
 
 @pytest.mark.asyncio
 async def test_cockpit_seo_retention_crm_with_mocked_supabase(session, monkeypatch):
+    # Exercise the local fallback collectors directly (real service delegation is tested below).
+    async def _no_service(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(mct, "_try_cockpit_service", _no_service)
+
     today = cc._berlin_today()
     cur_day = (today - timedelta(days=2)).isoformat()
     prev_day = (today - timedelta(days=35)).isoformat()
@@ -462,3 +477,82 @@ async def test_delegates_to_cockpit_service_when_available(session, monkeypatch)
     assert res["source"] == "cockpit_service"
     assert res["kpis"][0]["value"] == 9999
     assert res["breakdown"][0]["domain"] == "profilfoto-ki.de"
+
+
+@pytest.mark.asyncio
+async def test_cockpit_mcp_end_to_end_delegation_to_real_cockpit_service(session, monkeypatch):
+    """Verify all 6 MCP tools delegate cleanly to real app.services.cockpit_service."""
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    today = cs._berlin_today()
+    cur_day = (today - timedelta(days=1)).isoformat()
+
+    ib = await make_inbox(session, email="integ@example.com")
+    camp = await make_campaign(session, name="Integ Campaign", paused=False)
+    lead = await make_lead(session, email="lead@example.com")
+    await make_campaign_lead(session, camp.id, lead.id)
+    await make_email_log(session, lead.id, camp.id, inbox_id=ib.id, sent_at=now - timedelta(hours=3))
+    lr = LeadReply(lead_id=lead.id, campaign_id=camp.id, replied_at=now - timedelta(hours=1))
+    session.add(lr)
+    await session.flush()
+    session.add(
+        ReplyInbox(
+            lead_reply_id=lr.id,
+            lead_id=lead.id,
+            campaign_id=camp.id,
+            inbox_id=ib.id,
+            from_email="lead@example.com",
+            classification="unklassifiziert_echt",
+            is_positive=None,
+            status="neu",
+            created_at=now - timedelta(hours=1),
+        )
+    )
+    await session.commit()
+
+    async def fake_sb_rpc(client, prefix, fn_name, payload=None):
+        if fn_name == "profilfoto_lab_get_seo_daily":
+            return [{"domain": "profilfoto-ki.de", "day": cur_day, "clicks": 150, "impressions": 3000, "avg_position": 7.5}]
+        if fn_name == "profilfoto_lab_get_reels":
+            return [
+                {
+                    "piece_key": "PFS-099",
+                    "platform": "instagram",
+                    "views": 5000,
+                    "retention_curve": [100 - i for i in range(20)],
+                }
+            ]
+        return []
+
+    async def fake_sb_get(client, prefix, table, params, *, schema="public"):
+        if table == "orders":
+            return [{"amount_cents": 2900, "status": "paid", "created_at": f"{cur_day}T10:00:00Z"}]
+        if table == "contacts":
+            return [{"id": 1, "overall_status": "warm", "reminder_date": cur_day, "account": {"segment": "auto"}}]
+        return []
+
+    monkeypatch.setattr(cs, "_sb_rpc", fake_sb_rpc)
+    monkeypatch.setattr(cs, "_sb_get", fake_sb_get)
+
+    # 1. Retention with UI alias 'instagram' must match 'ig'
+    ret = await mct.cockpit_retention_core(session, period="30d", brand="profilfoto", platform="instagram")
+    _assert_contract(ret, "retention")
+    assert ret["source"] == "cockpit_service"
+    assert any(r["piece_key"] == "PFS-099" for r in ret["breakdown"])
+    assert len(ret["series"]) == 1 and ret["series"][0]["sample_size"] == 1
+
+    # 2. Overview runs all 4 pillars concurrently on the same AsyncSession without transaction collision
+    overview = await mct.cockpit_overview_core(session, period="30d")
+    _assert_contract(overview, "overview")
+    ov_kpis = {k["key"]: k["value"] for k in overview["kpis"]}
+    assert ov_kpis["outreach_sent"] == 1
+    assert ov_kpis["outreach_replied"] == 1
+    assert ov_kpis["seo_clicks"] == 150
+    assert ov_kpis["retention_views"] == 5000
+    assert ov_kpis["revenue_eur"] == 29.0
+    assert ov_kpis["due_followups"] == 1
+
+    # 3. Data gaps delegates to get_gaps_cockpit and preserves MCP area='data_gaps'
+    gaps = await mct.cockpit_data_gaps_core(session)
+    _assert_contract(gaps, "data_gaps")
+    assert gaps["source"] == "cockpit_service"
+    assert len(gaps["kpis"]) >= 1

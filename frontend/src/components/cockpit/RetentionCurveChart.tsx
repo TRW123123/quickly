@@ -101,11 +101,13 @@ function parseCurves(series: unknown[]): { curves: NormalizedCurve[]; xLabels: s
         color: typeof item.color === 'string' && item.color.trim() ? item.color : meta.color,
         points,
         sampleCount:
-          typeof item.count === 'number'
-            ? item.count
-            : typeof item.reels === 'number'
-              ? item.reels
-              : undefined,
+          typeof item.sample_size === 'number'
+            ? item.sample_size
+            : typeof item.count === 'number'
+              ? item.count
+              : typeof item.reels === 'number'
+                ? item.reels
+                : undefined,
       });
     });
 
