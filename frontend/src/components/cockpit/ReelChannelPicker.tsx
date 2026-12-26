@@ -485,15 +485,20 @@ export default function ReelChannelPicker({
     );
   }
 
-  // STAGE 1 + STAGE 2: Channel Cards + Searchable Reel List with 9:16 Mini-Thumbnails
+  // STAGE 1 + STAGE 2: Compact Horizontal Channel Strip + Reel List with 9:16 Mini-Thumbnails
   return (
-    <div className="space-y-4">
-      {/* Stage 1: Channel Cards */}
-      <section className="rounded-2xl border border-slate-200/75 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.03),0_4px_12px_-4px_rgba(15,23,42,0.04)]">
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <h2 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-400">
-            Kanäle
-          </h2>
+    <div className="space-y-3.5">
+      {/* Stage 1: Compact Horizontal Channel Strip (~68px tall cards) */}
+      <section className="rounded-2xl border border-slate-200/75 bg-white py-3 shadow-[0_1px_2px_rgba(15,23,42,0.03),0_4px_12px_-4px_rgba(15,23,42,0.04)]">
+        <div className="mb-2 flex items-center justify-between gap-2 px-3.5">
+          <div className="flex items-center gap-1.5">
+            <h2 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-400">
+              Kanäle
+            </h2>
+            <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500 tabular-nums">
+              {channels.length}
+            </span>
+          </div>
           {selectedBrand !== 'all' && (
             <button
               type="button"
@@ -506,61 +511,60 @@ export default function ReelChannelPicker({
         </div>
 
         {channelsLoading && channels.length === 0 ? (
-          <div className="grid grid-cols-2 gap-2.5">
-            {[0, 1, 2, 3].map((i) => (
-              <div key={i} className="h-[82px] animate-pulse rounded-xl bg-slate-100" />
+          <div className="no-scrollbar flex gap-2 overflow-x-auto px-3.5">
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="h-[68px] w-[156px] shrink-0 animate-pulse rounded-xl bg-slate-100" />
             ))}
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-2.5">
-            {/* "Alle Kanäle" card */}
-            <button
-              type="button"
-              onClick={() => onSelectBrand('all')}
-              aria-pressed={selectedBrand === 'all'}
-              className={`flex min-h-[82px] flex-col justify-between rounded-xl border px-3 py-2.5 text-left transition-all ${
-                selectedBrand === 'all'
-                  ? 'border-indigo-500/80 bg-indigo-50/45 shadow-[0_0_0_1px_rgba(79,70,229,0.18)]'
-                  : 'border-slate-200/80 bg-slate-50/50 active:bg-slate-100/80'
-              }`}
-            >
-              <div className="min-w-0">
-                <div className="truncate text-[13px] font-semibold tracking-tight text-slate-900">
-                  Alle Kanäle
+          <div className="relative">
+            <div className="no-scrollbar flex gap-2 overflow-x-auto px-3.5 pr-8">
+              {/* "Alle Kanäle" compact card */}
+              <button
+                type="button"
+                onClick={() => onSelectBrand('all')}
+                aria-pressed={selectedBrand === 'all'}
+                className={`flex h-[68px] w-[148px] shrink-0 flex-col justify-between rounded-xl border px-3 py-2 text-left transition-all ${
+                  selectedBrand === 'all'
+                    ? 'border-indigo-500/80 bg-indigo-50/55 shadow-[0_0_0_1px_rgba(79,70,229,0.18)]'
+                    : 'border-slate-200/80 bg-slate-50/50 active:bg-slate-100/80'
+                }`}
+              >
+                <div className="flex min-w-0 items-center justify-between gap-1.5">
+                  <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold tracking-tight text-slate-900">
+                    Alle Kanäle
+                  </span>
+                  <span className="shrink-0 text-[10px] font-semibold text-indigo-600 tabular-nums">
+                    {formatPctValue(totalSummary.avg3s)}
+                  </span>
                 </div>
-                <div className="mt-0.5 truncate text-[11px] text-slate-400">
-                  {channels.length} {channels.length === 1 ? 'Kanal' : 'Kanäle'}
+                <div className="flex items-baseline justify-between gap-1 text-[11px] tabular-nums">
+                  <span className="font-semibold text-slate-700">
+                    {formatInt(totalSummary.totalReels)} Reels
+                  </span>
+                  <span className="truncate text-slate-500">
+                    {formatCompactCount(totalSummary.totalViews)}
+                  </span>
                 </div>
-              </div>
-              <div className="mt-2.5 flex items-baseline justify-between gap-1 text-[11px] tabular-nums">
-                <span className="font-semibold text-slate-700">
-                  {formatInt(totalSummary.totalReels)} Reels
-                </span>
-                <span className="truncate text-slate-500">
-                  {formatCompactCount(totalSummary.totalViews)} ·{' '}
-                  {formatPctValue(totalSummary.avg3s)}
-                </span>
-              </div>
-            </button>
+              </button>
 
-            {channels.map((ch) => {
-              const active = selectedBrand === ch.brand;
-              const chPlatforms = dedupePlatforms(ch.platforms);
-              return (
-                <button
-                  key={ch.brand}
-                  type="button"
-                  onClick={() => onSelectBrand(ch.brand)}
-                  aria-pressed={active}
-                  className={`flex min-h-[82px] flex-col justify-between rounded-xl border px-3 py-2.5 text-left transition-all ${
-                    active
-                      ? 'border-indigo-500/80 bg-indigo-50/45 shadow-[0_0_0_1px_rgba(79,70,229,0.18)]'
-                      : 'border-slate-200/80 bg-white active:bg-slate-50'
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="truncate text-[13px] font-semibold tracking-tight text-slate-900">
+              {channels.map((ch) => {
+                const active = selectedBrand === ch.brand;
+                const chPlatforms = dedupePlatforms(ch.platforms);
+                return (
+                  <button
+                    key={ch.brand}
+                    type="button"
+                    onClick={() => onSelectBrand(ch.brand)}
+                    aria-pressed={active}
+                    className={`flex h-[68px] w-[168px] shrink-0 flex-col justify-between rounded-xl border px-3 py-2 text-left transition-all ${
+                      active
+                        ? 'border-indigo-500/80 bg-indigo-50/55 shadow-[0_0_0_1px_rgba(79,70,229,0.18)]'
+                        : 'border-slate-200/80 bg-white active:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center justify-between gap-1.5">
+                      <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold tracking-tight text-slate-900">
                         {ch.handle || ch.label}
                       </span>
                       {chPlatforms.length > 0 && (
@@ -579,30 +583,26 @@ export default function ReelChannelPicker({
                         </span>
                       )}
                     </div>
-                    <div className="mt-0.5 flex items-center justify-between gap-1">
-                      <span className="truncate text-[11px] text-slate-400">{ch.label}</span>
-                      {ch.curves_count > 0 && (
-                        <span
-                          className="shrink-0 text-[10px] font-medium text-emerald-700 tabular-nums"
-                          title={`${ch.curves_count} Haltekurven`}
-                        >
-                          {ch.curves_count} Kurven
-                        </span>
-                      )}
-                    </div>
-                  </div>
 
-                  <div className="mt-2.5 flex items-baseline justify-between gap-1 text-[11px] tabular-nums">
-                    <span className="font-semibold text-slate-700">
-                      {formatInt(ch.reels_count)} Reels
-                    </span>
-                    <span className="truncate text-slate-500">
-                      {formatCompactCount(ch.total_views)} · {formatPctValue(ch.avg_ret_3s_pct)}
-                    </span>
-                  </div>
-                </button>
-              );
-            })}
+                    <div className="flex items-baseline justify-between gap-1.5 text-[11px] tabular-nums">
+                      <span className="shrink-0 font-semibold text-slate-700">
+                        {formatInt(ch.reels_count)} Reels
+                      </span>
+                      <span className="min-w-0 truncate text-slate-500">
+                        {formatCompactCount(ch.total_views)}
+                        {ch.avg_ret_3s_pct !== null && ch.avg_ret_3s_pct !== undefined
+                          ? ` · ${formatPctValue(ch.avg_ret_3s_pct)}`
+                          : ''}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+            <div
+              className="pointer-events-none absolute inset-y-0 right-0 w-7 bg-gradient-to-l from-white via-white/85 to-transparent"
+              aria-hidden="true"
+            />
           </div>
         )}
       </section>

@@ -1012,3 +1012,102 @@ async def test_funnels_splits_ki_automatisieren_and_ki_karte_utm_clicks(session,
     kpis = {k["key"]: k["value"] for k in data["kpis"]}
     assert kpis["utm_clicks_total"] == sum(r["total"] for r in utm_rows.values())
     assert kpis["utm_clicks_total"] == 35 + 20 + 41 + 80 + 15
+
+
+# ── 14. Regression tests: Cache-Control, brand dedupe & 3s cap, SEO funnel ───
+
+def test_index_and_spa_fallback_send_no_store_cache_control(tmp_path, monkeypatch):
+    import app.main as main_mod
+
+    dist_dir = tmp_path / "frontend" / "dist"
+    dist_dir.mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<!doctype html><html></html>", encoding="utf-8")
+    monkeypatch.setattr(main_mod, "BASE_DIR", tmp_path)
+
+    client = TestClient(app)
+    for route in ("/", "/m/heute", "/m/zahlen"):
+        resp = client.get(route)
+        assert resp.status_code == 200
+        cc = resp.headers.get("cache-control", "")
+        assert "no-cache" in cc and "no-store" in cc and "must-revalidate" in cc
+
+
+@pytest.mark.asyncio
+async def test_retention_channels_dedupe_kiauto_aliases_and_cap_ret_3s_at_100(session, monkeypatch):
+    today_s = FIXED_TODAY.isoformat()
+
+    async def _fake_cockpit_table(_db, _sql, _params=None):
+        return [
+            {
+                "piece_key": "KIA-001",
+                "brand": "ki-automatisieren",
+                "platform": "yt",
+                "views": 10000,
+                "ret_3s_pct": 124.5,
+                "curve_20": [125.0] * 20,
+                "published_at": today_s,
+                "window_label": "latest",
+                "measured_at": f"{today_s}T12:00:00Z",
+            },
+            {
+                "piece_key": "KIA-002",
+                "brand": "ki_automatisieren",
+                "platform": "ig",
+                "views": 5000,
+                "ret_3s_pct": 64.0,
+                "curve_20": [64.0] * 20,
+                "published_at": today_s,
+                "window_label": "latest",
+                "measured_at": f"{today_s}T12:00:00Z",
+            },
+            {
+                "piece_key": "KIA-003",
+                "brand": "kiauto",
+                "platform": "tt",
+                "views": 2000,
+                "ret_3s_pct": 70.0,
+                "curve_20": [70.0] * 20,
+                "published_at": today_s,
+                "window_label": "latest",
+                "measured_at": f"{today_s}T12:00:00Z",
+            },
+        ]
+
+    monkeypatch.setattr(svc, "_query_cockpit_table", _fake_cockpit_table)
+    app.dependency_overrides[get_current_user] = lambda: USER
+
+    async def _override_db():
+        yield session
+
+    app.dependency_overrides[get_db] = _override_db
+    client = TestClient(app)
+
+    resp = client.get("/api/mobile/hub/retention/channels?period=30d")
+    assert resp.status_code == 200
+    channels = resp.json()["channels"]
+    assert len(channels) == 1
+    assert channels[0]["brand"] == "kiauto"
+    assert channels[0]["handle"] == "@ki_automatisieren"
+    assert channels[0]["reels_count"] == 3
+    assert channels[0]["total_views"] == 17000
+    assert channels[0]["avg_ret_3s_pct"] <= 100.0
+
+
+@pytest.mark.asyncio
+async def test_seo_funnel_starts_at_impressions_not_indexed(session, monkeypatch):
+    _patch_httpx(monkeypatch, _mock_supabase_handler())
+    app.dependency_overrides[get_current_user] = lambda: USER
+
+    async def _override_db():
+        yield session
+
+    app.dependency_overrides[get_db] = _override_db
+    client = TestClient(app)
+
+    resp = client.get("/api/mobile/hub/seo?period=30d")
+    assert resp.status_code == 200
+    stages = resp.json()["funnel"]["stages"]
+    assert [s["key"] for s in stages] == ["impressions", "clicks", "geo_citations"]
+    assert stages[0]["rate_pct"] == 100.0
+    assert stages[1]["parent"] == "impressions"
+

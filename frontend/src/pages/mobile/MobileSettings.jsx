@@ -163,7 +163,7 @@ export default function MobileSettings() {
                         type="button"
                         disabled={busy || needsInstall}
                         onClick={() => run(() => enablePush(cfg.public_key), 'Push eingeschaltet.')}
-                        className="mobile-press min-h-[44px] rounded-xl bg-indigo-600 px-4 text-[14px] font-semibold text-white active:bg-indigo-700 disabled:opacity-40"
+                        className="mobile-press min-h-[44px] rounded-xl bg-indigo-600 px-4 text-[14px] font-semibold text-white shadow-sm active:bg-indigo-700 disabled:bg-indigo-600/85 disabled:text-white/95"
                       >
                         Push einschalten
                       </button>

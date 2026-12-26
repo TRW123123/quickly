@@ -21,6 +21,10 @@ const TABS = [
 
 const STAGE_LABELS = {
   new: 'Neu',
+  hot: 'Heiß',
+  warm: 'Warm',
+  cold: 'Kalt',
+  meeting: 'Meeting',
   qualifying: 'Qualifizierung',
   diagnosed: 'Diagnose',
   offer_sent: 'Angebot raus',
@@ -32,6 +36,31 @@ const STAGE_LABELS = {
   abgelehnt: 'Abgelehnt',
   bezahlt: 'Bezahlt',
 };
+
+const STAGE_TONES = {
+  hot: { dot: 'bg-rose-500', text: 'text-rose-700' },
+  warm: { dot: 'bg-amber-500', text: 'text-amber-700' },
+  qualifying: { dot: 'bg-amber-500', text: 'text-amber-700' },
+  diagnosed: { dot: 'bg-amber-500', text: 'text-amber-700' },
+  versendet: { dot: 'bg-amber-500', text: 'text-amber-700' },
+  meeting: { dot: 'bg-emerald-500', text: 'text-emerald-700' },
+  won: { dot: 'bg-emerald-500', text: 'text-emerald-700' },
+  angenommen: { dot: 'bg-emerald-500', text: 'text-emerald-700' },
+  bezahlt: { dot: 'bg-emerald-500', text: 'text-emerald-700' },
+  lost: { dot: 'bg-slate-400', text: 'text-slate-500' },
+  abgelehnt: { dot: 'bg-slate-400', text: 'text-slate-500' },
+  cold: { dot: 'bg-slate-400', text: 'text-slate-500' },
+  offer_sent: { dot: 'bg-indigo-500', text: 'text-indigo-700' },
+  negotiation: { dot: 'bg-indigo-500', text: 'text-indigo-700' },
+  new: { dot: 'bg-indigo-500', text: 'text-indigo-700' },
+};
+
+function getStageTone(stage, isOverdue) {
+  const key = String(stage || '').toLowerCase().trim();
+  if (STAGE_TONES[key]) return STAGE_TONES[key];
+  if (isOverdue) return { dot: 'bg-rose-500', text: 'text-rose-700' };
+  return { dot: 'bg-slate-400', text: 'text-slate-600' };
+}
 
 const ENTITY_LABELS = {
   contact: 'Kontakt',
@@ -269,6 +298,15 @@ export default function MobileCrm() {
               if (item.status && item.status !== item.stage) metaParts.push(labelStage(item.status));
               if (item.channel) metaParts.push(item.channel);
 
+              const stageTone = getStageTone(item.stage, duePast);
+              const showSubtitle = Boolean(
+                item.subtitle &&
+                  (!item.title ||
+                    !String(item.title)
+                      .toLowerCase()
+                      .includes(String(item.subtitle).trim().toLowerCase()))
+              );
+
               return (
                 <li
                   key={`${item.entity_type}-${item.id}`}
@@ -280,7 +318,7 @@ export default function MobileCrm() {
                       <div className="truncate text-[15.5px] font-semibold leading-snug tracking-[-0.01em] text-slate-950">
                         {item.title || 'Ohne Namen'}
                       </div>
-                      {item.subtitle && (
+                      {showSubtitle && (
                         <div className="mt-0.5 truncate text-[12.5px] text-slate-500">
                           {item.subtitle}
                         </div>
@@ -293,12 +331,12 @@ export default function MobileCrm() {
                     )}
                   </div>
 
-                  {/* Calm Metadata + Priority Due Date (no pill soup) */}
+                  {/* Calm Metadata + Priority Due Date (semantic stage tones) */}
                   <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[12px]">
                     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-500">
                       {item.stage && (
-                        <span className="inline-flex items-center gap-1.5 font-semibold text-indigo-700">
-                          <span className="h-1.5 w-1.5 rounded-full bg-indigo-500" aria-hidden="true" />
+                        <span className={`inline-flex items-center gap-1.5 font-semibold ${stageTone.text}`}>
+                          <span className={`h-1.5 w-1.5 rounded-full ${stageTone.dot}`} aria-hidden="true" />
                           <span>{labelStage(item.stage)}</span>
                         </span>
                       )}

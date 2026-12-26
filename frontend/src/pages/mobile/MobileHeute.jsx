@@ -159,7 +159,11 @@ export default function MobileHeute() {
                   <div className="text-[38px] font-semibold leading-none tracking-[-0.03em] text-white tabular-nums">
                     {formatEur(revenue.total_eur)}
                   </div>
-                  <div className="mt-2.5 flex items-center gap-2 text-[13px] font-medium text-emerald-400 tabular-nums">
+                  <div
+                    className={`mt-2.5 flex items-center gap-2 text-[13px] font-medium tabular-nums ${
+                      Number(revenue.eur_30d) > 0 ? 'text-emerald-400' : 'text-slate-400'
+                    }`}
+                  >
                     <span>30 Tage: {formatEur(revenue.eur_30d)}</span>
                   </div>
                 </div>
@@ -276,7 +280,14 @@ export default function MobileHeute() {
                   <p className="mt-0.5 truncate text-[12.5px] text-slate-500 tabular-nums">
                     {crm.available ? (
                       <>
-                        {formatInt(crm.open_tasks_count)} offene Aufgaben
+                        {crm.overdue_count > 0
+                          ? `${formatInt(crm.overdue_count)} überfällige Follow-ups`
+                          : crm.open_tasks_count > 0
+                            ? `${formatInt(crm.open_tasks_count)} offene Aufgaben`
+                            : 'Alles im Plan'}
+                        {crm.overdue_count > 0 && crm.open_tasks_count > 0 && (
+                          <span> · {formatInt(crm.open_tasks_count)} Aufgaben</span>
+                        )}
                         {crm.today_count > 0 && (
                           <span className="font-medium text-amber-700">
                             {' '}· +{formatInt(crm.today_count)} heute

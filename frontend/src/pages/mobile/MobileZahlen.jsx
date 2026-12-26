@@ -19,18 +19,70 @@ import {
   RetentionCurveChart,
   VisualFunnelCard,
 } from '../../components/cockpit';
+import { formatKpiValue } from '../../components/cockpit/KpiStrip';
 import { MobileHeader } from './MobileShell';
 import KikarteFunnelSvg from './KikarteFunnelSvg';
 import { formatEur, formatInt, formatShortDate } from './mobileFormat';
 import { MOBILE_CACHE_KEYS, fetchCached, getCached, isFresh } from './mobileCache';
 
 const AREAS = [
-  { id: 'outreach', label: 'Outreach', breakdownTitle: 'Kanäle & Kampagnen' },
-  { id: 'seo', label: 'SEO', breakdownTitle: 'Domains & Sichtbarkeit' },
-  { id: 'retention', label: 'Retention', breakdownTitle: 'Reels & Haltewerte' },
-  { id: 'funnels', label: 'Funnels', breakdownTitle: 'Funnel-Aufschlüsselung' },
-  { id: 'crm_revenue', label: 'CRM & Umsatz', breakdownTitle: 'Segmente & Umsatz' },
+  { id: 'outreach', label: 'Outreach', breakdownTitle: 'Kanäle & Kampagnen', accentDot: 'bg-indigo-400' },
+  { id: 'seo', label: 'SEO', breakdownTitle: 'Domains & Sichtbarkeit', accentDot: 'bg-emerald-400' },
+  { id: 'retention', label: 'Retention', breakdownTitle: 'Reels & Haltewerte', accentDot: 'bg-violet-400' },
+  { id: 'funnels', label: 'Funnels', breakdownTitle: 'Funnel-Aufschlüsselung', accentDot: 'bg-sky-400' },
+  { id: 'crm_revenue', label: 'CRM', breakdownTitle: 'Segmente & Umsatz', accentDot: 'bg-emerald-400' },
 ];
+
+const HERO_LAYOUT = {
+  outreach: {
+    eyebrow: 'Outreach · Versand',
+    primaryKey: 'sent',
+    subKeys: [
+      { key: 'reply_rate', label: 'Antwortquote' },
+      { key: 'bounce_rate', label: 'Bounce-Rate' },
+    ],
+    gridKeys: ['positive_replies', 'auto_paused_inboxes'],
+  },
+  seo: {
+    eyebrow: 'SEO & GEO · Suche',
+    primaryKey: 'clicks',
+    subKeys: [
+      { key: 'impressions', label: 'Impressionen' },
+      { key: 'ctr', label: 'CTR' },
+      { key: 'avg_position', label: 'Ø Position' },
+    ],
+    gridKeys: ['geo_citations', 'pages_built'],
+  },
+  retention: {
+    eyebrow: 'Retention · Reichweite',
+    primaryKey: 'views',
+    subKeys: [
+      { key: 'ret_3s_pct', label: 'Ø 3s-Hold' },
+      { key: 'ret_50_pct', label: 'Ø 50%-Hold' },
+      { key: 'pieces_count', label: 'Reels' },
+    ],
+    gridKeys: ['completion_rate', 'avg_watch_s'],
+  },
+  funnels: {
+    eyebrow: 'ki.karte · Trichter',
+    primaryKey: 'kikarte_views',
+    subKeys: [
+      { key: 'kikarte_pdfs', label: 'PDFs' },
+      { key: 'kikarte_hot', label: 'Heiß / CRM' },
+    ],
+    gridKeys: ['pf_visits', 'pf_uploaders_corrected', 'pf_buyers', 'utm_clicks_total'],
+  },
+  crm_revenue: {
+    eyebrow: 'CRM & Umsatz',
+    primaryKey: 'paid_revenue_eur',
+    subKeys: [
+      { key: 'angebote_eur', label: 'Angebote' },
+      { key: 'open_deals_eur', label: 'Offene Deals' },
+      { key: 'due_followups', label: 'Fällig' },
+    ],
+    gridKeys: ['warm_hot_contacts', 'app_downloads'],
+  },
+};
 
 const VALID_AREAS = new Set(AREAS.map((a) => a.id));
 
@@ -103,30 +155,131 @@ function extractValuesFromBreakdown(rows, keys) {
 function FilterPillRow({ label, options, value, onChange }) {
   if (!options || options.length <= 1) return null;
   return (
-    <div
-      className="no-scrollbar flex items-center gap-1.5 overflow-x-auto border-t border-slate-100 px-4 py-2"
-      role="group"
-      aria-label={label}
-    >
-      {options.map((opt) => {
-        const active = value === opt.id;
-        return (
-          <button
-            key={opt.id}
-            type="button"
-            onClick={() => onChange(opt.id)}
-            aria-pressed={active}
-            className={`min-h-[32px] shrink-0 rounded-lg border px-2.5 text-[11.5px] font-medium transition-colors ${
-              active
-                ? 'border-indigo-500/40 bg-indigo-50/80 font-semibold text-indigo-700'
-                : 'border-transparent bg-transparent text-slate-500 active:bg-slate-100'
-            }`}
-          >
-            {opt.label}
-          </button>
-        );
-      })}
+    <div className="relative border-t border-slate-900/[0.05]">
+      <div
+        className="no-scrollbar flex items-center gap-1.5 overflow-x-auto px-4 py-1.5 pr-8"
+        role="group"
+        aria-label={label}
+      >
+        {options.map((opt) => {
+          const active = value === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => onChange(opt.id)}
+              aria-pressed={active}
+              className={`min-h-[30px] shrink-0 rounded-lg border px-2.5 text-[11.5px] font-medium transition-colors ${
+                active
+                  ? 'border-indigo-500/40 bg-indigo-50/90 font-semibold text-indigo-700'
+                  : 'border-transparent bg-transparent text-slate-500 active:bg-slate-100'
+              }`}
+            >
+              {opt.label}
+            </button>
+          );
+        })}
+      </div>
+      <div
+        className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-[#F4F5F7] via-[#F4F5F7]/80 to-transparent"
+        aria-hidden="true"
+      />
     </div>
+  );
+}
+
+function CockpitHeroCard({ area, areaMeta, periodShort, kpis, loading }) {
+  const layout = HERO_LAYOUT[area] || HERO_LAYOUT.outreach;
+  const kpiMap = useMemo(() => {
+    const m = new Map();
+    (Array.isArray(kpis) ? kpis : []).forEach((k) => m.set(k.key, k));
+    return m;
+  }, [kpis]);
+
+  const primary = kpiMap.get(layout.primaryKey) || (Array.isArray(kpis) ? kpis[0] : null);
+  const subs = layout.subKeys
+    .map((s) => {
+      const found = kpiMap.get(s.key);
+      return found ? { ...found, displayLabel: s.label } : null;
+    })
+    .filter(Boolean);
+
+  const deltaNum = primary?.delta_pct;
+  const hasDelta = deltaNum !== null && deltaNum !== undefined && Number.isFinite(deltaNum);
+  const deltaPositive = primary?.unit === 'pos' ? deltaNum < 0 : deltaNum > 0;
+
+  return (
+    <section
+      aria-label={layout.eyebrow}
+      className="relative overflow-hidden rounded-[22px] bg-[#0B0F19] px-4 py-4 text-white ring-1 ring-white/[0.08]"
+      style={{ boxShadow: 'var(--m-shadow-hero)' }}
+    >
+      <div
+        className="pointer-events-none absolute -right-12 -top-14 h-36 w-36 rounded-full bg-indigo-400/[0.10] blur-3xl"
+        aria-hidden="true"
+      />
+      <div className="relative flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span className={`h-1.5 w-1.5 rounded-full ${areaMeta.accentDot || 'bg-emerald-400'}`} aria-hidden="true" />
+          <h2 className="text-[12px] font-medium text-slate-400">{layout.eyebrow}</h2>
+        </div>
+        <span className="rounded-md bg-white/[0.07] px-2 py-0.5 text-[10.5px] font-semibold text-slate-300 tabular-nums">
+          {periodShort}
+        </span>
+      </div>
+
+      {loading && !primary ? (
+        <div className="mt-3 space-y-2.5">
+          <div className="h-8 w-32 animate-pulse rounded-lg bg-white/10" />
+          <div className="h-4 w-48 animate-pulse rounded bg-white/[0.06]" />
+        </div>
+      ) : (
+        <>
+          <div className="relative mt-2 flex items-baseline gap-2.5">
+            <span className="text-[32px] font-semibold leading-none tracking-[-0.03em] text-white tabular-nums">
+              {primary ? formatKpiValue(primary.value, primary.unit) : '—'}
+            </span>
+            {primary && (
+              <span className="truncate text-[12px] font-medium text-slate-400">
+                {primary.label}
+              </span>
+            )}
+            {hasDelta && Math.abs(deltaNum) >= 0.05 && (
+              <span
+                className={`ml-auto shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold tabular-nums ${
+                  deltaPositive
+                    ? 'bg-emerald-400/15 text-emerald-300'
+                    : 'bg-rose-400/15 text-rose-300'
+                }`}
+              >
+                {deltaNum > 0 ? '+' : '−'}
+                {Math.abs(deltaNum) < 10
+                  ? Math.abs(deltaNum).toFixed(1).replace('.', ',')
+                  : Math.round(Math.abs(deltaNum))}{' '}
+                %
+              </span>
+            )}
+          </div>
+
+          {subs.length > 0 && (
+            <div
+              className={`relative mt-3.5 grid gap-3 border-t border-white/[0.08] pt-3 ${
+                subs.length === 2 ? 'grid-cols-2' : 'grid-cols-3'
+              }`}
+            >
+              {subs.map((s) => (
+                <div key={s.key} className="min-w-0">
+                  <div className="truncate text-[10.5px] text-slate-400">{s.displayLabel}</div>
+                  <div className="mt-0.5 truncate text-[14.5px] font-semibold text-white tabular-nums">
+                    {formatKpiValue(s.value, s.unit)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </section>
   );
 }
 
@@ -489,6 +642,15 @@ export default function MobileZahlen() {
 
   const areaGaps = Array.isArray(data?.gaps) ? data.gaps : [];
 
+  const gridKpis = useMemo(() => {
+    const all = Array.isArray(data?.kpis) ? data.kpis : [];
+    const layout = HERO_LAYOUT[area];
+    if (!layout || all.length === 0) return all;
+    const byKey = new Map(all.map((k) => [k.key, k]));
+    const picked = layout.gridKeys.map((k) => byKey.get(k)).filter(Boolean);
+    return picked.length > 0 ? picked : all.slice(1);
+  }, [area, data?.kpis]);
+
   return (
     <div className="pb-8">
       <MobileHeader
@@ -506,64 +668,55 @@ export default function MobileZahlen() {
         }}
         refreshing={loading}
       >
-        {/* Clean Area Navigation Track */}
-        <div className="px-4 pb-2.5">
-          <div
-            className="no-scrollbar flex items-center gap-1 overflow-x-auto rounded-xl border border-slate-200/70 bg-slate-100/85 p-1"
-            role="tablist"
-            aria-label="Cockpit-Bereich wählen"
-          >
-            {AREAS.map((a) => {
-              const active = area === a.id;
-              return (
-                <button
-                  key={a.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => handleSelectArea(a.id)}
-                  className={`min-h-[38px] shrink-0 rounded-lg px-3.5 text-xs transition-all ${
-                    active
-                      ? 'bg-white font-semibold text-slate-950 shadow-[0_1px_2px_rgba(15,23,42,0.08),0_0_0_1px_rgba(15,23,42,0.04)]'
-                      : 'font-medium text-slate-500 active:text-slate-800'
-                  }`}
-                >
-                  {a.label}
-                </button>
-              );
-            })}
+        {/* Row 1: Compact Area Bar with soft right fade + compact Period Select */}
+        <div className="mx-auto flex max-w-xl items-center gap-2 px-4 pb-2">
+          <div className="relative min-w-0 flex-1">
+            <div
+              className="no-scrollbar flex items-center gap-1 overflow-x-auto rounded-xl border border-slate-200/70 bg-slate-100/85 p-0.5 pr-6"
+              role="tablist"
+              aria-label="Cockpit-Bereich wählen"
+            >
+              {AREAS.map((a) => {
+                const active = area === a.id;
+                return (
+                  <button
+                    key={a.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => handleSelectArea(a.id)}
+                    className={`min-h-[34px] shrink-0 rounded-[9px] px-2.5 text-[12px] transition-all ${
+                      active
+                        ? 'bg-white font-semibold text-slate-950 shadow-[0_1px_2px_rgba(15,23,42,0.08),0_0_0_1px_rgba(15,23,42,0.04)]'
+                        : 'font-medium text-slate-500 active:text-slate-800'
+                    }`}
+                  >
+                    {a.label}
+                  </button>
+                );
+              })}
+            </div>
+            <div
+              className="pointer-events-none absolute inset-y-0.5 right-0.5 w-6 rounded-r-[10px] bg-gradient-to-l from-slate-100 via-slate-100/85 to-transparent"
+              aria-hidden="true"
+            />
           </div>
-        </div>
 
-        {/* Period Segmented Control: 7T | 14T | 30T | 90T | Alle */}
-        <div className="px-4 pb-2.5">
-          <div
-            className="grid grid-cols-5 gap-0.5 rounded-xl border border-slate-200/60 bg-slate-100/70 p-0.5"
-            role="group"
+          <select
             aria-label="Zeitraum wählen"
+            value={period}
+            onChange={(e) => setPeriod(e.target.value)}
+            className="min-h-[38px] w-auto shrink-0 rounded-xl border border-slate-200/80 bg-white py-1 pl-2.5 pr-7 text-[12px] font-semibold text-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] tabular-nums focus:border-indigo-400 focus:outline-none"
           >
-            {PERIODS.map((p) => {
-              const active = period === p.id;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setPeriod(p.id)}
-                  className={`min-h-[34px] rounded-[9px] text-[11.5px] transition-all tabular-nums ${
-                    active
-                      ? 'bg-white font-semibold text-slate-900 shadow-[0_1px_2px_rgba(15,23,42,0.07)]'
-                      : 'font-medium text-slate-500 active:text-slate-800'
-                  }`}
-                >
-                  {p.short}
-                </button>
-              );
-            })}
-          </div>
+            {PERIODS.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.short}
+              </option>
+            ))}
+          </select>
         </div>
 
-        {/* Subordinate Area-Specific Filter Bar */}
+        {/* Row 2 (only when filter options exist): Compact Filter-Pills with soft right fade */}
         {area === 'outreach' && (
           <FilterPillRow
             label="Kanal filtern"
@@ -598,7 +751,7 @@ export default function MobileZahlen() {
         )}
       </MobileHeader>
 
-      <div className="mx-auto max-w-xl space-y-4 px-4 pt-4">
+      <div className="mx-auto max-w-xl space-y-3.5 px-4 pt-3.5">
         {/* Honest Error State + Retry */}
         {error && !data && (
           <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-rose-200/80 bg-white px-4 py-3 text-xs shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
@@ -616,7 +769,18 @@ export default function MobileZahlen() {
           </div>
         )}
 
-        {/* Retention: 2-stage Channel -> Reel Picker + Single-Reel View */}
+        {/* Obsidian Hero Summary Card (hidden during single-reel inspection in Retention tab) */}
+        {!(area === 'retention' && pieceKey) && (
+          <CockpitHeroCard
+            area={area}
+            areaMeta={areaMeta}
+            periodShort={periodMeta.short}
+            kpis={data?.kpis || []}
+            loading={loading && !data}
+          />
+        )}
+
+        {/* Retention: Compact Horizontal Channel Strip -> Reel List with 9:16 Mini-Thumbs above the fold */}
         {area === 'retention' && (
           <ReelChannelPicker
             channels={retentionChannels}
@@ -640,9 +804,9 @@ export default function MobileZahlen() {
           />
         )}
 
-        {/* KPI Strip (hidden during single-reel inspection in Retention tab) */}
+        {/* Even KPI Strip (2 or 4 cards, never an orphan tile) */}
         {!(area === 'retention' && pieceKey) && (
-          <KpiStrip kpis={data?.kpis || []} loading={loading && !data} />
+          <KpiStrip kpis={gridKpis} loading={loading && !data} />
         )}
 
         {/* Visual Funnel Card */}

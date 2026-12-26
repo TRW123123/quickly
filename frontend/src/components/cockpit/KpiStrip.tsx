@@ -6,7 +6,27 @@ interface KpiStripProps {
   loading?: boolean;
 }
 
-function formatKpiValue(value: number | null, unit: CockpitKpiUnit): string {
+const SHORT_KPI_LABELS: Record<string, string> = {
+  auto_paused_inboxes: 'Auto-Pausiert',
+  positive_replies: 'Positiv',
+  warm_hot_contacts: 'Warm / Hot',
+  due_followups: 'Fällig',
+  app_downloads: 'iOS Downloads',
+  pf_uploaders_corrected: 'Uploader (korr.)',
+  pf_visits: 'PF Besuche',
+  pf_buyers: 'PF Käufer',
+  utm_clicks_total: 'UTM-Klicks',
+  paid_revenue_eur: 'Bezahlter Umsatz',
+  angebote_eur: 'Angebote (netto)',
+  open_deals_eur: 'Offene Deals',
+  pieces_count: 'Reels',
+};
+
+function shortKpiLabel(kpi: CockpitKpi): string {
+  return SHORT_KPI_LABELS[kpi.key] || kpi.label;
+}
+
+export function formatKpiValue(value: number | null, unit: CockpitKpiUnit): string {
   if (value === null || value === undefined || !Number.isFinite(value)) {
     return '—';
   }
@@ -52,16 +72,16 @@ function formatDelta(delta: number | null | undefined, unit: CockpitKpiUnit) {
 export default function KpiStrip({ kpis, loading = false }: KpiStripProps) {
   if (loading && (!kpis || kpis.length === 0)) {
     return (
-      <div className="grid grid-cols-2 gap-3" aria-busy="true">
-        {[0, 1, 2, 3].map((idx) => (
+      <div className="grid grid-cols-2 gap-2.5" aria-busy="true">
+        {[0, 1].map((idx) => (
           <div
             key={idx}
-            className="flex min-h-[92px] flex-col justify-between rounded-2xl border border-slate-200/75 bg-white px-4 py-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03),0_4px_12px_-4px_rgba(15,23,42,0.04)]"
+            className="flex min-h-[76px] flex-col justify-between rounded-2xl border border-slate-200/75 bg-white px-3.5 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.03),0_4px_12px_-4px_rgba(15,23,42,0.04)]"
           >
-            <div className="h-3 w-20 animate-pulse rounded bg-slate-100" />
+            <div className="h-2.5 w-20 animate-pulse rounded bg-slate-100" />
             <div className="flex items-baseline justify-between gap-2">
-              <div className="h-7 w-16 animate-pulse rounded-md bg-slate-200/80" />
-              <div className="h-4 w-11 animate-pulse rounded-full bg-slate-100" />
+              <div className="h-6 w-16 animate-pulse rounded-md bg-slate-200/80" />
+              <div className="h-4 w-10 animate-pulse rounded-full bg-slate-100" />
             </div>
           </div>
         ))}
@@ -73,25 +93,30 @@ export default function KpiStrip({ kpis, loading = false }: KpiStripProps) {
     return null;
   }
 
+  const hasTrailingOdd = kpis.length > 1 && kpis.length % 2 === 1;
+
   return (
-    <div className="grid grid-cols-2 gap-3" role="list" aria-label="Kennzahlen">
-      {kpis.map((kpi) => {
+    <div className="grid grid-cols-2 gap-2.5" role="list" aria-label="Kennzahlen">
+      {kpis.map((kpi, idx) => {
         const delta = formatDelta(kpi.delta_pct, kpi.unit);
         const valueText = formatKpiValue(kpi.value, kpi.unit);
         const isMissing = kpi.value === null || kpi.value === undefined;
+        const spanFull = hasTrailingOdd && idx === kpis.length - 1;
 
         return (
           <div
             key={kpi.key}
             role="listitem"
-            className="flex min-h-[92px] min-w-0 flex-col justify-between rounded-2xl border border-slate-200/75 bg-gradient-to-b from-white to-slate-50/35 px-4 py-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_1px_2px_rgba(15,23,42,0.03),0_4px_12px_-4px_rgba(15,23,42,0.04)]"
+            className={`flex min-h-[76px] min-w-0 flex-col justify-between rounded-2xl border border-slate-200/75 bg-gradient-to-b from-white to-slate-50/35 px-3.5 py-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.9),0_1px_2px_rgba(15,23,42,0.03),0_4px_12px_-4px_rgba(15,23,42,0.04)] ${
+              spanFull ? 'col-span-2' : ''
+            }`}
           >
-            <div className="truncate text-[10.5px] font-semibold uppercase tracking-[0.07em] text-slate-400">
-              {kpi.label}
+            <div className="truncate text-[10.5px] font-semibold uppercase tracking-[0.06em] text-slate-400">
+              {shortKpiLabel(kpi)}
             </div>
-            <div className="mt-2.5 flex items-baseline justify-between gap-1.5">
+            <div className="mt-2 flex items-baseline justify-between gap-1.5">
               <span
-                className={`truncate text-[22px] font-bold leading-none tracking-[-0.025em] tabular-nums ${
+                className={`truncate text-[21px] font-bold leading-none tracking-[-0.025em] tabular-nums ${
                   isMissing ? 'text-slate-300' : 'text-slate-950'
                 }`}
               >

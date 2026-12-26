@@ -100,6 +100,39 @@ _TRACKED_SITES = (
 _KIKARTE_UTM_TOKENS = ("kikarte", "ki-karte", "ki.karte", "ki_karte", "karte")
 _KIKARTE_PATH_PREFIXES = ("/karte", "/einrichten", "/bauplan")
 
+_BRAND_ALIASES: dict[str, str] = {
+    "ki-automatisieren": "kiauto",
+    "ki_automatisieren": "kiauto",
+    "ki automatisieren": "kiauto",
+    "kiauto": "kiauto",
+    "ki.karte": "kikarte",
+    "ki-karte": "kikarte",
+    "ki_karte": "kikarte",
+    "kikarte": "kikarte",
+    "seo_geo": "seogeo",
+    "seo-geo": "seogeo",
+    "seogeo": "seogeo",
+    "profilfoto-ki": "profilfoto",
+    "profilfoto_ki": "profilfoto",
+    "autohaus-video": "autohaus",
+    "autohaus_video": "autohaus",
+}
+
+
+def _normalize_brand(brand: Any) -> str:
+    b = str(brand or "").strip().lower()
+    if not b:
+        return "unknown"
+    return _BRAND_ALIASES.get(b, b)
+
+
+def _clamp_pct_100(val: Any) -> Optional[float]:
+    if val is None:
+        return None
+    v = _safe_float(val)
+    return round(max(0.0, min(100.0, v)), 2)
+
+
 _BRAND_META: dict[str, tuple[str, str]] = {
     "profilfoto": ("Profilfoto KI", "@profilfoto_ki"),
     "autohaus": ("Autohaus Video", "@autohaus.video"),
@@ -1351,22 +1384,8 @@ async def get_seo_cockpit(
     ]
 
     funnel_stages = [
-        _stage(
-            "indexed",
-            "Indexierte Seiten",
-            indexed_count,
-            parent=None,
-            missing_reason=None if indexed_count is not None else "Kein GSC-Index-Snapshot geladen",
-        ),
         _stage("impressions", "Impressionen", total_impressions, parent=None),
-        _stage("clicks", "Klicks", total_clicks, parent="impressions", parent_count=total_impressions),
-        _stage(
-            "top10",
-            f"Top-10 (Ø Pos {overall_avg_pos})" if overall_avg_pos is not None else "Top-10 / Ø-Pos",
-            effective_top10,
-            parent="indexed" if indexed_count else None,
-            parent_count=indexed_count,
-        ),
+        _stage("clicks", "GSC Klicks", total_clicks, parent="impressions", parent_count=total_impressions),
         _stage(
             "geo_citations",
             "GEO / KI-Citations",
@@ -1479,7 +1498,7 @@ def _build_thumb_url(brand: str, piece_key: str, yt_id: Optional[str] = None) ->
 
 
 def _brand_meta(brand: str, account_handle: Optional[str] = None) -> tuple[str, str]:
-    b = (brand or "unknown").strip().lower()
+    b = _normalize_brand(brand)
     if b in _BRAND_META:
         return _BRAND_META[b]
     label = b.replace("_", " ").replace("-", " ").title() or "Unbekannt"
@@ -1529,7 +1548,7 @@ async def _load_retention_items(
         _win_rank = {"latest": 5, "28d": 4, "7d": 3, "72h": 2, "24h": 1}
         best_rows: dict[tuple[str, str, str], tuple[int, str, dict[str, Any]]] = {}
         for r in cockpit_rows:
-            b = str(r.get("brand") or "").lower()
+            b = _normalize_brand(r.get("brand"))
             pk = str(r.get("piece_key") or "")
             pl = str(r.get("platform") or "").lower()
             w_rank = _win_rank.get(str(r.get("window_label") or "latest").lower(), 0)
@@ -1540,7 +1559,7 @@ async def _load_retention_items(
                 best_rows[dedup_key] = (w_rank, m_at, r)
 
         for _rank, _mat, r in best_rows.values():
-            b = str(r.get("brand") or "").lower()
+            b = _normalize_brand(r.get("brand"))
             pl = str(r.get("platform") or "").lower()
             pk = str(r.get("piece_key") or "")
             if brand_f != "all" and b != brand_f:
@@ -1571,9 +1590,9 @@ async def _load_retention_items(
                     "comments": _safe_int(r.get("comments")) if r.get("comments") is not None else None,
                     "shares": _safe_int(r.get("shares")) if r.get("shares") is not None else None,
                     "saves": _safe_int(r.get("saves")) if r.get("saves") is not None else None,
-                    "ret_3s_pct": round(_safe_float(ret_3s), 2) if ret_3s is not None else None,
-                    "ret_50_pct": round(_safe_float(ret_50), 2) if ret_50 is not None else None,
-                    "completion_rate": round(_safe_float(comp), 2) if comp is not None else None,
+                    "ret_3s_pct": _clamp_pct_100(ret_3s),
+                    "ret_50_pct": _clamp_pct_100(ret_50),
+                    "completion_rate": _clamp_pct_100(comp),
                     "avg_watch_s": round(_safe_float(r.get("avg_watch_s")), 2)
                     if r.get("avg_watch_s") is not None
                     else None,
@@ -1674,9 +1693,9 @@ async def _load_retention_items(
                             "comments": _safe_int(r.get("comments")) if r.get("comments") is not None else None,
                             "shares": _safe_int(r.get("shares")) if r.get("shares") is not None else None,
                             "saves": _safe_int(r.get("saves")) if r.get("saves") is not None else None,
-                            "ret_3s_pct": round(_safe_float(ret_3s), 2) if ret_3s is not None else None,
-                            "ret_50_pct": round(_safe_float(ret_50), 2) if ret_50 is not None else None,
-                            "completion_rate": round(_safe_float(comp), 2) if comp is not None else None,
+                            "ret_3s_pct": _clamp_pct_100(ret_3s),
+                            "ret_50_pct": _clamp_pct_100(ret_50),
+                            "completion_rate": _clamp_pct_100(comp),
                             "avg_watch_s": round(_safe_float(r.get("avg_watch_s")), 2)
                             if r.get("avg_watch_s") is not None
                             else None,
@@ -1695,7 +1714,7 @@ async def _load_retention_items(
                 yt_res = results[-1]
                 if isinstance(yt_res, list):
                     for r in yt_res:
-                        b_name = str(r.get("channel") or "yt").lower()
+                        b_name = _normalize_brand(r.get("channel") or "yt")
                         if brand_f != "all" and b_name != brand_f:
                             continue
                         pub = _iso_date_only(r.get("measured_at"))
@@ -1714,9 +1733,9 @@ async def _load_retention_items(
                                 "comments": _safe_int(r.get("comments")) if r.get("comments") is not None else None,
                                 "shares": None,
                                 "saves": None,
-                                "ret_3s_pct": curve[1] if len(curve) >= 2 else None,
-                                "ret_50_pct": curve[9] if len(curve) >= 10 else None,
-                                "completion_rate": curve[-1] if len(curve) == 20 else None,
+                                "ret_3s_pct": _clamp_pct_100(curve[1]) if len(curve) >= 2 else None,
+                                "ret_50_pct": _clamp_pct_100(curve[9]) if len(curve) >= 10 else None,
+                                "completion_rate": _clamp_pct_100(curve[-1]) if len(curve) == 20 else None,
                                 "avg_watch_s": round(_safe_float(r.get("avg_view_duration_s")), 2)
                                 if r.get("avg_view_duration_s") is not None
                                 else None,
@@ -1784,7 +1803,7 @@ async def get_retention_channels(
 
     by_brand: dict[str, dict[str, Any]] = {}
     for item in items:
-        b = item["brand"] or "unknown"
+        b = _normalize_brand(item["brand"])
         agg = by_brand.setdefault(
             b,
             {
@@ -1815,7 +1834,7 @@ async def get_retention_channels(
     for b, agg in by_brand.items():
         label, handle = _brand_meta(b, agg["account_handle"])
         avg_ret_3s = (
-            round(agg["ret3_weighted"] / agg["ret3_weight"], 1)
+            min(100.0, round(agg["ret3_weighted"] / agg["ret3_weight"], 1))
             if agg["ret3_weight"] > 0
             else None
         )
@@ -1848,7 +1867,8 @@ async def get_retention_cockpit(
 ) -> dict[str, Any]:
     """Retention cockpit: Views -> 3s-Hold -> 50%-Hold -> Completion -> UTM-Clicks + 20-pt curves."""
     period_key, _days, date_from, _date_to = _resolve_period(period)
-    brand_f = (brand or "all").strip().lower()
+    raw_brand = (brand or "all").strip().lower()
+    brand_f = "all" if raw_brand in ("", "all") else _normalize_brand(raw_brand)
     _plat_aliases = {
         "instagram": "ig",
         "tiktok": "tt",

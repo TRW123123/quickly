@@ -495,6 +495,9 @@ async def pwa_icon(icon_name: str):
     return _pwa_file_response(f"icons/{icon_name}", "image/png", "public, max-age=86400")
 
 
+_NO_STORE_HEADERS = {"Cache-Control": "no-cache, no-store, must-revalidate"}
+
+
 @app.get("/", response_class=FileResponse)
 async def index(request: Request):
     # ── Custom tracking domain guard (same logic as the SPA catch-all) ────
@@ -512,7 +515,10 @@ async def index(request: Request):
             _res = await _db.execute(_select(Inbox).where(Inbox.tracking_domain == host))
             if _res.scalar_one_or_none() is not None:
                 return JSONResponse({"ts": None, "ref": 0}, status_code=200)
-    return FileResponse(str(BASE_DIR / "frontend" / "dist" / "index.html"))
+    return FileResponse(
+        str(BASE_DIR / "frontend" / "dist" / "index.html"),
+        headers=_NO_STORE_HEADERS,
+    )
 
 
 import re as _re
@@ -570,7 +576,10 @@ async def spa(request: Request, full_path: str):
         or request.url.path.startswith("/c/")
     ):
         raise HTTPException(status_code=404)
-    return FileResponse(str(BASE_DIR / "frontend" / "dist" / "index.html"))
+    return FileResponse(
+        str(BASE_DIR / "frontend" / "dist" / "index.html"),
+        headers=_NO_STORE_HEADERS,
+    )
 
 
 def _register_mcp_http_routes() -> None:

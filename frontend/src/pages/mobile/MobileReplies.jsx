@@ -11,17 +11,20 @@ const FILTERS = [
 ];
 
 const CLASSIFICATION_MAP = {
-  interested: { label: 'Interessiert', dot: 'bg-emerald-500', text: 'text-emerald-700' },
-  meeting_request: { label: 'Termin', dot: 'bg-emerald-500', text: 'text-emerald-700' },
-  positive: { label: 'Positiv', dot: 'bg-emerald-500', text: 'text-emerald-700' },
-  referral: { label: 'Weiterleitung', dot: 'bg-indigo-500', text: 'text-indigo-700' },
-  question: { label: 'Rückfrage', dot: 'bg-indigo-500', text: 'text-indigo-700' },
-  not_interested: { label: 'Absage', dot: 'bg-slate-400', text: 'text-slate-500' },
-  unsubscribed: { label: 'Abgemeldet', dot: 'bg-rose-500', text: 'text-rose-700' },
-  bounce: { label: 'Bounce', dot: 'bg-amber-500', text: 'text-amber-700' },
-  out_of_office: { label: 'Abwesenheit', dot: 'bg-amber-500', text: 'text-amber-700' },
-  auto_reply: { label: 'Auto', dot: 'bg-amber-500', text: 'text-amber-700' },
-  wrong_person: { label: 'Falscher Kontakt', dot: 'bg-slate-400', text: 'text-slate-500' },
+  interested: { label: 'Interessiert', dot: 'bg-emerald-500', text: 'text-emerald-700', chip: 'border-emerald-200/80 bg-emerald-50/90 text-emerald-800' },
+  meeting_request: { label: 'Termin', dot: 'bg-emerald-500', text: 'text-emerald-700', chip: 'border-emerald-200/80 bg-emerald-50/90 text-emerald-800' },
+  positive: { label: 'Positiv', dot: 'bg-emerald-500', text: 'text-emerald-700', chip: 'border-emerald-200/80 bg-emerald-50/90 text-emerald-800' },
+  referral: { label: 'Weiterleitung', dot: 'bg-indigo-600', text: 'text-indigo-700', chip: 'border-indigo-200/80 bg-indigo-50/90 text-indigo-800' },
+  question: { label: 'Rückfrage', dot: 'bg-indigo-600', text: 'text-indigo-700', chip: 'border-indigo-200/80 bg-indigo-50/90 text-indigo-800' },
+  unklassifiziert_echt: { label: 'Offen / Neu', dot: 'bg-indigo-600', text: 'text-indigo-700', chip: 'border-indigo-200/80 bg-indigo-50/90 text-indigo-800' },
+  new: { label: 'Offen / Neu', dot: 'bg-indigo-600', text: 'text-indigo-700', chip: 'border-indigo-200/80 bg-indigo-50/90 text-indigo-800' },
+  open: { label: 'Offen / Neu', dot: 'bg-indigo-600', text: 'text-indigo-700', chip: 'border-indigo-200/80 bg-indigo-50/90 text-indigo-800' },
+  not_interested: { label: 'Absage', dot: 'bg-slate-400', text: 'text-slate-500', chip: 'border-slate-200/80 bg-slate-100/80 text-slate-600' },
+  unsubscribed: { label: 'Abgemeldet', dot: 'bg-rose-500', text: 'text-rose-700', chip: 'border-rose-200/80 bg-rose-50/90 text-rose-800' },
+  bounce: { label: 'Bounce', dot: 'bg-amber-500', text: 'text-amber-700', chip: 'border-amber-200/80 bg-amber-50/90 text-amber-800' },
+  out_of_office: { label: 'Abwesenheit', dot: 'bg-amber-500', text: 'text-amber-700', chip: 'border-amber-200/80 bg-amber-50/90 text-amber-800' },
+  auto_reply: { label: 'Auto', dot: 'bg-amber-500', text: 'text-amber-700', chip: 'border-amber-200/80 bg-amber-50/90 text-amber-800' },
+  wrong_person: { label: 'Falscher Kontakt', dot: 'bg-slate-400', text: 'text-slate-500', chip: 'border-slate-200/80 bg-slate-100/80 text-slate-600' },
 };
 
 export function formatWhen(value) {
@@ -36,18 +39,29 @@ export function formatWhen(value) {
     : d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' });
 }
 
-function getClassificationMeta(classification, isPositive) {
+function getClassificationMeta(classification, isPositive, status) {
   if (classification) {
     const key = String(classification).toLowerCase().trim();
     if (CLASSIFICATION_MAP[key]) return CLASSIFICATION_MAP[key];
-    return {
-      label: key.replace(/_/g, ' '),
-      dot: isPositive ? 'bg-emerald-500' : 'bg-slate-400',
-      text: isPositive ? 'text-emerald-700' : 'text-slate-500',
-    };
+    return isPositive
+      ? {
+          label: key.replace(/_/g, ' '),
+          dot: 'bg-emerald-500',
+          text: 'text-emerald-700',
+          chip: 'border-emerald-200/80 bg-emerald-50/90 text-emerald-800',
+        }
+      : {
+          label: key.replace(/_/g, ' '),
+          dot: 'bg-slate-400',
+          text: 'text-slate-600',
+          chip: 'border-slate-200/80 bg-slate-100/80 text-slate-600',
+        };
   }
   if (isPositive) {
-    return { label: 'Positiv', dot: 'bg-emerald-500', text: 'text-emerald-700' };
+    return CLASSIFICATION_MAP.positive;
+  }
+  if (status === 'neu') {
+    return CLASSIFICATION_MAP.new;
   }
   return null;
 }
@@ -211,7 +225,7 @@ export default function MobileReplies() {
         {items && items.length > 0 && (
           <ul className="mobile-card divide-y divide-slate-900/[0.05] overflow-hidden rounded-[20px]">
             {items.map((it) => {
-              const clsMeta = getClassificationMeta(it.classification, it.is_positive);
+              const clsMeta = getClassificationMeta(it.classification, it.is_positive, it.status);
               const isNew = it.status === 'neu';
               const sender = it.from_name || it.company || it.from_email;
 
@@ -226,33 +240,37 @@ export default function MobileReplies() {
                       <div className="flex min-w-0 items-center gap-2">
                         {isNew && (
                           <span
-                            className="h-2 w-2 shrink-0 rounded-full bg-indigo-600"
+                            className={`h-2 w-2 shrink-0 rounded-full ${
+                              it.is_positive ? 'bg-emerald-500' : 'bg-indigo-600'
+                            }`}
                             aria-label="Neu"
                           />
                         )}
                         <span
                           className={`truncate text-[15px] tracking-[-0.01em] ${
-                            isNew ? 'font-semibold text-slate-950' : 'font-medium text-slate-700'
+                            isNew ? 'font-semibold text-slate-950' : 'font-semibold text-slate-800'
                           }`}
                         >
                           {sender}
                         </span>
                       </div>
-                      <span className="shrink-0 text-[12px] text-slate-400 tabular-nums">
+                      <span className="shrink-0 text-[12px] font-medium text-slate-500 tabular-nums">
                         {formatWhen(it.received_at)}
                       </span>
                     </div>
 
-                    {/* Meta row: Campaign · Classification · Note (calm, no pill soup) */}
+                    {/* Meta row: Campaign · Semantic Classification Chip · Note */}
                     {(it.campaign_name || clsMeta || it.has_note) && (
-                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px]">
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]">
                         {it.campaign_name && (
-                          <span className="max-w-[180px] truncate font-medium text-slate-600">
+                          <span className="max-w-[175px] truncate font-medium text-slate-700">
                             {it.campaign_name}
                           </span>
                         )}
                         {clsMeta && (
-                          <span className={`inline-flex items-center gap-1.5 font-medium ${clsMeta.text}`}>
+                          <span
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-none ${clsMeta.chip}`}
+                          >
                             <span className={`h-1.5 w-1.5 rounded-full ${clsMeta.dot}`} aria-hidden="true" />
                             <span>{clsMeta.label}</span>
                           </span>
@@ -264,7 +282,7 @@ export default function MobileReplies() {
                     )}
 
                     {/* Snippet */}
-                    <p className="mt-1.5 line-clamp-2 text-[13.5px] leading-[1.45] text-slate-500">
+                    <p className="mt-1.5 line-clamp-2 text-[13.5px] leading-[1.45] text-slate-600">
                       {it.snippet || it.subject || 'Ohne Vorschau'}
                     </p>
                   </Link>
