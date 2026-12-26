@@ -1,0 +1,2465 @@
+"""Central Cockpit Service Layer (`/api/mobile/hub/*`).
+
+Provides structured, fail-soft analytics payloads for all 5 Cockpit areas
+(`outreach`, `seo`, `retention`, `crm_revenue`, `funnels`) plus consolidated
+`gaps`, adhering to the shared `ki.karte`-style funnel contract.
+
+Resolution strategy per area:
+1. Prefer normalized `cockpit.*` tables in local Postgres (when present and
+   populated by `scripts/cockpit_sync/`).
+2. Automatically fall back live to:
+   - Local `quickly.*` tables (`campaign`, `campaign_lead`, `email_log`,
+     `reply_inbox`, `bounce_event`, `inbox`, `blocklist`, `crm_leads`),
+   - Supabase NanoBanana (`CRM_SUPABASE_URL` + `CRM_SUPABASE_SERVICE_ROLE_KEY`
+     or `CRM_SUPABASE_KEY`),
+   - Supabase `profilfoto-v2` (`PFAPP_SUPABASE_URL` +
+     `PFAPP_SUPABASE_SERVICE_ROLE_KEY` or `PFAPP_SUPABASE_KEY`).
+
+All external calls use `httpx.AsyncClient` with an 8s timeout, short in-memory
+TTL caching, and strict fail-soft handling (never crashes on missing env vars,
+HTTP 402/5xx, or timeouts; never leaks secrets).
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import time
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Literal, Optional
+
+import httpx
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.models import (
+    BlocklistEntry,
+    BounceEvent,
+    Campaign,
+    CampaignLead,
+    CrmLead,
+    EmailLog,
+    Inbox,
+    ReplyInbox,
+)
+
+log = logging.getLogger("quickly.cockpit")
+
+CockpitPeriod = Literal["7d", "14d", "30d", "90d", "all"]
+
+HTTP_TIMEOUT_SECONDS = 8.0
+CACHE_TTL_SECONDS = 120.0
+_ALL_START_DATE = date(2025, 1, 1)
+
+_PLATFORM_MATCHES: dict[str, set[str]] = {
+    "instagram": {"instagram", "ig", "l.instagram.com", "instagram.com"},
+    "tiktok": {"tiktok", "tiktok.com", "vm.tiktok.com"},
+    "facebook": {
+        "facebook",
+        "fb",
+        "facebook.com",
+        "m.facebook.com",
+        "l.facebook.com",
+        "lm.facebook.com",
+    },
+    "youtube": {"youtube", "yt", "youtube.com", "m.youtube.com"},
+}
+
+_NON_UTM_EXCLUDED_SOURCES = frozenset(
+    {
+        "",
+        "unknown",
+        "direct",
+        "google",
+        "bing",
+        "yahoo",
+        "duckduckgo",
+        "ecosia",
+        "yandex",
+        "baidu",
+    }
+)
+
+_TRACKED_SITES = (
+    "profilfoto-ki.de",
+    "ki-automatisieren.de",
+    "autohaus-video.de",
+    "aicarvideo.com",
+)
+
+# ── In-memory TTL cache ──────────────────────────────────────────────────────
+
+_cockpit_cache: dict[str, tuple[float, Any]] = {}
+
+
+def clear_cache() -> None:
+    """Clear all in-memory cockpit service caches."""
+    _cockpit_cache.clear()
+
+
+def _cache_get(key: str, ttl: float = CACHE_TTL_SECONDS) -> tuple[bool, Any]:
+    entry = _cockpit_cache.get(key)
+    if entry is None:
+        return False, None
+    ts, value = entry
+    if time.monotonic() - ts > ttl:
+        _cockpit_cache.pop(key, None)
+        return False, None
+    return True, value
+
+
+def _cache_set(key: str, value: Any) -> None:
+    _cockpit_cache[key] = (time.monotonic(), value)
+
+
+# ── Shared date, math & contract builders ────────────────────────────────────
+
+def _berlin_today() -> date:
+    try:
+        from zoneinfo import ZoneInfo
+
+        return datetime.now(ZoneInfo("Europe/Berlin")).date()
+    except Exception:
+        return datetime.now(timezone(timedelta(hours=1))).date()
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _resolve_period(
+    period: str = "30d",
+    today: Optional[date] = None,
+) -> tuple[str, int, date, date]:
+    """Return ``(period_key, days_count, date_from, date_to)``."""
+    base = today or _berlin_today()
+    p = (period or "30d").strip().lower()
+    if p == "7d":
+        return "7d", 7, base - timedelta(days=6), base
+    if p == "14d":
+        return "14d", 14, base - timedelta(days=13), base
+    if p == "30d":
+        return "30d", 30, base - timedelta(days=29), base
+    if p == "90d":
+        return "90d", 90, base - timedelta(days=89), base
+    if p == "all":
+        days = max(1, (base - _ALL_START_DATE).days + 1)
+        return "all", min(days, 365), _ALL_START_DATE, base
+    return "30d", 30, base - timedelta(days=29), base
+
+
+def _iso_date_only(value: Any) -> Optional[str]:
+    if not value:
+        return None
+    s = str(value).strip()
+    if len(s) >= 10 and s[4] == "-" and s[7] == "-":
+        return s[:10]
+    return None
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    try:
+        return float(val) if val is not None else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    try:
+        return int(float(val)) if val is not None else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _rate_pct(
+    count: Optional[int | float],
+    parent_count: Optional[int | float],
+    *,
+    is_root: bool = False,
+) -> Optional[float]:
+    if count is None:
+        return None
+    if is_root:
+        return 100.0
+    if parent_count is None or parent_count <= 0:
+        return None
+    return round((float(count) / float(parent_count)) * 100.0, 2)
+
+
+def _delta_pct(current: float, previous: float) -> Optional[float]:
+    if previous <= 0:
+        return None
+    return round(((current - previous) / previous) * 100.0, 2)
+
+
+def _kpi(
+    key: str,
+    label: str,
+    value: Optional[int | float],
+    unit: Literal["count", "eur", "pct", "pos", "sec"] = "count",
+    delta_pct: Optional[float] = None,
+) -> dict[str, Any]:
+    return {
+        "key": key,
+        "label": label,
+        "value": value,
+        "unit": unit,
+        "delta_pct": delta_pct,
+    }
+
+
+def _stage(
+    key: str,
+    label: str,
+    count: Optional[int],
+    *,
+    parent: Optional[str] = None,
+    parent_count: Optional[int] = None,
+    missing_reason: Optional[str] = None,
+) -> dict[str, Any]:
+    return {
+        "key": key,
+        "label": label,
+        "count": count,
+        "parent": parent,
+        "rate_pct": _rate_pct(count, parent_count, is_root=(parent is None)),
+        "missing_reason": missing_reason,
+    }
+
+
+def _alert(
+    severity: Literal["warn", "error", "info"],
+    title: str,
+    detail: str,
+) -> dict[str, str]:
+    return {"severity": severity, "title": title, "detail": detail}
+
+
+def _gap(metric: str, reason: str, action: str) -> dict[str, str]:
+    return {"metric": metric, "reason": reason, "action": action}
+
+
+def _sanitize_error(exc: BaseException) -> str:
+    """Concise, secret-free error description."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        if code == 402:
+            return "HTTP 402 (Quota/Billing-Limit)"
+        return f"HTTP {code}"
+    if isinstance(exc, httpx.TimeoutException):
+        return "Timeout (>8s)"
+    if isinstance(exc, httpx.RequestError):
+        return f"Netzwerkfehler ({type(exc).__name__})"
+    msg = str(exc).strip()
+    return msg[:160] if msg else type(exc).__name__
+
+
+def _platform_of(source: str) -> Optional[str]:
+    s = (source or "").strip().lower()
+    if s.startswith("https://"):
+        s = s[8:]
+    elif s.startswith("http://"):
+        s = s[7:]
+    if s.startswith("www."):
+        s = s[4:]
+    for platform, aliases in _PLATFORM_MATCHES.items():
+        if s in aliases:
+            return platform
+    return None
+
+
+def _is_real_social_or_utm(row: dict[str, Any]) -> bool:
+    src = str(row.get("source") or "").strip().lower()
+    if _platform_of(src) is not None:
+        return True
+    utm_src = str(row.get("utm_source") or "").strip().lower()
+    if utm_src and utm_src not in _NON_UTM_EXCLUDED_SOURCES:
+        return True
+    if bool(row.get("is_utm")) and src not in _NON_UTM_EXCLUDED_SOURCES:
+        return True
+    return False
+
+
+def normalize_curve_20(raw: Any) -> list[float]:
+    """Normalize any retention curve (20-pt, 100-pt YT ratio, or dict list) to 20 points (0..100%)."""
+    if not raw:
+        return []
+
+    values: list[float] = []
+    if isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, (int, float)):
+                values.append(float(item))
+            elif isinstance(item, dict):
+                v = (
+                    item.get("audienceWatchRatio")
+                    or item.get("pct")
+                    or item.get("value")
+                    or item.get("y")
+                )
+                if v is not None:
+                    values.append(_safe_float(v))
+    elif isinstance(raw, dict):
+        inner = raw.get("points") or raw.get("curve") or raw.get("audienceWatchRatio")
+        if isinstance(inner, list):
+            return normalize_curve_20(inner)
+        return []
+
+    if not values:
+        return []
+
+    # Detect 0..1 ratio scale (e.g. YouTube audienceWatchRatio) and convert to 0..100%
+    max_val = max(values)
+    if max_val <= 1.5:
+        values = [round(v * 100.0, 2) for v in values]
+
+    # Clamp to reasonable 0..150 range (YT can slightly exceed 100% on rewatches)
+    values = [max(0.0, min(150.0, round(v, 2))) for v in values]
+
+    n = len(values)
+    if n == 20:
+        return values
+    if n == 1:
+        return [values[0]] * 20
+
+    # Linear interpolation to 20 evenly spaced points (0%..100%)
+    out: list[float] = []
+    for i in range(20):
+        pos = (i / 19.0) * (n - 1)
+        lo = int(pos)
+        hi = min(n - 1, lo + 1)
+        frac = pos - lo
+        interp = values[lo] * (1.0 - frac) + values[hi] * frac
+        out.append(round(interp, 2))
+    return out
+
+
+# ── Supabase REST / RPC helpers ──────────────────────────────────────────────
+
+class _SourceNotConfigured(RuntimeError):
+    pass
+
+
+def _supabase_env(prefix: str) -> tuple[str, str]:
+    """Read URL + key, accepting both `*_SERVICE_ROLE_KEY` and legacy `*_KEY`."""
+    url = os.getenv(f"{prefix}_SUPABASE_URL", "").strip().rstrip("/")
+    key = (
+        os.getenv(f"{prefix}_SUPABASE_SERVICE_ROLE_KEY", "").strip()
+        or os.getenv(f"{prefix}_SUPABASE_KEY", "").strip()
+    )
+    if not url or not key:
+        raise _SourceNotConfigured(
+            f"{prefix}_SUPABASE_URL / {prefix}_SUPABASE_SERVICE_ROLE_KEY nicht gesetzt"
+        )
+    return url, key
+
+
+def _make_headers(key: str, *, schema: Optional[str] = None, write: bool = False) -> dict[str, str]:
+    headers = {
+        "apikey": key,
+        "Authorization": f"Bearer {key}",
+        "Accept": "application/json",
+    }
+    if schema:
+        headers["Content-Profile" if write else "Accept-Profile"] = schema
+    if write:
+        headers["Content-Type"] = "application/json"
+    return headers
+
+
+async def _sb_get(
+    client: httpx.AsyncClient,
+    prefix: str,
+    table: str,
+    params: dict[str, str],
+    *,
+    schema: str = "public",
+) -> list[dict[str, Any]]:
+    url, key = _supabase_env(prefix)
+    resp = await client.get(
+        f"{url}/rest/v1/{table}",
+        params=params,
+        headers=_make_headers(key, schema=schema, write=False),
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    return data if isinstance(data, list) else []
+
+
+async def _sb_rpc(
+    client: httpx.AsyncClient,
+    prefix: str,
+    fn_name: str,
+    payload: Optional[dict[str, Any]] = None,
+) -> Any:
+    url, key = _supabase_env(prefix)
+    resp = await client.post(
+        f"{url}/rest/v1/rpc/{fn_name}",
+        json=payload or {},
+        headers=_make_headers(key, schema=None, write=True),
+    )
+    resp.raise_for_status()
+    return resp.json()
+
+
+# ── Local `cockpit.*` schema-first helper ────────────────────────────────────
+
+async def _query_cockpit_table(
+    db: Optional[AsyncSession],
+    sql: str,
+    params: Optional[dict[str, Any]] = None,
+) -> Optional[list[dict[str, Any]]]:
+    """Execute a read-only query against `cockpit.*` inside a savepoint.
+
+    Returns a list of row dicts if the table exists and the query succeeds,
+    or ``None`` if the schema/table does not exist (e.g. SQLite tests or
+    pre-migration Postgres), leaving the outer session clean.
+    """
+    if db is None:
+        return None
+    try:
+        async with db.begin_nested():
+            res = await db.execute(text(sql), params or {})
+            return [dict(r) for r in res.mappings().all()]
+    except Exception:
+        return None
+
+
+# ── 1. OUTREACH ──────────────────────────────────────────────────────────────
+
+async def _fetch_quickly_outreach_live(
+    db: Optional[AsyncSession],
+    date_from: date,
+) -> dict[str, Any]:
+    """Read live campaign, inbox-health, reply, bounce and blocklist metrics from local `quickly.*`."""
+    empty = {
+        "campaigns": [],
+        "daily": [],
+        "auto_paused_inboxes": [],
+        "high_bounce_inboxes": [],
+        "unclassified_replies": 0,
+        "blocklist_count": 0,
+        "totals": {
+            "leads": 0,
+            "sent": 0,
+            "bounced": 0,
+            "delivered": 0,
+            "replied": 0,
+            "positive": 0,
+            "crm_converted": 0,
+        },
+    }
+    if db is None:
+        return empty
+
+    since_dt = datetime.combine(date_from, datetime.min.time())
+
+    campaigns = list((await db.execute(select(Campaign))).scalars().all())
+    inboxes = list((await db.execute(select(Inbox))).scalars().all())
+
+    # Leads per campaign
+    cl_rows = (
+        await db.execute(
+            select(CampaignLead.campaign_id, func.count(CampaignLead.id))
+            .group_by(CampaignLead.campaign_id)
+        )
+    ).all()
+    leads_by_camp = {int(cid): int(cnt) for cid, cnt in cl_rows if cid is not None}
+
+    # Sent emails in period per campaign and per inbox
+    sent_camp_rows = (
+        await db.execute(
+            select(EmailLog.campaign_id, func.count(EmailLog.id))
+            .where(EmailLog.sent_at >= since_dt)
+            .group_by(EmailLog.campaign_id)
+        )
+    ).all()
+    sent_by_camp = {int(cid): int(cnt) for cid, cnt in sent_camp_rows if cid is not None}
+
+    sent_inbox_rows = (
+        await db.execute(
+            select(EmailLog.inbox_id, func.count(EmailLog.id))
+            .where(EmailLog.sent_at >= since_dt)
+            .group_by(EmailLog.inbox_id)
+        )
+    ).all()
+    sent_by_inbox = {int(iid): int(cnt) for iid, cnt in sent_inbox_rows if iid is not None}
+
+    # Daily sent
+    email_logs_period = list(
+        (
+            await db.execute(
+                select(EmailLog.sent_at).where(EmailLog.sent_at >= since_dt)
+            )
+        ).scalars().all()
+    )
+    daily_buckets: dict[str, dict[str, int]] = {}
+    for dt_val in email_logs_period:
+        d = _iso_date_only(dt_val)
+        if d:
+            daily_buckets.setdefault(d, {"sent": 0, "replied": 0, "bounced": 0})
+            daily_buckets[d]["sent"] += 1
+
+    # Bounces in period
+    bounces_period = list(
+        (
+            await db.execute(
+                select(BounceEvent).where(BounceEvent.created_at >= since_dt)
+            )
+        ).scalars().all()
+    )
+    bounces_by_inbox: dict[int, int] = {}
+    for b in bounces_period:
+        if b.inbox_id is not None:
+            bounces_by_inbox[int(b.inbox_id)] = bounces_by_inbox.get(int(b.inbox_id), 0) + 1
+        d = _iso_date_only(b.created_at)
+        if d:
+            daily_buckets.setdefault(d, {"sent": 0, "replied": 0, "bounced": 0})
+            daily_buckets[d]["bounced"] += 1
+
+    total_bounced = len(bounces_period)
+
+    # Replies in period
+    replies_period = list(
+        (
+            await db.execute(
+                select(ReplyInbox).where(
+                    (ReplyInbox.received_at >= since_dt) | (ReplyInbox.created_at >= since_dt)
+                )
+            )
+        ).scalars().all()
+    )
+    replies_by_camp: dict[int, int] = {}
+    positive_by_camp: dict[int, int] = {}
+    for r in replies_period:
+        if r.status == "auto":
+            continue
+        cid = int(r.campaign_id)
+        replies_by_camp[cid] = replies_by_camp.get(cid, 0) + 1
+        if r.is_positive is True:
+            positive_by_camp[cid] = positive_by_camp.get(cid, 0) + 1
+        d = _iso_date_only(r.received_at or r.created_at)
+        if d:
+            daily_buckets.setdefault(d, {"sent": 0, "replied": 0, "bounced": 0})
+            daily_buckets[d]["replied"] += 1
+
+    # All-time unclassified real replies (important operational alert!)
+    unclassified_replies = int(
+        (
+            await db.execute(
+                select(func.count(ReplyInbox.id)).where(
+                    ReplyInbox.status != "auto",
+                    ReplyInbox.status != "erledigt",
+                    (ReplyInbox.classification == "unklassifiziert_echt")
+                    | (ReplyInbox.is_positive.is_(None)),
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
+
+    # CRM leads from Quickly
+    crm_rows = (
+        await db.execute(
+            select(CrmLead.campaign_id, func.count(CrmLead.id)).group_by(CrmLead.campaign_id)
+        )
+    ).all()
+    crm_by_camp = {int(cid): int(cnt) for cid, cnt in crm_rows if cid is not None}
+
+    blocklist_count = int(
+        (await db.execute(select(func.count(BlocklistEntry.id)))).scalar_one() or 0
+    )
+
+    # Inbox health alerts
+    auto_paused_inboxes: list[dict[str, Any]] = []
+    high_bounce_inboxes: list[dict[str, Any]] = []
+    for inb in inboxes:
+        s_cnt = sent_by_inbox.get(inb.id, 0)
+        b_cnt = bounces_by_inbox.get(inb.id, 0)
+        b_rate = round((b_cnt / s_cnt) * 100.0, 2) if s_cnt > 0 else 0.0
+        if inb.auto_paused_at is not None:
+            auto_paused_inboxes.append(
+                {
+                    "email": inb.email,
+                    "provider": inb.provider,
+                    "reason": inb.auto_pause_reason or "Bounce > 3%",
+                    "bounce_rate_pct": b_rate,
+                }
+            )
+        elif s_cnt >= 10 and b_rate > 3.0:
+            high_bounce_inboxes.append(
+                {
+                    "email": inb.email,
+                    "provider": inb.provider,
+                    "sent": s_cnt,
+                    "bounced": b_cnt,
+                    "bounce_rate_pct": b_rate,
+                }
+            )
+
+    camp_breakdown: list[dict[str, Any]] = []
+    total_leads = 0
+    total_sent = 0
+    total_replied = 0
+    total_positive = 0
+    total_crm = 0
+
+    for c in campaigns:
+        c_leads = leads_by_camp.get(c.id, 0)
+        c_sent = sent_by_camp.get(c.id, 0)
+        c_rep = replies_by_camp.get(c.id, 0)
+        c_pos = positive_by_camp.get(c.id, 0)
+        c_crm = crm_by_camp.get(c.id, 0)
+        total_leads += c_leads
+        total_sent += c_sent
+        total_replied += c_rep
+        total_positive += c_pos
+        total_crm += c_crm
+        camp_breakdown.append(
+            {
+                "channel": "quickly",
+                "campaign_id": c.id,
+                "campaign": c.name,
+                "status": "paused" if c.paused else "active",
+                "leads": c_leads,
+                "sent": c_sent,
+                "delivered": c_sent,
+                "bounced": 0,
+                "replied": c_rep,
+                "positive": c_pos,
+                "crm_converted": c_crm,
+                "reply_rate_pct": _rate_pct(c_rep, c_sent),
+            }
+        )
+
+    total_delivered = max(0, total_sent - total_bounced)
+    daily_series = [
+        {"date": d, **daily_buckets[d]} for d in sorted(daily_buckets.keys())
+    ]
+
+    return {
+        "campaigns": camp_breakdown,
+        "daily": daily_series,
+        "auto_paused_inboxes": auto_paused_inboxes,
+        "high_bounce_inboxes": high_bounce_inboxes,
+        "unclassified_replies": unclassified_replies,
+        "blocklist_count": blocklist_count,
+        "totals": {
+            "leads": total_leads,
+            "sent": total_sent,
+            "bounced": total_bounced,
+            "delivered": total_delivered,
+            "replied": total_replied,
+            "positive": total_positive,
+            "crm_converted": total_crm,
+        },
+    }
+
+
+async def get_outreach_cockpit(
+    db: Optional[AsyncSession],
+    *,
+    period: str = "30d",
+    channel: str = "all",
+    campaign_id: Optional[int] = None,
+) -> dict[str, Any]:
+    """Outreach cockpit: Leads -> Sent -> Delivered -> Replied -> Positive -> CRM/Deal."""
+    period_key, _days, date_from, _date_to = _resolve_period(period)
+    ch_filter = (channel or "all").strip().lower()
+    cache_key = f"outreach:{period_key}:{ch_filter}:{campaign_id or 'all'}"
+    hit, cached = _cache_get(cache_key)
+    if hit:
+        return cached
+
+    alerts: list[dict[str, str]] = []
+    gaps: list[dict[str, str]] = []
+    breakdown: list[dict[str, Any]] = []
+    series: list[dict[str, Any]] = []
+
+    # Always inspect local Quickly for operational inbox/reply alerts
+    quickly_live = await _fetch_quickly_outreach_live(db, date_from)
+
+    # 1. Try schema-first `cockpit.outreach_daily`
+    cockpit_rows = await _query_cockpit_table(
+        db,
+        """
+        SELECT channel, campaign_key, day, leads_added, sent, delivered,
+               bounced, replied, positive_replies, crm_converted, deals_won
+        FROM cockpit.outreach_daily
+        WHERE day >= :date_from
+        ORDER BY day ASC
+        """,
+        {"date_from": date_from},
+    )
+
+    use_cockpit = bool(cockpit_rows)
+
+    total_leads = 0
+    total_sent = 0
+    total_delivered = 0
+    total_bounced = 0
+    total_replied = 0
+    total_positive = 0
+    total_crm = 0
+
+    if use_cockpit and cockpit_rows:
+        by_key: dict[tuple[str, str], dict[str, Any]] = {}
+        daily_map: dict[str, dict[str, int]] = {}
+        for row in cockpit_rows:
+            ch = str(row.get("channel") or "unknown").lower()
+            if ch_filter != "all" and ch != ch_filter:
+                continue
+            ck = str(row.get("campaign_key") or ch)
+            leads = _safe_int(row.get("leads_added"))
+            sent = _safe_int(row.get("sent"))
+            delivered = _safe_int(row.get("delivered"), max(0, sent - _safe_int(row.get("bounced"))))
+            bounced = _safe_int(row.get("bounced"))
+            replied = _safe_int(row.get("replied"))
+            positive = _safe_int(row.get("positive_replies"))
+            crm_conv = _safe_int(row.get("crm_converted")) + _safe_int(row.get("deals_won"))
+
+            total_leads += leads
+            total_sent += sent
+            total_delivered += delivered
+            total_bounced += bounced
+            total_replied += replied
+            total_positive += positive
+            total_crm += crm_conv
+
+            agg = by_key.setdefault(
+                (ch, ck),
+                {
+                    "channel": ch,
+                    "campaign": ck,
+                    "status": "active",
+                    "leads": 0,
+                    "sent": 0,
+                    "delivered": 0,
+                    "bounced": 0,
+                    "replied": 0,
+                    "positive": 0,
+                    "crm_converted": 0,
+                },
+            )
+            agg["leads"] += leads
+            agg["sent"] += sent
+            agg["delivered"] += delivered
+            agg["bounced"] += bounced
+            agg["replied"] += replied
+            agg["positive"] += positive
+            agg["crm_converted"] += crm_conv
+
+            d = _iso_date_only(row.get("day"))
+            if d:
+                dm = daily_map.setdefault(d, {"sent": 0, "replied": 0, "bounced": 0})
+                dm["sent"] += sent
+                dm["replied"] += replied
+                dm["bounced"] += bounced
+
+        for item in by_key.values():
+            item["reply_rate_pct"] = _rate_pct(item["replied"], item["delivered"])
+            breakdown.append(item)
+        breakdown.sort(key=lambda x: x["sent"], reverse=True)
+        series = [{"date": d, **daily_map[d]} for d in sorted(daily_map.keys())]
+    else:
+        # 2. Live fallback: Quickly + Supabase NanoBanana `profilfoto_lab_get_outreach_stats`
+        if ch_filter in ("all", "quickly"):
+            q_camps = quickly_live["campaigns"]
+            if campaign_id is not None:
+                q_camps = [c for c in q_camps if c.get("campaign_id") == campaign_id]
+            breakdown.extend(q_camps)
+            if campaign_id is not None:
+                total_leads += sum(c["leads"] for c in q_camps)
+                total_sent += sum(c["sent"] for c in q_camps)
+                total_delivered += sum(c["delivered"] for c in q_camps)
+                total_replied += sum(c["replied"] for c in q_camps)
+                total_positive += sum(c["positive"] for c in q_camps)
+                total_crm += sum(c["crm_converted"] for c in q_camps)
+            else:
+                qt = quickly_live["totals"]
+                total_leads += qt["leads"]
+                total_sent += qt["sent"]
+                total_bounced += qt["bounced"]
+                total_delivered += qt["delivered"]
+                total_replied += qt["replied"]
+                total_positive += qt["positive"]
+                total_crm += qt["crm_converted"]
+            series = list(quickly_live["daily"])
+
+        if ch_filter != "quickly" and campaign_id is None:
+            try:
+                async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
+                    stats_res, crm_funnel_res = await asyncio.gather(
+                        _sb_rpc(client, "CRM", "profilfoto_lab_get_outreach_stats"),
+                        _sb_rpc(client, "CRM", "profilfoto_lab_get_crm_funnel"),
+                        return_exceptions=True,
+                    )
+                if isinstance(stats_res, BaseException):
+                    gaps.append(
+                        _gap(
+                            "IG/LinkedIn Outreach-Stats",
+                            f"NanoBanana nicht erreichbar ({_sanitize_error(stats_res)})",
+                            "CRM_SUPABASE_URL / CRM_SUPABASE_SERVICE_ROLE_KEY prüfen",
+                        )
+                    )
+                elif isinstance(stats_res, list):
+                    crm_map: dict[str, dict[str, Any]] = {}
+                    if isinstance(crm_funnel_res, list):
+                        for cr in crm_funnel_res:
+                            key = str(cr.get("channel") or cr.get("segment") or "").lower()
+                            if key:
+                                crm_map[key] = cr
+
+                    today_d = _berlin_today()
+                    for row in stats_res:
+                        ch_name = str(row.get("channel") or row.get("kanal") or "social").lower()
+                        if ch_filter != "all" and ch_name != ch_filter:
+                            continue
+                        leads = _safe_int(row.get("leads_researched") or row.get("leads") or row.get("pool"))
+                        sent = _safe_int(row.get("dms_sent") or row.get("sent"))
+                        replied = _safe_int(row.get("replies") or row.get("replied"))
+                        positive = _safe_int(row.get("positive_replies") or row.get("positive"))
+                        cr = crm_map.get(ch_name, {})
+                        crm_conv = _safe_int(
+                            row.get("warm_hot") or cr.get("warm_hot") or cr.get("deals")
+                        )
+
+                        total_leads += leads
+                        total_sent += sent
+                        total_delivered += sent
+                        total_replied += replied
+                        total_positive += positive
+                        total_crm += crm_conv
+
+                        breakdown.append(
+                            {
+                                "channel": ch_name,
+                                "campaign": str(row.get("label") or ch_name),
+                                "status": "active",
+                                "leads": leads,
+                                "sent": sent,
+                                "delivered": sent,
+                                "bounced": 0,
+                                "replied": replied,
+                                "positive": positive,
+                                "crm_converted": crm_conv,
+                                "reply_rate_pct": _rate_pct(replied, sent),
+                            }
+                        )
+
+                        synced_d = _iso_date_only(row.get("updated_at") or row.get("last_sync"))
+                        if synced_d:
+                            try:
+                                age_days = (today_d - date.fromisoformat(synced_d)).days
+                                if age_days > 7:
+                                    alerts.append(
+                                        _alert(
+                                            "warn",
+                                            f"Veralteter Outreach-Feed: {ch_name}",
+                                            f"Letzter Sync am {synced_d} ({age_days} Tage alt).",
+                                        )
+                                    )
+                            except ValueError:
+                                pass
+            except Exception as exc:
+                gaps.append(
+                    _gap(
+                        "IG/LinkedIn Outreach",
+                        f"Abruf fehlgeschlagen ({_sanitize_error(exc)})",
+                        "NanoBanana-Verbindung prüfen",
+                    )
+                )
+
+    # Operational alerts from Quickly
+    if quickly_live["auto_paused_inboxes"]:
+        emails = ", ".join(i["email"] for i in quickly_live["auto_paused_inboxes"][:5])
+        alerts.append(
+            _alert(
+                "error",
+                f"{len(quickly_live['auto_paused_inboxes'])} Postfach/Postfächer auto-pausiert (>3% Bounce)",
+                f"Betroffen: {emails}",
+            )
+        )
+    if quickly_live["high_bounce_inboxes"]:
+        emails = ", ".join(
+            f"{i['email']} ({i['bounce_rate_pct']}%)" for i in quickly_live["high_bounce_inboxes"][:5]
+        )
+        alerts.append(
+            _alert(
+                "warn",
+                f"{len(quickly_live['high_bounce_inboxes'])} Postfach/Postfächer mit hoher Bounce-Rate (>3%)",
+                f"Prüfen: {emails}",
+            )
+        )
+    if quickly_live["unclassified_replies"] > 0:
+        alerts.append(
+            _alert(
+                "warn",
+                f"{quickly_live['unclassified_replies']} unklassifizierte echte Antworten",
+                "Status `unklassifiziert_echt` in reply_inbox blockiert positive/CRM-Attribution.",
+            )
+        )
+
+    # Known structural gaps
+    if not use_cockpit:
+        gaps.append(
+            _gap(
+                "initiativ-apply / GMX-Versand",
+                "Läuft außerhalb von Quickly email_log (nur in blocklist sichtbar)",
+                "cockpit_sync.py für cockpit.outreach_daily ausführen",
+            )
+        )
+    if quickly_live["unclassified_replies"] > 0 and total_positive == 0:
+        gaps.append(
+            _gap(
+                "Positive-Reply-Klassifizierung",
+                f"{quickly_live['unclassified_replies']} echte Antworten sind unklassifiziert (positive = 0)",
+                "Klassifizierung in reply_inbox nachziehen",
+            )
+        )
+
+    positive_missing = (
+        f"{quickly_live['unclassified_replies']} Antworten unklassifiziert"
+        if (total_positive == 0 and quickly_live["unclassified_replies"] > 0)
+        else None
+    )
+
+    funnel_stages = [
+        _stage("leads", "Leads", total_leads, parent=None),
+        _stage("sent", "Gesendet", total_sent, parent="leads", parent_count=total_leads),
+        _stage("delivered", "Zugestellt", total_delivered, parent="sent", parent_count=total_sent),
+        _stage("replied", "Antwort", total_replied, parent="delivered", parent_count=total_delivered),
+        _stage(
+            "positive",
+            "Positiv",
+            total_positive,
+            parent="replied",
+            parent_count=total_replied,
+            missing_reason=positive_missing,
+        ),
+        _stage("crm_deal", "CRM / Deal", total_crm, parent="positive", parent_count=total_positive or total_replied),
+    ]
+
+    result = {
+        "area": "outreach",
+        "period": period_key,
+        "updated_at": _now_iso(),
+        "kpis": [
+            _kpi("sent", "Gesendet", total_sent, "count"),
+            _kpi("reply_rate", "Antwortquote", _rate_pct(total_replied, total_delivered), "pct"),
+            _kpi("positive_replies", "Positive Antworten", total_positive, "count"),
+            _kpi("bounce_rate", "Bounce-Rate", _rate_pct(total_bounced, total_sent), "pct"),
+            _kpi("auto_paused_inboxes", "Auto-pausierte Postfächer", len(quickly_live["auto_paused_inboxes"]), "count"),
+        ],
+        "funnel": {
+            "title": "Outreach-Trichter",
+            "stages": funnel_stages,
+        },
+        "series": series,
+        "breakdown": breakdown,
+        "alerts": alerts,
+        "gaps": gaps,
+    }
+    _cache_set(cache_key, result)
+    return result
+
+
+# ── 2. SEO & GEO ─────────────────────────────────────────────────────────────
+
+async def get_seo_cockpit(
+    db: Optional[AsyncSession],
+    *,
+    period: str = "30d",
+    domain: str = "all",
+) -> dict[str, Any]:
+    """SEO & GEO cockpit: Indexed -> Impressions -> Clicks -> Top-10/Avg-Pos -> GEO-Citations."""
+    period_key, days, date_from, _date_to = _resolve_period(period)
+    dom_filter = (domain or "all").strip().lower()
+    cache_key = f"seo:{period_key}:{dom_filter}"
+    hit, cached = _cache_get(cache_key)
+    if hit:
+        return cached
+
+    alerts: list[dict[str, str]] = []
+    gaps: list[dict[str, str]] = []
+
+    prev_from = date_from - timedelta(days=days)
+
+    # 1. Try schema-first `cockpit.seo_daily` + `cockpit.seo_pages`
+    cockpit_daily = await _query_cockpit_table(
+        db,
+        """
+        SELECT domain, day, clicks, impressions, ctr, avg_position, geo_citations, pages_built
+        FROM cockpit.seo_daily
+        WHERE day >= :prev_from
+        ORDER BY day ASC
+        """,
+        {"prev_from": prev_from},
+    )
+    cockpit_pages = await _query_cockpit_table(
+        db,
+        """
+        SELECT domain, COUNT(*) AS total_pages,
+               SUM(CASE WHEN status = 'indexed' OR status = 'PASS' THEN 1 ELSE 0 END) AS indexed_pages,
+               SUM(CASE WHEN position_28d IS NOT NULL AND position_28d <= 10 THEN 1 ELSE 0 END) AS top10_pages
+        FROM cockpit.seo_pages
+        GROUP BY domain
+        """,
+    )
+
+    daily_rows: list[dict[str, Any]] = []
+    extras_by_domain: dict[str, dict[str, Any]] = {}
+    indexed_count: Optional[int] = None
+    top10_count: Optional[int] = None
+
+    if cockpit_daily:
+        daily_rows = cockpit_daily
+        if cockpit_pages:
+            idx_sum = 0
+            t10_sum = 0
+            for p in cockpit_pages:
+                dname = str(p.get("domain") or "").lower()
+                if dom_filter != "all" and dname != dom_filter:
+                    continue
+                idx_sum += _safe_int(p.get("indexed_pages"))
+                t10_sum += _safe_int(p.get("top10_pages"))
+            indexed_count = idx_sum
+            top10_count = t10_sum
+    else:
+        # 2. Live fallback: Supabase NanoBanana RPCs
+        try:
+            async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
+                seo_daily_res, seo_extras_res, idx_res = await asyncio.gather(
+                    _sb_rpc(client, "CRM", "profilfoto_lab_get_seo_daily", {"p_days": min(days * 2, 180)}),
+                    _sb_rpc(client, "CRM", "profilfoto_lab_get_seo_extras"),
+                    _sb_get(
+                        client,
+                        "CRM",
+                        "gsc_url_index_status",
+                        {"select": "domain,verdict", "limit": "5000"},
+                        schema="public",
+                    ),
+                    return_exceptions=True,
+                )
+            if isinstance(seo_daily_res, BaseException):
+                gaps.append(
+                    _gap(
+                        "GSC Tagesdaten",
+                        f"NanoBanana SEO-RPC nicht erreichbar ({_sanitize_error(seo_daily_res)})",
+                        "CRM_SUPABASE_URL / CRM_SUPABASE_SERVICE_ROLE_KEY prüfen",
+                    )
+                )
+            elif isinstance(seo_daily_res, list):
+                daily_rows = seo_daily_res
+
+            if not isinstance(seo_extras_res, BaseException) and isinstance(seo_extras_res, list):
+                for ex in seo_extras_res:
+                    dname = str(ex.get("domain") or ex.get("site") or "").strip().lower()
+                    if dname:
+                        extras_by_domain[dname] = ex
+            elif isinstance(seo_extras_res, BaseException):
+                gaps.append(
+                    _gap(
+                        "GEO-Citations & pages_built",
+                        f"profilfoto_lab_get_seo_extras fehlgeschlagen ({_sanitize_error(seo_extras_res)})",
+                        "RPC und Bing/GEO-Feed prüfen",
+                    )
+                )
+
+            if not isinstance(idx_res, BaseException) and isinstance(idx_res, list) and idx_res:
+                idx_c = 0
+                for row in idx_res:
+                    dname = str(row.get("domain") or "").strip().lower()
+                    if dom_filter != "all" and dname != dom_filter:
+                        continue
+                    if str(row.get("verdict") or "").upper() in ("PASS", "INDEXED"):
+                        idx_c += 1
+                indexed_count = idx_c
+        except Exception as exc:
+            gaps.append(
+                _gap(
+                    "SEO-Datenquelle",
+                    f"Abruf fehlgeschlagen ({_sanitize_error(exc)})",
+                    "NanoBanana-Verbindung prüfen",
+                )
+            )
+
+    # Aggregate current vs previous window by domain and by day
+    date_from_str = date_from.isoformat()
+    prev_from_str = prev_from.isoformat()
+
+    cur_dom: dict[str, dict[str, Any]] = {}
+    prev_dom: dict[str, dict[str, float]] = {}
+    series_map: dict[str, dict[str, Any]] = {}
+
+    for row in daily_rows:
+        dname = str(row.get("domain") or row.get("site") or "").strip().lower()
+        if not dname:
+            continue
+        if dom_filter != "all" and dname != dom_filter:
+            continue
+        day_s = _iso_date_only(row.get("day") or row.get("date"))
+        if not day_s or day_s < prev_from_str:
+            continue
+
+        clicks = _safe_int(row.get("clicks"))
+        impr = _safe_int(row.get("impressions"))
+        pos = _safe_float(row.get("avg_position") or row.get("position"))
+        geo = _safe_int(row.get("geo_citations"))
+        built = _safe_int(row.get("pages_built"))
+
+        if day_s >= date_from_str:
+            agg = cur_dom.setdefault(
+                dname,
+                {
+                    "clicks": 0,
+                    "impressions": 0,
+                    "pos_weighted": 0.0,
+                    "pos_weight": 0,
+                    "geo_citations": 0,
+                    "pages_built": 0,
+                },
+            )
+            agg["clicks"] += clicks
+            agg["impressions"] += impr
+            if pos > 0:
+                w = max(1, impr)
+                agg["pos_weighted"] += pos * w
+                agg["pos_weight"] += w
+            agg["geo_citations"] += geo
+            agg["pages_built"] = max(agg["pages_built"], built)
+
+            sm = series_map.setdefault(
+                day_s,
+                {"clicks": 0, "impressions": 0, "pos_weighted": 0.0, "pos_weight": 0, "geo_citations": 0},
+            )
+            sm["clicks"] += clicks
+            sm["impressions"] += impr
+            if pos > 0:
+                w = max(1, impr)
+                sm["pos_weighted"] += pos * w
+                sm["pos_weight"] += w
+            sm["geo_citations"] += geo
+        else:
+            pagg = prev_dom.setdefault(dname, {"clicks": 0.0, "impressions": 0.0})
+            pagg["clicks"] += clicks
+            pagg["impressions"] += impr
+
+    # Merge extras (geo_citations, pages_built) if present
+    for dname, ex in extras_by_domain.items():
+        if dom_filter != "all" and dname != dom_filter:
+            continue
+        agg = cur_dom.setdefault(
+            dname,
+            {
+                "clicks": 0,
+                "impressions": 0,
+                "pos_weighted": 0.0,
+                "pos_weight": 0,
+                "geo_citations": 0,
+                "pages_built": 0,
+            },
+        )
+        if agg["geo_citations"] == 0:
+            agg["geo_citations"] = _safe_int(
+                ex.get("geo_citations") or ex.get("citations_28d") or ex.get("copilot_citations")
+            )
+        if agg["pages_built"] == 0:
+            agg["pages_built"] = _safe_int(ex.get("pages_built"))
+
+    breakdown: list[dict[str, Any]] = []
+    total_clicks = 0
+    total_impressions = 0
+    total_prev_clicks = 0.0
+    total_prev_impressions = 0.0
+    total_pos_weighted = 0.0
+    total_pos_weight = 0
+    total_geo = 0
+    total_pages_built = 0
+    domains_top10 = 0
+    zero_pages_built_domains = 0
+
+    for dname, agg in cur_dom.items():
+        clicks = agg["clicks"]
+        impr = agg["impressions"]
+        avg_pos = round(agg["pos_weighted"] / agg["pos_weight"], 2) if agg["pos_weight"] > 0 else None
+        prev_c = prev_dom.get(dname, {}).get("clicks", 0.0)
+        prev_i = prev_dom.get(dname, {}).get("impressions", 0.0)
+        c_delta = _delta_pct(clicks, prev_c)
+
+        trend = "stable"
+        if c_delta is not None:
+            if c_delta >= 15.0:
+                trend = "winner"
+            elif c_delta <= -15.0:
+                trend = "loser"
+
+        if avg_pos is not None and avg_pos <= 10.0:
+            domains_top10 += 1
+        if agg["pages_built"] == 0:
+            zero_pages_built_domains += 1
+
+        total_clicks += clicks
+        total_impressions += impr
+        total_prev_clicks += prev_c
+        total_prev_impressions += prev_i
+        total_pos_weighted += agg["pos_weighted"]
+        total_pos_weight += agg["pos_weight"]
+        total_geo += agg["geo_citations"]
+        total_pages_built += agg["pages_built"]
+
+        breakdown.append(
+            {
+                "domain": dname,
+                "clicks": clicks,
+                "impressions": impr,
+                "ctr_pct": _rate_pct(clicks, impr),
+                "avg_position": avg_pos,
+                "clicks_delta_pct": c_delta,
+                "geo_citations": agg["geo_citations"],
+                "pages_built": agg["pages_built"],
+                "trend": trend,
+            }
+        )
+
+    breakdown.sort(key=lambda x: x["clicks"], reverse=True)
+
+    # Alerts for big losers
+    losers = [b for b in breakdown if (b["clicks_delta_pct"] or 0) <= -25.0 and b["clicks"] >= 10]
+    if losers:
+        names = ", ".join(f"{b['domain']} ({b['clicks_delta_pct']}%)" for b in losers[:4])
+        alerts.append(
+            _alert("warn", f"{len(losers)} Domain(s) mit Klick-Rückgang (>=25%)", f"Verlierer: {names}")
+        )
+
+    if zero_pages_built_domains > 0 and len(breakdown) > 0:
+        gaps.append(
+            _gap(
+                "pages_built je Domain",
+                f"{zero_pages_built_domains} von {len(breakdown)} Domains melden pages_built = 0",
+                "Seiten-Inventare über cockpit_sync.py in cockpit.seo_daily zusammenführen",
+            )
+        )
+
+    overall_avg_pos = (
+        round(total_pos_weighted / total_pos_weight, 2) if total_pos_weight > 0 else None
+    )
+    effective_top10 = top10_count if top10_count is not None else domains_top10
+
+    series = [
+        {
+            "date": d,
+            "clicks": v["clicks"],
+            "impressions": v["impressions"],
+            "avg_position": round(v["pos_weighted"] / v["pos_weight"], 2) if v["pos_weight"] > 0 else None,
+            "geo_citations": v["geo_citations"],
+        }
+        for d, v in sorted(series_map.items())
+    ]
+
+    funnel_stages = [
+        _stage(
+            "indexed",
+            "Indexierte Seiten",
+            indexed_count,
+            parent=None,
+            missing_reason=None if indexed_count is not None else "Kein GSC-Index-Snapshot geladen",
+        ),
+        _stage("impressions", "Impressionen", total_impressions, parent=None),
+        _stage("clicks", "Klicks", total_clicks, parent="impressions", parent_count=total_impressions),
+        _stage(
+            "top10",
+            f"Top-10 (Ø Pos {overall_avg_pos})" if overall_avg_pos is not None else "Top-10 / Ø-Pos",
+            effective_top10,
+            parent="indexed" if indexed_count else None,
+            parent_count=indexed_count,
+        ),
+        _stage(
+            "geo_citations",
+            "GEO / KI-Citations",
+            total_geo,
+            parent="impressions",
+            parent_count=total_impressions,
+            missing_reason=None if total_geo > 0 else "GEO-Citations noch nicht befüllt",
+        ),
+    ]
+
+    result = {
+        "area": "seo",
+        "period": period_key,
+        "updated_at": _now_iso(),
+        "kpis": [
+            _kpi("clicks", "GSC Klicks", total_clicks, "count", _delta_pct(total_clicks, total_prev_clicks)),
+            _kpi(
+                "impressions",
+                "Impressionen",
+                total_impressions,
+                "count",
+                _delta_pct(total_impressions, total_prev_impressions),
+            ),
+            _kpi("ctr", "CTR", _rate_pct(total_clicks, total_impressions), "pct"),
+            _kpi("avg_position", "Ø Position", overall_avg_pos, "pos"),
+            _kpi("geo_citations", "GEO Citations", total_geo, "count"),
+            _kpi("pages_built", "Gebaute Seiten", total_pages_built, "count"),
+        ],
+        "funnel": {
+            "title": "SEO & GEO Trichter",
+            "stages": funnel_stages,
+        },
+        "series": series,
+        "breakdown": breakdown,
+        "alerts": alerts,
+        "gaps": gaps,
+    }
+    _cache_set(cache_key, result)
+    return result
+
+
+# ── 3. RETENTION & CONTENT ───────────────────────────────────────────────────
+
+def _extract_piece_key(raw_id: Any, brand: str) -> str:
+    s = str(raw_id or "").strip()
+    if not s:
+        return f"{brand.upper()}-UNKNOWN"
+    for suffix in ("-IG", "-TT", "-YT", "-FB", "-FILM", "-SLIDE"):
+        if s.upper().endswith(suffix):
+            s = s[: -len(suffix)]
+    return s
+
+
+async def get_retention_cockpit(
+    db: Optional[AsyncSession],
+    *,
+    period: str = "30d",
+    brand: str = "all",
+    platform: str = "all",
+    piece_key: Optional[str] = None,
+) -> dict[str, Any]:
+    """Retention cockpit: Views -> 3s-Hold -> 50%-Hold -> Completion -> UTM-Clicks + 20-pt curves."""
+    period_key, _days, date_from, _date_to = _resolve_period(period)
+    brand_f = (brand or "all").strip().lower()
+    plat_f = (platform or "all").strip().lower()
+    pk_f = (piece_key or "").strip().lower() or None
+    cache_key = f"retention:{period_key}:{brand_f}:{plat_f}:{pk_f or 'all'}"
+    hit, cached = _cache_get(cache_key)
+    if hit:
+        return cached
+
+    alerts: list[dict[str, str]] = []
+    gaps: list[dict[str, str]] = []
+    items: list[dict[str, Any]] = []
+
+    # 1. Try schema-first `cockpit.content_pieces` + `cockpit.content_snapshots`
+    cockpit_rows = await _query_cockpit_table(
+        db,
+        """
+        SELECT p.piece_key, p.brand, p.platform, p.hook_type, p.published_at,
+               s.views, s.likes, s.comments, s.shares, s.saves,
+               s.avg_watch_s, s.ret_3s_pct, s.ret_50_pct, s.completion_rate,
+               s.skip_rate, s.utm_clicks, s.curve_20
+        FROM cockpit.content_pieces p
+        JOIN cockpit.content_snapshots s ON s.piece_id = p.id
+        WHERE (p.published_at IS NULL OR p.published_at >= :date_from)
+        ORDER BY s.views DESC
+        LIMIT 500
+        """,
+        {"date_from": date_from},
+    )
+
+    if cockpit_rows:
+        for r in cockpit_rows:
+            b = str(r.get("brand") or "").lower()
+            pl = str(r.get("platform") or "").lower()
+            pk = str(r.get("piece_key") or "")
+            if brand_f != "all" and b != brand_f:
+                continue
+            if plat_f != "all" and pl != plat_f:
+                continue
+            if pk_f and pk.lower() != pk_f:
+                continue
+            curve = normalize_curve_20(r.get("curve_20"))
+            ret_3s = r.get("ret_3s_pct")
+            if ret_3s is None and len(curve) >= 2:
+                ret_3s = curve[1]
+            ret_50 = r.get("ret_50_pct")
+            if ret_50 is None and len(curve) >= 10:
+                ret_50 = curve[9]
+            comp = r.get("completion_rate")
+            if comp is None and len(curve) == 20:
+                comp = curve[-1]
+            items.append(
+                {
+                    "piece_key": pk,
+                    "brand": b,
+                    "platform": pl,
+                    "views": _safe_int(r.get("views")),
+                    "ret_3s_pct": round(_safe_float(ret_3s), 2) if ret_3s is not None else None,
+                    "ret_50_pct": round(_safe_float(ret_50), 2) if ret_50 is not None else None,
+                    "completion_rate": round(_safe_float(comp), 2) if comp is not None else None,
+                    "avg_watch_s": round(_safe_float(r.get("avg_watch_s")), 2)
+                    if r.get("avg_watch_s") is not None
+                    else None,
+                    "utm_clicks": _safe_int(r.get("utm_clicks")),
+                    "hook_type": r.get("hook_type") or None,
+                    "published_at": _iso_date_only(r.get("published_at")),
+                    "curve_20": curve,
+                }
+            )
+    else:
+        # 2. Live fallback: Supabase NanoBanana Reel RPCs + `claw.yt_video_stats`
+        brand_rpcs = [
+            ("profilfoto", "profilfoto_lab_get_reels"),
+            ("autohaus", "profilfoto_lab_get_autohaus_reels"),
+            ("kiauto", "profilfoto_lab_get_kiauto_reels"),
+        ]
+        selected_rpcs = [
+            (b, fn) for b, fn in brand_rpcs if brand_f in ("all", b)
+        ]
+        try:
+            async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
+                tasks = [_sb_rpc(client, "CRM", fn) for _b, fn in selected_rpcs]
+                yt_coro = (
+                    _sb_get(
+                        client,
+                        "CRM",
+                        "yt_video_stats",
+                        {
+                            "select": "video_id,channel,piece_key,views,avg_view_duration_s,kurve,measured_at",
+                            "order": "measured_at.desc",
+                            "limit": "200",
+                        },
+                        schema="claw",
+                    )
+                    if plat_f in ("all", "yt", "youtube")
+                    else None
+                )
+                if yt_coro is not None:
+                    tasks.append(yt_coro)
+                results = await asyncio.gather(*tasks, return_exceptions=True)
+
+            date_from_str = date_from.isoformat()
+            rpc_results = results[: len(selected_rpcs)]
+            for (b_name, _fn), res in zip(selected_rpcs, rpc_results):
+                if isinstance(res, BaseException):
+                    gaps.append(
+                        _gap(
+                            f"Reels ({b_name})",
+                            f"NanoBanana RPC fehlgeschlagen ({_sanitize_error(res)})",
+                            "CRM_SUPABASE_URL / CRM_SUPABASE_SERVICE_ROLE_KEY prüfen",
+                        )
+                    )
+                    continue
+                if not isinstance(res, list):
+                    continue
+                for r in res:
+                    pub = _iso_date_only(r.get("published_at") or r.get("posted_at") or r.get("created_at"))
+                    if pub and pub < date_from_str:
+                        continue
+                    pl = str(r.get("platform") or "ig").lower()
+                    if pl == "instagram":
+                        pl = "ig"
+                    elif pl == "tiktok":
+                        pl = "tt"
+                    elif pl == "youtube":
+                        pl = "yt"
+                    if plat_f != "all" and pl != plat_f:
+                        continue
+                    pk = _extract_piece_key(
+                        r.get("piece_key") or r.get("code") or r.get("reel_id") or r.get("id"),
+                        b_name,
+                    )
+                    if pk_f and pk.lower() != pk_f:
+                        continue
+                    curve = normalize_curve_20(r.get("retention_curve") or r.get("curve_20"))
+                    skip = r.get("skip_rate")
+                    ret_3s = r.get("ret_3s_pct")
+                    if ret_3s is None and skip is not None:
+                        ret_3s = max(0.0, 100.0 - _safe_float(skip))
+                    elif ret_3s is None and len(curve) >= 2:
+                        ret_3s = curve[1]
+                    ret_50 = curve[9] if len(curve) >= 10 else None
+                    comp = r.get("completion_rate")
+                    if comp is None and len(curve) == 20:
+                        comp = curve[-1]
+                    items.append(
+                        {
+                            "piece_key": pk,
+                            "brand": b_name,
+                            "platform": pl,
+                            "views": _safe_int(r.get("views") or r.get("ig_views") or r.get("tt_views")),
+                            "ret_3s_pct": round(_safe_float(ret_3s), 2) if ret_3s is not None else None,
+                            "ret_50_pct": round(_safe_float(ret_50), 2) if ret_50 is not None else None,
+                            "completion_rate": round(_safe_float(comp), 2) if comp is not None else None,
+                            "avg_watch_s": round(_safe_float(r.get("avg_watch_s")), 2)
+                            if r.get("avg_watch_s") is not None
+                            else None,
+                            "utm_clicks": _safe_int(r.get("utm_clicks") or r.get("clicks")),
+                            "hook_type": r.get("hook_type") or r.get("hook") or None,
+                            "published_at": pub,
+                            "curve_20": curve,
+                        }
+                    )
+
+            if yt_coro is not None and len(results) > len(selected_rpcs):
+                yt_res = results[-1]
+                if isinstance(yt_res, list):
+                    for r in yt_res:
+                        b_name = str(r.get("channel") or "yt").lower()
+                        if brand_f != "all" and b_name != brand_f:
+                            continue
+                        pub = _iso_date_only(r.get("measured_at"))
+                        if pub and pub < date_from_str:
+                            continue
+                        pk = _extract_piece_key(r.get("piece_key") or r.get("video_id"), b_name)
+                        if pk_f and pk.lower() != pk_f:
+                            continue
+                        curve = normalize_curve_20(r.get("kurve"))
+                        items.append(
+                            {
+                                "piece_key": pk,
+                                "brand": b_name,
+                                "platform": "yt",
+                                "views": _safe_int(r.get("views")),
+                                "ret_3s_pct": curve[1] if len(curve) >= 2 else None,
+                                "ret_50_pct": curve[9] if len(curve) >= 10 else None,
+                                "completion_rate": curve[-1] if len(curve) == 20 else None,
+                                "avg_watch_s": round(_safe_float(r.get("avg_view_duration_s")), 2)
+                                if r.get("avg_view_duration_s") is not None
+                                else None,
+                                "utm_clicks": 0,
+                                "hook_type": None,
+                                "published_at": pub,
+                                "curve_20": curve,
+                            }
+                        )
+        except Exception as exc:
+            gaps.append(
+                _gap(
+                    "Retention-Daten",
+                    f"Abruf fehlgeschlagen ({_sanitize_error(exc)})",
+                    "NanoBanana-Verbindung prüfen",
+                )
+            )
+
+    # Aggregate funnel & 20-pt platform curves
+    total_views = sum(i["views"] for i in items)
+    total_utm = sum(i["utm_clicks"] for i in items)
+
+    def _weighted_avg(field: str) -> Optional[float]:
+        w_sum = 0.0
+        v_sum = 0
+        for i in items:
+            val = i.get(field)
+            if val is not None:
+                w = max(1, i["views"])
+                w_sum += float(val) * w
+                v_sum += w
+        return round(w_sum / v_sum, 2) if v_sum > 0 else None
+
+    avg_3s = _weighted_avg("ret_3s_pct")
+    avg_50 = _weighted_avg("ret_50_pct")
+    avg_comp = _weighted_avg("completion_rate")
+    avg_watch = _weighted_avg("avg_watch_s")
+
+    hold_3s_count = round(total_views * (avg_3s / 100.0)) if (avg_3s is not None and total_views > 0) else None
+    hold_50_count = round(total_views * (avg_50 / 100.0)) if (avg_50 is not None and total_views > 0) else None
+    comp_count = round(total_views * (avg_comp / 100.0)) if (avg_comp is not None and total_views > 0) else None
+
+    # Average 20-point curve per platform
+    curves_by_platform: dict[str, list[list[float]]] = {}
+    for i in items:
+        c = i.get("curve_20") or []
+        if len(c) == 20:
+            curves_by_platform.setdefault(i["platform"], []).append(c)
+
+    series: list[dict[str, Any]] = []
+    for pl, c_list in sorted(curves_by_platform.items()):
+        avg_curve = [
+            round(sum(c[idx] for c in c_list) / len(c_list), 2) for idx in range(20)
+        ]
+        series.append(
+            {
+                "platform": pl,
+                "sample_size": len(c_list),
+                "points": avg_curve,
+            }
+        )
+
+    # Alerts & Gaps
+    if avg_3s is not None and avg_3s < 50.0:
+        alerts.append(
+            _alert(
+                "warn",
+                f"Niedriger 3s-Hold ({avg_3s}%)",
+                "Hook-Überlebensrate liegt unter 50 % — erste 3 Sekunden prüfen.",
+            )
+        )
+    missing_curves = sum(1 for i in items if len(i.get("curve_20") or []) != 20)
+    if items and missing_curves > 0:
+        gaps.append(
+            _gap(
+                "Haltekurven-Abdeckung",
+                f"{missing_curves} von {len(items)} Reels ohne 20-Punkt-Haltekurve",
+                "S21-OCR / YouTube-Kurven über cockpit_sync.py nachziehen",
+            )
+        )
+    if not cockpit_rows:
+        gaps.append(
+            _gap(
+                "ki.karte & Kunden-Reels",
+                "ki.karte hat keine eigene Reel-Tabelle in Supabase (nur lokale stats-24h.jsonl)",
+                "cockpit_sync.py für cockpit.content_pieces ausführen",
+            )
+        )
+
+    breakdown = [
+        {
+            "piece_key": i["piece_key"],
+            "brand": i["brand"],
+            "platform": i["platform"],
+            "views": i["views"],
+            "ret_3s_pct": i["ret_3s_pct"],
+            "ret_50_pct": i["ret_50_pct"],
+            "completion_rate": i["completion_rate"],
+            "avg_watch_s": i["avg_watch_s"],
+            "utm_clicks": i["utm_clicks"],
+            "hook_type": i["hook_type"],
+            "published_at": i["published_at"],
+            "has_curve": len(i.get("curve_20") or []) == 20,
+        }
+        for i in sorted(items, key=lambda x: x["views"], reverse=True)[:100]
+    ]
+
+    funnel_stages = [
+        _stage("views", "Views", total_views, parent=None),
+        _stage(
+            "hold_3s",
+            "3s-Hold",
+            hold_3s_count,
+            parent="views",
+            parent_count=total_views,
+            missing_reason=None if hold_3s_count is not None else "Keine 3s-Hold-Werte vorhanden",
+        ),
+        _stage(
+            "hold_50",
+            "50%-Hold",
+            hold_50_count,
+            parent="views",
+            parent_count=total_views,
+            missing_reason=None if hold_50_count is not None else "Keine 50%-Hold-Kurven vorhanden",
+        ),
+        _stage(
+            "completion",
+            "Completion",
+            comp_count,
+            parent="views",
+            parent_count=total_views,
+            missing_reason=None if comp_count is not None else "Keine Completion-Daten vorhanden",
+        ),
+        _stage(
+            "utm_clicks",
+            "UTM-Klicks",
+            total_utm,
+            parent="views",
+            parent_count=total_views,
+            missing_reason=None if total_utm > 0 else "Reel-zu-UTM-Attribution lückenhaft",
+        ),
+    ]
+
+    result = {
+        "area": "retention",
+        "period": period_key,
+        "updated_at": _now_iso(),
+        "kpis": [
+            _kpi("views", "Gesamt-Views", total_views, "count"),
+            _kpi("ret_3s_pct", "Ø 3s-Hold", avg_3s, "pct"),
+            _kpi("ret_50_pct", "Ø 50%-Hold", avg_50, "pct"),
+            _kpi("completion_rate", "Ø Completion", avg_comp, "pct"),
+            _kpi("avg_watch_s", "Ø Watch-Time", avg_watch, "sec"),
+            _kpi("pieces_count", "Gemessene Reels", len(items), "count"),
+        ],
+        "funnel": {
+            "title": "Short-Form Retention-Trichter",
+            "stages": funnel_stages,
+        },
+        "series": series,
+        "breakdown": breakdown,
+        "alerts": alerts,
+        "gaps": gaps,
+    }
+    _cache_set(cache_key, result)
+    return result
+
+
+# ── 4. CRM & REVENUE ─────────────────────────────────────────────────────────
+
+async def get_crm_revenue_cockpit(
+    db: Optional[AsyncSession],
+    *,
+    period: str = "30d",
+    segment: str = "all",
+) -> dict[str, Any]:
+    """CRM & Revenue cockpit: Contacts -> Warm/Hot -> Angebote -> Deals -> Paid."""
+    period_key, _days, date_from, _date_to = _resolve_period(period)
+    seg_f = (segment or "all").strip().lower()
+    cache_key = f"crm_revenue:{period_key}:{seg_f}"
+    hit, cached = _cache_get(cache_key)
+    if hit:
+        return cached
+
+    alerts: list[dict[str, str]] = []
+    gaps: list[dict[str, str]] = []
+    today_str = _berlin_today().isoformat()
+    date_from_str = date_from.isoformat()
+
+    # 1. Try schema-first `cockpit.revenue_events`
+    cockpit_rev = await _query_cockpit_table(
+        db,
+        """
+        SELECT source, product, day, amount_eur, status, utm_source
+        FROM cockpit.revenue_events
+        WHERE day >= :date_from
+        ORDER BY day ASC
+        """,
+        {"date_from": date_from},
+    )
+
+    contacts_list: list[dict[str, Any]] = []
+    deals_list: list[dict[str, Any]] = []
+    angebote_list: list[dict[str, Any]] = []
+    app_downloads_list: list[dict[str, Any]] = []
+    pf_revenue_eur = 0.0
+    pf_buyers = 0
+    pf_orders_list: list[dict[str, Any]] = []
+
+    try:
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
+            contacts_res, deals_res, angebote_res, apps_res, pf_source_res, pf_orders_res = await asyncio.gather(
+                _sb_get(
+                    client,
+                    "CRM",
+                    "contacts",
+                    {
+                        "select": "id,overall_status,reminder_date,campaign,account:accounts(segment,name)",
+                        "limit": "1000",
+                    },
+                    schema="crm",
+                ),
+                _sb_get(
+                    client,
+                    "CRM",
+                    "deals",
+                    {
+                        "select": "id,title,value,status,stage,offer_id,reminder_date,created_at,account:accounts(segment,name)",
+                        "limit": "500",
+                    },
+                    schema="crm",
+                ),
+                _sb_get(
+                    client,
+                    "CRM",
+                    "angebote",
+                    {
+                        "select": "id,marke,status,netto_eur,summe_netto,amount_eur,created_at",
+                        "limit": "500",
+                    },
+                    schema="claw",
+                ),
+                _sb_get(
+                    client,
+                    "CRM",
+                    "app_downloads_daily",
+                    {"select": "app_name,day,downloads", "limit": "1000"},
+                    schema="public",
+                ),
+                _sb_rpc(client, "PFAPP", "lab_funnel_by_source"),
+                _sb_get(
+                    client,
+                    "PFAPP",
+                    "orders",
+                    {
+                        "select": "amount_cents,status,created_at",
+                        "status": "eq.paid",
+                        "limit": "1000",
+                    },
+                    schema="public",
+                ),
+                return_exceptions=True,
+            )
+
+        if isinstance(contacts_res, list):
+            contacts_list = contacts_res
+        elif isinstance(contacts_res, BaseException):
+            gaps.append(
+                _gap(
+                    "CRM Kontakte",
+                    f"NanoBanana crm.contacts nicht erreichbar ({_sanitize_error(contacts_res)})",
+                    "CRM_SUPABASE_URL / CRM_SUPABASE_SERVICE_ROLE_KEY prüfen",
+                )
+            )
+
+        if isinstance(deals_res, list):
+            deals_list = deals_res
+
+        if isinstance(angebote_res, list):
+            angebote_list = angebote_res
+        elif isinstance(angebote_res, BaseException):
+            gaps.append(
+                _gap(
+                    "Angebote (claw.angebote)",
+                    f"Abruf fehlgeschlagen ({_sanitize_error(angebote_res)})",
+                    "Service-Role-Rechte für Schema claw prüfen",
+                )
+            )
+
+        if isinstance(apps_res, list):
+            app_downloads_list = apps_res
+
+        if isinstance(pf_orders_res, list):
+            pf_orders_list = pf_orders_res
+            pf_orders_in_period = [
+                o for o in pf_orders_list
+                if (_iso_date_only(o.get("created_at")) or "") >= date_from_str
+            ]
+            pf_buyers = len(pf_orders_in_period)
+            pf_revenue_eur = round(
+                sum(_safe_float(o.get("amount_cents")) for o in pf_orders_in_period) / 100.0,
+                2,
+            )
+        elif isinstance(pf_source_res, list):
+            pf_buyers = sum(_safe_int(r.get("buyers")) for r in pf_source_res)
+            pf_revenue_eur = round(
+                sum(_safe_float(r.get("revenue_cents")) for r in pf_source_res) / 100.0,
+                2,
+            )
+        elif isinstance(pf_source_res, BaseException):
+            gaps.append(
+                _gap(
+                    "profilfoto-ki.de Umsatz",
+                    f"profilfoto-v2 nicht erreichbar ({_sanitize_error(pf_source_res)})",
+                    "PFAPP_SUPABASE_URL / PFAPP_SUPABASE_SERVICE_ROLE_KEY prüfen",
+                )
+            )
+    except Exception as exc:
+        gaps.append(
+            _gap(
+                "CRM / Umsatz-Quellen",
+                f"Abruf fehlgeschlagen ({_sanitize_error(exc)})",
+                "Supabase-Zugangsdaten prüfen",
+            )
+        )
+
+    # Breakdown accumulator by segment/product
+    seg_map: dict[str, dict[str, Any]] = {}
+
+    def _seg_bucket(name: str) -> dict[str, Any]:
+        return seg_map.setdefault(
+            name,
+            {
+                "segment": name,
+                "contacts": 0,
+                "warm_hot": 0,
+                "angebote_count": 0,
+                "angebote_eur": 0.0,
+                "deals_count": 0,
+                "deals_eur": 0.0,
+                "paid_count": 0,
+                "paid_eur": 0.0,
+                "due_followups": 0,
+            },
+        )
+
+    # Contacts
+    total_contacts = 0
+    total_warm_hot = 0
+    overdue_followups = 0
+    due_today_followups = 0
+
+    for c in contacts_list:
+        acc = c.get("account") or {}
+        seg_name = str(
+            (acc.get("segment") if isinstance(acc, dict) else None) or "unassigned"
+        ).strip().lower()
+        if seg_f != "all" and seg_name != seg_f:
+            continue
+        b = _seg_bucket(seg_name)
+        b["contacts"] += 1
+        total_contacts += 1
+        st = str(c.get("overall_status") or "").lower()
+        if st in ("warm", "hot", "meeting", "won"):
+            b["warm_hot"] += 1
+            total_warm_hot += 1
+        rd = _iso_date_only(c.get("reminder_date"))
+        if rd:
+            if rd < today_str:
+                overdue_followups += 1
+                b["due_followups"] += 1
+            elif rd == today_str:
+                due_today_followups += 1
+                b["due_followups"] += 1
+
+    # Angebote (`claw.angebote`)
+    angebote_count = 0
+    angebote_eur = 0.0
+    series_map: dict[str, dict[str, float]] = {}
+
+    for a in angebote_list:
+        marke = str(a.get("marke") or "ki").strip().lower()
+        if seg_f != "all" and marke != seg_f:
+            continue
+        amt = _safe_float(a.get("netto_eur") or a.get("summe_netto") or a.get("amount_eur"))
+        angebote_count += 1
+        angebote_eur += amt
+        b = _seg_bucket(f"angebote_{marke}")
+        b["angebote_count"] += 1
+        b["angebote_eur"] = round(b["angebote_eur"] + amt, 2)
+        d = _iso_date_only(a.get("created_at"))
+        if d and d >= date_from_str:
+            sm = series_map.setdefault(d, {"paid_eur": 0.0, "angebote_eur": 0.0})
+            sm["angebote_eur"] = round(sm["angebote_eur"] + amt, 2)
+
+    # Deals (`crm.deals`)
+    open_deals_count = 0
+    open_deals_eur = 0.0
+    won_deals_count = 0
+    won_deals_eur = 0.0
+    deals_with_offer = 0
+
+    for d_row in deals_list:
+        acc = d_row.get("account") or {}
+        seg_name = str(
+            (acc.get("segment") if isinstance(acc, dict) else None) or "unassigned"
+        ).strip().lower()
+        if seg_f != "all" and seg_name != seg_f:
+            continue
+        val = _safe_float(d_row.get("value"))
+        st = str(d_row.get("status") or "open").lower()
+        if d_row.get("offer_id"):
+            deals_with_offer += 1
+        b = _seg_bucket(seg_name)
+        if st == "won":
+            won_deals_count += 1
+            won_deals_eur += val
+            b["paid_count"] += 1
+            b["paid_eur"] = round(b["paid_eur"] + val, 2)
+        elif st == "open":
+            open_deals_count += 1
+            open_deals_eur += val
+            b["deals_count"] += 1
+            b["deals_eur"] = round(b["deals_eur"] + val, 2)
+            rd = _iso_date_only(d_row.get("reminder_date"))
+            if rd and rd <= today_str:
+                overdue_followups += 1 if rd < today_str else 0
+                due_today_followups += 1 if rd == today_str else 0
+                b["due_followups"] += 1
+
+    # Revenue events from `cockpit.revenue_events` or `profilfoto-v2`
+    paid_count = won_deals_count
+    paid_eur = won_deals_eur
+
+    if cockpit_rev:
+        for ev in cockpit_rev:
+            prod = str(ev.get("product") or ev.get("source") or "sonstige").lower()
+            if seg_f != "all" and prod != seg_f:
+                continue
+            amt = _safe_float(ev.get("amount_eur"))
+            st = str(ev.get("status") or "").lower()
+            d = _iso_date_only(ev.get("day"))
+            if st == "paid":
+                paid_count += 1
+                paid_eur += amt
+                b = _seg_bucket(prod)
+                b["paid_count"] += 1
+                b["paid_eur"] = round(b["paid_eur"] + amt, 2)
+                if d:
+                    sm = series_map.setdefault(d, {"paid_eur": 0.0, "angebote_eur": 0.0})
+                    sm["paid_eur"] = round(sm["paid_eur"] + amt, 2)
+    else:
+        if seg_f in ("all", "profilfoto-ki.de", "profilfoto"):
+            paid_count += pf_buyers
+            paid_eur += pf_revenue_eur
+            if pf_buyers > 0 or pf_revenue_eur > 0:
+                b = _seg_bucket("profilfoto-ki.de")
+                b["paid_count"] += pf_buyers
+                b["paid_eur"] = round(b["paid_eur"] + pf_revenue_eur, 2)
+            for o in pf_orders_list:
+                d = _iso_date_only(o.get("created_at"))
+                if d and d >= date_from_str:
+                    sm = series_map.setdefault(d, {"paid_eur": 0.0, "angebote_eur": 0.0})
+                    sm["paid_eur"] = round(sm["paid_eur"] + _safe_float(o.get("amount_cents")) / 100.0, 2)
+
+    # App downloads (iOS)
+    total_app_downloads = 0
+    for row in app_downloads_list:
+        d = _iso_date_only(row.get("day"))
+        if d and d < date_from_str:
+            continue
+        total_app_downloads += _safe_int(row.get("downloads"))
+
+    # Alerts & Gaps
+    if overdue_followups > 0:
+        alerts.append(
+            _alert(
+                "warn",
+                f"{overdue_followups} überfällige CRM-Follow-ups",
+                f"Zusätzlich {due_today_followups} heute fällig.",
+            )
+        )
+    if angebote_count > 0 and deals_with_offer == 0:
+        alerts.append(
+            _alert(
+                "info",
+                "Angebote und Deals entkoppelt",
+                f"{angebote_count} Angebote ({round(angebote_eur, 2)} €) in claw.angebote, aber 0 offer_id-Verknüpfungen in crm.deals.",
+            )
+        )
+        gaps.append(
+            _gap(
+                "Angebote -> Deals Verknüpfung",
+                "crm.deals.offer_id ist bei 0 Deals gesetzt",
+                "Brücke zwischen claw.angebote und crm.deals herstellen",
+            )
+        )
+
+    gaps.append(
+        _gap(
+            "Shop- & App-IAP-Umsätze",
+            "vorlagenregal.de, ki-lebenslauf.de, passform-shop.de und App-Store-IAPs fehlen noch im Gesamtumsatz",
+            "Stripe/App-Store-Umsätze in cockpit.revenue_events anbinden",
+        )
+    )
+
+    total_deals_stage = open_deals_count + won_deals_count
+    angebote_eur = round(angebote_eur, 2)
+    open_deals_eur = round(open_deals_eur, 2)
+    paid_eur = round(paid_eur, 2)
+
+    funnel_stages = [
+        _stage("contacts", "Kontakte", total_contacts, parent=None),
+        _stage("warm_hot", "Warm / Hot", total_warm_hot, parent="contacts", parent_count=total_contacts),
+        _stage("angebote", "Angebote", angebote_count, parent="warm_hot", parent_count=total_warm_hot),
+        _stage("deals", "Deals", total_deals_stage, parent="angebote", parent_count=angebote_count or total_warm_hot),
+        _stage("paid", "Bezahlt", paid_count, parent="deals", parent_count=total_deals_stage or angebote_count),
+    ]
+
+    breakdown = sorted(
+        seg_map.values(),
+        key=lambda x: (x["paid_eur"] + x["angebote_eur"] + x["deals_eur"], x["contacts"]),
+        reverse=True,
+    )
+    series = [{"date": d, **series_map[d]} for d in sorted(series_map.keys())]
+
+    result = {
+        "area": "crm_revenue",
+        "period": period_key,
+        "updated_at": _now_iso(),
+        "kpis": [
+            _kpi("paid_revenue_eur", "Bezahlter Umsatz", paid_eur, "eur"),
+            _kpi("angebote_eur", "Angebote (netto)", angebote_eur, "eur"),
+            _kpi("open_deals_eur", "Offene Deals", open_deals_eur, "eur"),
+            _kpi("warm_hot_contacts", "Warm / Hot Kontakte", total_warm_hot, "count"),
+            _kpi("due_followups", "Fällige Follow-ups", overdue_followups + due_today_followups, "count"),
+            _kpi("app_downloads", "App-Downloads (iOS)", total_app_downloads, "count"),
+        ],
+        "funnel": {
+            "title": "CRM & Umsatz-Trichter",
+            "stages": funnel_stages,
+        },
+        "series": series,
+        "breakdown": breakdown,
+        "alerts": alerts,
+        "gaps": gaps,
+    }
+    _cache_set(cache_key, result)
+    return result
+
+
+# ── 5. FUNNELS (ki.karte + profilfoto-ki.de + UTM) ──────────────────────────
+
+async def get_funnels_cockpit(
+    db: Optional[AsyncSession],
+    *,
+    period: str = "30d",
+) -> dict[str, Any]:
+    """Funnels cockpit: ki.karte 11-stage funnel + profilfoto-ki.de (corrected uploaders) + UTM clicks."""
+    period_key, days, date_from, date_to = _resolve_period(period)
+    cache_key = f"funnels:{period_key}"
+    hit, cached = _cache_get(cache_key)
+    if hit:
+        return cached
+
+    alerts: list[dict[str, str]] = []
+    gaps: list[dict[str, str]] = []
+
+    kk_gesamt: dict[str, Any] = {}
+    pf_funnel_row: dict[str, Any] = {}
+    pf_by_source: list[dict[str, Any]] = []
+    pf_clicks_daily: list[dict[str, Any]] = []
+    site_clicks_daily: list[dict[str, Any]] = []
+    corrected_uploaders: Optional[int] = None
+
+    try:
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
+            (
+                kk_res,
+                site_clicks_res,
+                pf_funnel_res,
+                pf_source_res,
+                pf_clicks_res,
+                pf_gens_res,
+            ) = await asyncio.gather(
+                _sb_rpc(
+                    client,
+                    "CRM",
+                    "profilfoto_lab_get_kikarte_trichter",
+                    {"p_von": date_from.isoformat(), "p_bis": date_to.isoformat()},
+                ),
+                _sb_rpc(client, "CRM", "lab_site_clicks_daily", {"p_days": min(days, 90)}),
+                _sb_rpc(client, "PFAPP", "lab_product_funnel"),
+                _sb_rpc(client, "PFAPP", "lab_funnel_by_source"),
+                _sb_rpc(client, "PFAPP", "lab_clicks_daily", {"p_days": min(days, 90)}),
+                _sb_get(
+                    client,
+                    "PFAPP",
+                    "photo_generations",
+                    {"select": "user_id", "limit": "5000"},
+                    schema="public",
+                ),
+                return_exceptions=True,
+            )
+
+        if isinstance(kk_res, BaseException):
+            gaps.append(
+                _gap(
+                    "ki.karte-Trichter",
+                    f"NanoBanana RPC fehlgeschlagen ({_sanitize_error(kk_res)})",
+                    "CRM_SUPABASE_URL / CRM_SUPABASE_SERVICE_ROLE_KEY prüfen",
+                )
+            )
+        elif isinstance(kk_res, list):
+            kk_gesamt = next((r for r in kk_res if r.get("ist_gesamt")), None) or (
+                kk_res[0] if kk_res else {}
+            )
+
+        if isinstance(site_clicks_res, list):
+            site_clicks_daily = site_clicks_res
+        elif isinstance(site_clicks_res, BaseException):
+            gaps.append(
+                _gap(
+                    "UTM-Klicks (NanoBanana)",
+                    f"lab_site_clicks_daily fehlgeschlagen ({_sanitize_error(site_clicks_res)})",
+                    "NanoBanana-Verbindung prüfen",
+                )
+            )
+
+        if isinstance(pf_funnel_res, BaseException):
+            gaps.append(
+                _gap(
+                    "profilfoto-ki.de Produkt-Funnel",
+                    f"profilfoto-v2 RPC fehlgeschlagen ({_sanitize_error(pf_funnel_res)})",
+                    "PFAPP_SUPABASE_URL / PFAPP_SUPABASE_SERVICE_ROLE_KEY prüfen",
+                )
+            )
+        elif isinstance(pf_funnel_res, list) and pf_funnel_res:
+            pf_funnel_row = pf_funnel_res[0] or {}
+        elif isinstance(pf_funnel_res, dict):
+            pf_funnel_row = pf_funnel_res
+
+        if isinstance(pf_source_res, list):
+            pf_by_source = pf_source_res
+
+        if isinstance(pf_clicks_res, list):
+            pf_clicks_daily = pf_clicks_res
+
+        # Corrected uploader count from persistent `photo_generations` instead of volatile `user_selfies`
+        if isinstance(pf_gens_res, list) and pf_gens_res:
+            distinct_users = {
+                str(r.get("user_id")) for r in pf_gens_res if r.get("user_id") is not None
+            }
+            corrected_uploaders = len(distinct_users)
+        elif pf_by_source:
+            corrected_uploaders = sum(_safe_int(r.get("generating_users")) for r in pf_by_source)
+        elif pf_funnel_row:
+            corrected_uploaders = _safe_int(pf_funnel_row.get("generations"))
+    except Exception as exc:
+        gaps.append(
+            _gap(
+                "Funnel-Datenquellen",
+                f"Abruf fehlgeschlagen ({_sanitize_error(exc)})",
+                "Supabase-Zugangsdaten prüfen",
+            )
+        )
+
+    # ki.karte 11-stage cohort funnel
+    kk_views = _safe_int(kk_gesamt.get("aufrufe"))
+    kk_comments = _safe_int(kk_gesamt.get("kommentiert"))
+    kk_dm1 = _safe_int(kk_gesamt.get("erste_dm"))
+    kk_button = _safe_int(kk_gesamt.get("knopf_geklickt") or kk_gesamt.get("knopf"))
+    kk_pdf = _safe_int(kk_gesamt.get("gefolgt_pdf"))
+    kk_role_asked = _safe_int(kk_gesamt.get("rollenfrage"))
+    kk_role_replied = _safe_int(kk_gesamt.get("rolle_beantwortet"))
+    kk_nf_sent = _safe_int(kk_gesamt.get("nachfass_gesendet") or kk_gesamt.get("nachfass"))
+    kk_nf_replied = _safe_int(kk_gesamt.get("nachfass_beantwortet"))
+    kk_crm = _safe_int(kk_gesamt.get("crm_kontakt") or kk_gesamt.get("crm"))
+    kk_hot = _safe_int(kk_gesamt.get("crm_heiss"))
+
+    kk_stages = [
+        _stage("views", "Aufrufe", kk_views, parent=None),
+        _stage("comments", "Kommentare", kk_comments, parent="views", parent_count=kk_views),
+        _stage("dm1", "1. Auto-DM", kk_dm1, parent="comments", parent_count=kk_comments),
+        _stage(
+            "button_click",
+            "Knopf geklickt",
+            kk_button if kk_button > 0 else None,
+            parent="dm1",
+            parent_count=kk_dm1,
+            missing_reason=None if kk_button > 0 else "Knopf-Event im Zeitraum 0 oder nicht geliefert",
+        ),
+        _stage("pdf_sent", "Gefolgt & PDF", kk_pdf, parent="dm1", parent_count=kk_dm1),
+        _stage("role_asked", "Rollenfrage", kk_role_asked, parent="pdf_sent", parent_count=kk_pdf),
+        _stage("role_replied", "Rolle beantwortet", kk_role_replied, parent="role_asked", parent_count=kk_role_asked),
+        _stage(
+            "followup_sent",
+            "Nachfass gesendet",
+            kk_nf_sent if kk_nf_sent > 0 else None,
+            parent="role_replied",
+            parent_count=kk_role_replied,
+            missing_reason=None if kk_nf_sent > 0 else "Nachfass-Event nicht separat geloggt",
+        ),
+        _stage("followup_replied", "Pers. Antwort", kk_nf_replied, parent="role_replied", parent_count=kk_role_replied),
+        _stage(
+            "crm_contact",
+            "Im CRM",
+            kk_crm if kk_crm > 0 else kk_hot,
+            parent="followup_replied",
+            parent_count=kk_nf_replied or kk_role_replied,
+        ),
+        _stage("crm_hot", "Warm / Heiß CRM", kk_hot, parent="crm_contact", parent_count=kk_crm or kk_hot),
+    ]
+
+    # profilfoto-ki.de product funnel
+    pf_visits = _safe_int(pf_funnel_row.get("visits"))
+    pf_signups = _safe_int(pf_funnel_row.get("signups"))
+    pf_generations = _safe_int(pf_funnel_row.get("generations"))
+    pf_buyers = _safe_int(
+        pf_funnel_row.get("buyers"),
+        sum(_safe_int(r.get("buyers")) for r in pf_by_source),
+    )
+    pf_rev_eur = round(
+        sum(_safe_float(r.get("revenue_cents")) for r in pf_by_source) / 100.0,
+        2,
+    )
+
+    # UTM clicks per site & daily series
+    date_from_str = date_from.isoformat()
+    utm_by_site: dict[str, dict[str, int]] = {
+        s: {"instagram": 0, "tiktok": 0, "facebook": 0, "youtube": 0, "other_utm": 0, "total": 0}
+        for s in _TRACKED_SITES
+    }
+    daily_utm: dict[str, dict[str, int]] = {}
+    pf_raw_clicks = 0
+    pf_utm_clicks = 0
+
+    for row in pf_clicks_daily:
+        d = _iso_date_only(row.get("day"))
+        if d and d < date_from_str:
+            continue
+        c = _safe_int(row.get("clicks"))
+        pf_raw_clicks += c
+        if not _is_real_social_or_utm(row):
+            continue
+        pf_utm_clicks += c
+        plat = _platform_of(str(row.get("source") or "")) or "other_utm"
+        utm_by_site["profilfoto-ki.de"][plat] += c
+        utm_by_site["profilfoto-ki.de"]["total"] += c
+        if d:
+            dm = daily_utm.setdefault(d, {"profilfoto": 0, "ki_automatisieren": 0, "autohaus": 0, "total": 0})
+            dm["profilfoto"] += c
+            dm["total"] += c
+
+    for row in site_clicks_daily:
+        d = _iso_date_only(row.get("day"))
+        if d and d < date_from_str:
+            continue
+        if not _is_real_social_or_utm(row):
+            continue
+        site = str(row.get("site") or "").strip().lower()
+        c = _safe_int(row.get("clicks"))
+        if site not in utm_by_site:
+            utm_by_site[site] = {"instagram": 0, "tiktok": 0, "facebook": 0, "youtube": 0, "other_utm": 0, "total": 0}
+        plat = _platform_of(str(row.get("source") or "")) or "other_utm"
+        utm_by_site[site][plat] += c
+        utm_by_site[site]["total"] += c
+        if d:
+            dm = daily_utm.setdefault(d, {"profilfoto": 0, "ki_automatisieren": 0, "autohaus": 0, "total": 0})
+            if site == "ki-automatisieren.de":
+                dm["ki_automatisieren"] += c
+            elif site == "autohaus-video.de":
+                dm["autohaus"] += c
+            dm["total"] += c
+
+    total_utm_clicks = sum(v["total"] for v in utm_by_site.values())
+
+    # Alerts & Gaps
+    if pf_raw_clicks > 100 and pf_utm_clicks < pf_raw_clicks * 0.05:
+        alerts.append(
+            _alert(
+                "warn",
+                "profilfoto-ki.de UTM-Blindflug",
+                f"Nur {pf_utm_clicks} von {pf_raw_clicks} Klicks tragen Social/UTM-Parameter.",
+            )
+        )
+    if utm_by_site.get("aicarvideo.com", {}).get("total", 0) == 0:
+        gaps.append(
+            _gap(
+                "aicarvideo.com Klick-Tracking",
+                "0 erfasste Klicks für aicarvideo.com",
+                "Landing-Event-Beacon auf aicarvideo.com aktivieren",
+            )
+        )
+    gaps.append(
+        _gap(
+            "profilfoto-v2 Uploader-Korrektur",
+            "user_selfies wird durch cleanup-old-selfies geleert; Uploader werden korrigiert aus photo_generations gezählt",
+            "Permanentes upload_completed-Event in profilfoto-v2 loggen",
+        )
+    )
+    gaps.append(
+        _gap(
+            "ki.karte DM-Variante & PDF-Öffnung",
+            "variante (DM A/B) ist null und PDF-Öffnung wird nicht getrackt",
+            "ig-link-gate um A/B-Variante und PDF-Redirect erweitern",
+        )
+    )
+
+    breakdown: list[dict[str, Any]] = [
+        {
+            "kind": "product_funnel",
+            "site": "profilfoto-ki.de",
+            "visits": pf_visits,
+            "signups": pf_signups,
+            "uploaders_corrected": corrected_uploaders,
+            "generations": pf_generations,
+            "buyers": pf_buyers,
+            "revenue_eur": pf_rev_eur,
+            "cvr_pct": _rate_pct(pf_buyers, pf_signups),
+        }
+    ]
+    for site, counts in utm_by_site.items():
+        breakdown.append({"kind": "utm_site", "site": site, **counts})
+
+    series = [{"date": d, **daily_utm[d]} for d in sorted(daily_utm.keys())]
+
+    result = {
+        "area": "funnels",
+        "period": period_key,
+        "updated_at": _now_iso(),
+        "kpis": [
+            _kpi("kikarte_views", "ki.karte Aufrufe", kk_views, "count"),
+            _kpi("kikarte_pdfs", "ki.karte PDFs", kk_pdf, "count"),
+            _kpi("kikarte_hot", "ki.karte Heiß/CRM", kk_hot, "count"),
+            _kpi("pf_visits", "profilfoto Besuche", pf_visits, "count"),
+            _kpi("pf_uploaders_corrected", "Uploader (korr.)", corrected_uploaders, "count"),
+            _kpi("pf_buyers", "profilfoto Käufer", pf_buyers, "count"),
+            _kpi("utm_clicks_total", "UTM/Social Klicks", total_utm_clicks, "count"),
+        ],
+        "funnel": {
+            "title": "ki.karte 11-Stufen-Trichter",
+            "stages": kk_stages,
+        },
+        "series": series,
+        "breakdown": breakdown,
+        "alerts": alerts,
+        "gaps": gaps,
+    }
+    _cache_set(cache_key, result)
+    return result
+
+
+# ── 6. CONSOLIDATED GAPS ─────────────────────────────────────────────────────
+
+async def get_gaps_cockpit(db: Optional[AsyncSession]) -> dict[str, Any]:
+    """Consolidated live gap list across `cockpit.data_gaps` and all 5 cockpit areas."""
+    cache_key = "gaps:all"
+    hit, cached = _cache_get(cache_key, ttl=60.0)
+    if hit:
+        return cached
+
+    db_gaps = await _query_cockpit_table(
+        db,
+        """
+        SELECT area, metric, reason, action, severity, detected_at
+        FROM cockpit.data_gaps
+        ORDER BY detected_at DESC
+        LIMIT 200
+        """,
+    )
+
+    area_results = await asyncio.gather(
+        get_outreach_cockpit(db, period="30d"),
+        get_seo_cockpit(db, period="30d"),
+        get_retention_cockpit(db, period="30d"),
+        get_crm_revenue_cockpit(db, period="30d"),
+        get_funnels_cockpit(db, period="30d"),
+        return_exceptions=True,
+    )
+
+    seen: set[tuple[str, str]] = set()
+    gaps: list[dict[str, Any]] = []
+    alerts: list[dict[str, Any]] = []
+
+    if db_gaps:
+        for g in db_gaps:
+            area = str(g.get("area") or "system")
+            metric = str(g.get("metric") or "")
+            key = (area, metric)
+            if not metric or key in seen:
+                continue
+            seen.add(key)
+            gaps.append(
+                {
+                    "area": area,
+                    "severity": str(g.get("severity") or "warn"),
+                    "metric": metric,
+                    "reason": str(g.get("reason") or ""),
+                    "action": str(g.get("action") or ""),
+                }
+            )
+
+    for res in area_results:
+        if isinstance(res, BaseException) or not isinstance(res, dict):
+            continue
+        area = str(res.get("area") or "unknown")
+        for g in res.get("gaps") or []:
+            metric = str(g.get("metric") or "")
+            key = (area, metric)
+            if not metric or key in seen:
+                continue
+            seen.add(key)
+            gaps.append(
+                {
+                    "area": area,
+                    "severity": "warn",
+                    "metric": metric,
+                    "reason": str(g.get("reason") or ""),
+                    "action": str(g.get("action") or ""),
+                }
+            )
+        for a in res.get("alerts") or []:
+            alerts.append({"area": area, **a})
+
+    by_area: dict[str, int] = {}
+    for g in gaps:
+        by_area[g["area"]] = by_area.get(g["area"], 0) + 1
+
+    result = {
+        "area": "gaps",
+        "period": "all",
+        "updated_at": _now_iso(),
+        "total_gaps": len(gaps),
+        "by_area": by_area,
+        "gaps": gaps,
+        "alerts": alerts,
+    }
+    _cache_set(cache_key, result)
+    return result
