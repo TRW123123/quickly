@@ -15,6 +15,7 @@ import type {
   CrmRevenueParams,
   FunnelsParams,
   OutreachParams,
+  RetentionChannelsResponse,
   RetentionParams,
   SeoParams,
 } from '../types/cockpit';
@@ -55,6 +56,7 @@ export function cockpitPathForArea(area: CockpitArea, params: CockpitQueryParams
         period,
         brand: params.brand ?? 'all',
         platform: params.platform ?? 'all',
+        piece_key: params.piece_key || undefined,
       })}`;
     case 'crm_revenue':
       return `${HUB_BASE}/crm-revenue${buildQuery({
@@ -113,11 +115,45 @@ export function getSeoCockpit(
   return fetchWithCache<CockpitResponse>(cockpitPathForArea('seo', params), opts);
 }
 
+export function retentionChannelsPath(period: CockpitPeriod = '30d'): string {
+  return `${HUB_BASE}/retention/channels${buildQuery({ period })}`;
+}
+
+export function getCachedRetentionChannels(
+  period: CockpitPeriod = '30d'
+): RetentionChannelsResponse | undefined {
+  return getCached(retentionChannelsPath(period)) as RetentionChannelsResponse | undefined;
+}
+
+export function isRetentionChannelsFresh(
+  period: CockpitPeriod = '30d',
+  ttlMs: number = DEFAULT_TTL_MS
+): boolean {
+  return isFresh(retentionChannelsPath(period), ttlMs);
+}
+
+export function fetchRetentionChannels(
+  period: CockpitPeriod = '30d',
+  opts?: FetchCockpitOptions
+): Promise<RetentionChannelsResponse> {
+  return fetchWithCache<RetentionChannelsResponse>(retentionChannelsPath(period), opts);
+}
+
 export function getRetentionCockpit(
   params: RetentionParams = {},
   opts?: FetchCockpitOptions
 ): Promise<CockpitResponse> {
   return fetchWithCache<CockpitResponse>(cockpitPathForArea('retention', params), opts);
+}
+
+export function fetchRetentionCockpit(
+  period: CockpitPeriod = '30d',
+  brand: string = 'all',
+  platform: string = 'all',
+  piece_key?: string,
+  opts?: FetchCockpitOptions
+): Promise<CockpitResponse> {
+  return getRetentionCockpit({ period, brand, platform, piece_key }, opts);
 }
 
 export function getCrmRevenueCockpit(

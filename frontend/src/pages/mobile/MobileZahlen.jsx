@@ -3,15 +3,19 @@ import { useSearchParams } from 'react-router-dom';
 import { api } from '../../api';
 import {
   cockpitPathForArea,
+  fetchRetentionChannels,
   getCachedCockpitArea,
+  getCachedRetentionChannels,
   getCockpitArea,
   getCockpitGaps,
   isCockpitAreaFresh,
+  isRetentionChannelsFresh,
 } from '../../api/cockpit';
 import {
   DrilldownTable,
   GapBanner,
   KpiStrip,
+  ReelChannelPicker,
   RetentionCurveChart,
   VisualFunnelCard,
 } from '../../components/cockpit';
@@ -46,14 +50,6 @@ const DEFAULT_OUTREACH_CHANNELS = [
   { id: 'li_pratik', label: 'LI Pratik' },
   { id: 'li_meltem', label: 'LI Meltem' },
   { id: 'seo_geo_dm', label: 'SEO/GEO DM' },
-];
-
-const DEFAULT_RETENTION_BRANDS = [
-  { id: 'all', label: 'Alle Marken' },
-  { id: 'profilfoto', label: 'Profilfoto' },
-  { id: 'autohaus', label: 'Autohaus' },
-  { id: 'kiauto', label: 'KI-Auto' },
-  { id: 'kikarte', label: 'KI-Karte' },
 ];
 
 const DEFAULT_RETENTION_PLATFORMS = [
@@ -293,6 +289,7 @@ export default function MobileZahlen() {
   const [domain, setDomain] = useState('all');
   const [brand, setBrand] = useState('all');
   const [platform, setPlatform] = useState('all');
+  const [pieceKey, setPieceKey] = useState('');
   const [segment, setSegment] = useState('all');
 
   const queryParams = useMemo(() => {
@@ -302,19 +299,26 @@ export default function MobileZahlen() {
       case 'seo':
         return { period, domain };
       case 'retention':
-        return { period, brand, platform };
+        return pieceKey ? { period, brand, platform, piece_key: pieceKey } : { period, brand, platform };
       case 'crm_revenue':
         return { period, segment };
       case 'funnels':
       default:
         return { period };
     }
-  }, [area, period, channel, domain, brand, platform, segment]);
+  }, [area, period, channel, domain, brand, platform, pieceKey, segment]);
 
   const requestKey = cockpitPathForArea(area, queryParams);
   const [data, setData] = useState(() => getCachedCockpitArea(area, queryParams) ?? null);
   const [loading, setLoading] = useState(() => getCachedCockpitArea(area, queryParams) === undefined);
   const [error, setError] = useState('');
+
+  // Retention channels list (Stage 1) + cached breakdown rows for smooth back navigation
+  const [retentionChannels, setRetentionChannels] = useState(
+    () => getCachedRetentionChannels(period)?.channels ?? []
+  );
+  const [retentionChannelsLoading, setRetentionChannelsLoading] = useState(false);
+  const [cachedRetentionReels, setCachedRetentionReels] = useState([]);
 
   // Optional system-wide gaps loader
   const [globalGaps, setGlobalGaps] = useState(null);
@@ -326,8 +330,51 @@ export default function MobileZahlen() {
 
   const handleSelectArea = (nextArea) => {
     setArea(nextArea);
+    if (nextArea !== 'retention') {
+      setPieceKey('');
+    }
     setSearchParams({ area: nextArea }, { replace: true });
   };
+
+  const handleSelectRetentionBrand = (nextBrand) => {
+    setBrand(nextBrand);
+    setPieceKey('');
+  };
+
+  const loadRetentionChannels = useCallback(
+    async ({ force = false } = {}) => {
+      const cached = getCachedRetentionChannels(period);
+      if (cached !== undefined) {
+        setRetentionChannels(Array.isArray(cached.channels) ? cached.channels : []);
+        if (!force && isRetentionChannelsFresh(period)) {
+          setRetentionChannelsLoading(false);
+          return;
+        }
+      }
+      setRetentionChannelsLoading(true);
+      try {
+        const res = await fetchRetentionChannels(period, { force });
+        setRetentionChannels(Array.isArray(res?.channels) ? res.channels : []);
+      } catch {
+        // Channel overview failure shouldn't block the retention cockpit itself
+      } finally {
+        setRetentionChannelsLoading(false);
+      }
+    },
+    [period]
+  );
+
+  useEffect(() => {
+    if (area === 'retention') {
+      loadRetentionChannels({ force: false });
+    }
+  }, [area, loadRetentionChannels]);
+
+  useEffect(() => {
+    if (area === 'retention' && !pieceKey && Array.isArray(data?.breakdown)) {
+      setCachedRetentionReels(data.breakdown);
+    }
+  }, [area, pieceKey, data]);
 
   const loadArea = useCallback(
     async ({ force = false } = {}) => {
@@ -401,14 +448,6 @@ export default function MobileZahlen() {
     return mergeFilterOptions([{ id: 'all', label: 'Alle Domains' }], dyn);
   }, [data]);
 
-  const brandOptions = useMemo(() => {
-    const dyn = [
-      ...(data?.filters?.brand || []),
-      ...extractValuesFromBreakdown(data?.breakdown, ['brand']),
-    ];
-    return mergeFilterOptions(DEFAULT_RETENTION_BRANDS, dyn);
-  }, [data]);
-
   const segmentOptions = useMemo(() => {
     const dyn = [
       ...(data?.filters?.segment || []),
@@ -444,7 +483,12 @@ export default function MobileZahlen() {
             ? `${areaMeta.label} · ${periodMeta.label} · Stand ${updatedTime}`
             : `${areaMeta.label} · ${periodMeta.label}`
         }
-        onRefresh={() => loadArea({ force: true })}
+        onRefresh={() => {
+          loadArea({ force: true });
+          if (area === 'retention') {
+            loadRetentionChannels({ force: true });
+          }
+        }}
         refreshing={loading}
       >
         {/* 5 Bereichs-Pills */}
@@ -518,20 +562,12 @@ export default function MobileZahlen() {
           />
         )}
         {area === 'retention' && (
-          <>
-            <FilterPillRow
-              label="Marke filtern"
-              options={brandOptions}
-              value={brand}
-              onChange={setBrand}
-            />
-            <FilterPillRow
-              label="Plattform filtern"
-              options={DEFAULT_RETENTION_PLATFORMS}
-              value={platform}
-              onChange={setPlatform}
-            />
-          </>
+          <FilterPillRow
+            label="Plattform filtern"
+            options={DEFAULT_RETENTION_PLATFORMS}
+            value={platform}
+            onChange={setPlatform}
+          />
         )}
         {area === 'crm_revenue' && (
           <FilterPillRow
@@ -558,40 +594,70 @@ export default function MobileZahlen() {
           </div>
         )}
 
-        {/* KPI-Leiste */}
-        <KpiStrip kpis={data?.kpis || []} loading={loading && !data} />
+        {/* Retention: 2-stufige Kanal → Reel Auswahl + Einzel-Reel-Ansicht */}
+        {area === 'retention' && (
+          <ReelChannelPicker
+            channels={retentionChannels}
+            channelsLoading={retentionChannelsLoading}
+            selectedBrand={brand}
+            onSelectBrand={handleSelectRetentionBrand}
+            reels={
+              pieceKey
+                ? cachedRetentionReels
+                : Array.isArray(data?.breakdown)
+                  ? data.breakdown
+                  : cachedRetentionReels
+            }
+            reelsLoading={loading && !data}
+            selectedPieceKey={pieceKey}
+            selectedReel={data?.selected_reel ?? null}
+            selectedSeries={Array.isArray(data?.series) ? data.series : []}
+            selectedLoading={loading}
+            onSelectReel={(nextKey) => setPieceKey(nextKey)}
+            onBackToChannel={() => setPieceKey('')}
+          />
+        )}
+
+        {/* KPI-Leiste (bei Einzel-Reel-Inspektion im Retention-Tab ausgeblendet) */}
+        {!(area === 'retention' && pieceKey) && (
+          <KpiStrip kpis={data?.kpis || []} loading={loading && !data} />
+        )}
 
         {/* Visueller Trichter im ki.karte-Muster */}
-        <VisualFunnelCard
-          funnel={data?.funnel}
-          periodLabel={periodMeta.short}
-          loading={loading && !data}
-          emptyMessage={
-            error
-              ? 'Trichter nicht verfügbar, solange der Endpunkt nicht antwortet.'
-              : 'Keine Trichter-Stufen im gewählten Zeitraum.'
-          }
-        />
+        {!(area === 'retention' && pieceKey) && (
+          <VisualFunnelCard
+            funnel={data?.funnel}
+            periodLabel={periodMeta.short}
+            loading={loading && !data}
+            emptyMessage={
+              error
+                ? 'Trichter nicht verfügbar, solange der Endpunkt nicht antwortet.'
+                : 'Keine Trichter-Stufen im gewählten Zeitraum.'
+            }
+          />
+        )}
 
-        {/* Retention-Haltekurven (nur im Retention-Bereich) */}
-        {area === 'retention' && (
+        {/* Aggregierte Retention-Haltekurven (wenn kein Einzel-Reel gewählt) */}
+        {area === 'retention' && !pieceKey && (
           <RetentionCurveChart
             series={Array.isArray(data?.series) ? data.series : []}
             loading={loading && !data}
           />
         )}
 
-        {/* Sortierbare Drilldown-Tabelle / Kartenliste */}
-        <DrilldownTable
-          rows={Array.isArray(data?.breakdown) ? data.breakdown : []}
-          title={areaMeta.breakdownTitle}
-          loading={loading && !data}
-          emptyMessage={
-            error
-              ? 'Detaildaten konnten nicht geladen werden.'
-              : 'Keine Einträge im gewählten Zeitraum.'
-          }
-        />
+        {/* Sortierbare Drilldown-Tabelle / Kartenliste (in Retention ersetzt durch ReelChannelPicker Stufe 2) */}
+        {area !== 'retention' && (
+          <DrilldownTable
+            rows={Array.isArray(data?.breakdown) ? data.breakdown : []}
+            title={areaMeta.breakdownTitle}
+            loading={loading && !data}
+            emptyMessage={
+              error
+                ? 'Detaildaten konnten nicht geladen werden.'
+                : 'Keine Einträge im gewählten Zeitraum.'
+            }
+          />
+        )}
 
         {/* Bestehender KI-Karte SVG-Trichter als aufklappbares Live-Detail im Funnels-Tab */}
         {area === 'funnels' && <LegacyLiveNumbersDetail period={period} />}

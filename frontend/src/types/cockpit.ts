@@ -39,6 +39,63 @@ export interface CockpitGap {
   area?: string;
 }
 
+export interface RetentionChannel {
+  brand: string;
+  label: string;
+  handle: string;
+  reels_count: number;
+  curves_count: number;
+  total_views: number;
+  avg_ret_3s_pct: number | null;
+  platforms: string[];
+}
+
+export interface RetentionChannelsResponse {
+  period: string;
+  channels: RetentionChannel[];
+}
+
+export interface RetentionReelPlatformDetail {
+  platform: string;
+  views: number | null;
+  likes?: number | null;
+  comments?: number | null;
+  shares?: number | null;
+  saves?: number | null;
+  avg_watch_s?: number | null;
+  ret_3s_pct?: number | null;
+  ret_50_pct?: number | null;
+  completion_rate?: number | null;
+  utm_clicks?: number | null;
+}
+
+export interface RetentionSelectedReel {
+  piece_key: string;
+  brand: string;
+  thumb_url?: string | null;
+  hook_text?: string | null;
+  script_text?: string | null;
+  published_at?: string | null;
+  platforms_detail: RetentionReelPlatformDetail[];
+}
+
+export interface RetentionBreakdownRow {
+  piece_key: string;
+  brand?: string;
+  platform?: string;
+  platforms?: string[];
+  views?: number | null;
+  ret_3s_pct?: number | null;
+  ret_50_pct?: number | null;
+  completion_rate?: number | null;
+  avg_watch_s?: number | null;
+  published_at?: string | null;
+  hook_text?: string | null;
+  thumb_url?: string | null;
+  has_curve?: boolean;
+  [key: string]: unknown;
+}
+
 export interface CockpitResponse {
   area: CockpitArea;
   period: CockpitPeriod;
@@ -50,6 +107,7 @@ export interface CockpitResponse {
   alerts: CockpitAlert[];
   gaps: CockpitGap[];
   filters?: Record<string, string[]>;
+  selected_reel?: RetentionSelectedReel | null;
 }
 
 export interface CockpitGapsResponse {
@@ -72,6 +130,7 @@ export interface RetentionParams {
   period?: CockpitPeriod;
   brand?: string;
   platform?: string;
+  piece_key?: string;
 }
 
 export interface CrmRevenueParams {
@@ -89,5 +148,6 @@ export interface CockpitQueryParams {
   domain?: string;
   brand?: string;
   platform?: string;
+  piece_key?: string;
   segment?: string;
 }
