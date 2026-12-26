@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user
@@ -23,11 +23,14 @@ from app.services.cockpit_service import (
     get_funnels_cockpit,
     get_gaps_cockpit,
     get_outreach_cockpit,
+    get_retention_channels,
     get_retention_cockpit,
+    get_retention_thumbnail,
     get_seo_cockpit,
 )
 
 router = APIRouter(prefix="/api/mobile/hub", tags=["mobile-hub-cockpit"])
+public_router = APIRouter(prefix="/api/mobile/hub", tags=["mobile-hub-cockpit-public"])
 
 
 @router.get("/outreach")
@@ -56,6 +59,16 @@ async def hub_seo(
 ):
     """SEO & GEO funnel, per-domain breakdown (winners/losers, pages_built)."""
     return await get_seo_cockpit(db, period=period, domain=domain)
+
+
+@router.get("/retention/channels")
+async def hub_retention_channels(
+    period: CockpitPeriod = Query(default="30d"),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_user),
+):
+    """Per-brand channel overview for the 2-step Channel -> Reel picker."""
+    return await get_retention_channels(db, period=period)
 
 
 @router.get("/retention")
@@ -105,3 +118,32 @@ async def hub_gaps(
 ):
     """Consolidated live data-gaps list across all cockpit areas."""
     return await get_gaps_cockpit(db)
+
+
+@public_router.get("/thumb")
+async def hub_retention_thumb(
+    brand: str = Query(..., pattern=r"^[a-z0-9_-]{1,32}$"),
+    piece_key: str = Query(..., pattern=r"^[A-Za-z0-9._-]{1,80}$"),
+    yt_id: Optional[str] = Query(default=None, pattern=r"^[A-Za-z0-9_-]{6,20}$"),
+):
+    """Public ultra-compact WebP mini-thumbnail proxy (72x128, ~2-4 KB).
+
+    Mounted without Bearer auth so `<img src="/api/mobile/hub/thumb?..." />`
+    works directly inside the mobile PWA/TWA. Strict regex allowlist prevents
+    SSRF and path traversal; proxies ONLY allowlisted Supabase `ugc-assets`
+    and `i.ytimg.com` URLs.
+    """
+    if ".." in piece_key:
+        raise HTTPException(status_code=400, detail="Invalid piece_key")
+
+    webp_bytes = await get_retention_thumbnail(brand=brand, piece_key=piece_key, yt_id=yt_id)
+    if webp_bytes is None:
+        return Response(
+            status_code=404,
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+    return Response(
+        content=webp_bytes,
+        media_type="image/webp",
+        headers={"Cache-Control": "public, max-age=604800, immutable"},
+    )

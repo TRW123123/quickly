@@ -22,10 +22,16 @@ HTTP 402/5xx, or timeouts; never leaks secrets).
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import io
 import logging
 import os
+import re
+import tempfile
 import time
+import urllib.parse
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Literal, Optional
 
 import httpx
@@ -80,12 +86,63 @@ _NON_UTM_EXCLUDED_SOURCES = frozenset(
     }
 )
 
+_SITE_KI_AUTO = "ki-automatisieren.de (KI Automatisieren)"
+_SITE_KI_KARTE = "ki-automatisieren.de (ki.karte)"
+
 _TRACKED_SITES = (
     "profilfoto-ki.de",
-    "ki-automatisieren.de",
+    _SITE_KI_AUTO,
+    _SITE_KI_KARTE,
     "autohaus-video.de",
     "aicarvideo.com",
 )
+
+_KIKARTE_UTM_TOKENS = ("kikarte", "ki-karte", "ki.karte", "ki_karte", "karte")
+_KIKARTE_PATH_PREFIXES = ("/karte", "/einrichten", "/bauplan")
+
+_BRAND_META: dict[str, tuple[str, str]] = {
+    "profilfoto": ("Profilfoto KI", "@profilfoto_ki"),
+    "autohaus": ("Autohaus Video", "@autohaus.video"),
+    "kiauto": ("KI Automatisieren", "@ki_automatisieren"),
+    "kikarte": ("ki.karte", "@ki.karte"),
+    "seogeo": ("SEO & GEO mit Claude", "@seo.geo.mit.claude"),
+    "pratik": ("Pratik Yapay Zeka", "@pratikyapayzeka"),
+    "aicarvideo": ("AI Car Video", "@carvideo_ai"),
+    "headshots": ("Headshots AI", "@headshots.ai"),
+    "linda": ("Yoga by Linda", "@yogabylinda"),
+}
+
+_THUMB_LAB_BRAND: dict[str, str] = {
+    "profilfoto": "profilfoto",
+    "autohaus": "autohaus",
+    "kiauto": "kiauto",
+    "kikarte": "kikarte",
+    "seogeo": "seogeo",
+    "pratik": "pratik",
+    "aicarvideo": "aicarvideo",
+    "headshots": "profilfoto",
+    "linda": "linda",
+}
+
+_THUMB_BRAND_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
+_THUMB_PIECE_RE = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+_THUMB_YT_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
+_YT_URL_RE = re.compile(
+    r"(?:youtube\.com/(?:shorts/|watch\?[^#]*?v=)|youtu\.be/)([A-Za-z0-9_-]{6,20})",
+    re.IGNORECASE,
+)
+
+THUMB_CACHE_DIR = Path(
+    os.getenv(
+        "QUICKLY_THUMB_CACHE_DIR",
+        "/tmp/quickly-thumb-cache"
+        if os.name != "nt"
+        else str(Path(tempfile.gettempdir()) / "quickly-thumb-cache"),
+    )
+)
+THUMB_CACHE_MAX_FILES = 2500
+THUMB_TARGET_SIZE = (72, 128)
+THUMB_WEBP_QUALITY = 48
 
 # ── In-memory TTL cache ──────────────────────────────────────────────────────
 
@@ -277,6 +334,24 @@ def _is_real_social_or_utm(row: dict[str, Any]) -> bool:
         return True
     if bool(row.get("is_utm")) and src not in _NON_UTM_EXCLUDED_SOURCES:
         return True
+    return False
+
+
+def _is_kikarte_utm_row(row: dict[str, Any]) -> bool:
+    """Return True if a click row for `ki-automatisieren.de` belongs to `@ki.karte`."""
+    for field in ("campaign", "utm_campaign", "utm_content", "utm_source", "source"):
+        val = str(row.get(field) or "").strip().lower()
+        if not val or val == "(leer)":
+            continue
+        if any(tok in val for tok in _KIKARTE_UTM_TOKENS):
+            return True
+    path = str(row.get("path") or row.get("landing_path") or row.get("url") or "").strip().lower()
+    if path:
+        if any(
+            path.startswith(p) or f"{p}/" in path or f"{p}?" in path
+            for p in _KIKARTE_PATH_PREFIXES
+        ):
+            return True
     return False
 
 
@@ -1345,40 +1420,95 @@ def _extract_piece_key(raw_id: Any, brand: str) -> str:
     return s
 
 
-async def get_retention_cockpit(
+def _extract_yt_id(
+    platform: str,
+    external_id: Any = None,
+    source_url: Any = None,
+    metadata: Any = None,
+) -> Optional[str]:
+    """Extract a validated YouTube video ID from metadata, URL, or external_id."""
+    if isinstance(metadata, dict):
+        vid = str(metadata.get("video_id") or "").strip()
+        if vid and _THUMB_YT_RE.fullmatch(vid):
+            return vid
+    for url_val in (source_url,):
+        if url_val:
+            m = _YT_URL_RE.search(str(url_val))
+            if m and _THUMB_YT_RE.fullmatch(m.group(1)):
+                return m.group(1)
+    if platform == "yt" and external_id:
+        ext = str(external_id).strip()
+        if _THUMB_YT_RE.fullmatch(ext):
+            return ext
+    return None
+
+
+def _extract_hook_text(row: dict[str, Any]) -> Optional[str]:
+    """Extract concise hook text from explicit fields, metadata, or first script line."""
+    for key in ("hook_text", "hook_overlay"):
+        val = row.get(key)
+        if val and str(val).strip():
+            return str(val).strip()[:200]
+    meta = row.get("metadata")
+    if isinstance(meta, dict):
+        for key in ("hook_text", "hook_overlay", "title"):
+            val = meta.get(key)
+            if val and str(val).strip():
+                return str(val).strip()[:200]
+    script = row.get("script_text") or row.get("skript")
+    if script and str(script).strip():
+        first_line = next(
+            (ln.strip() for ln in str(script).splitlines() if ln.strip()),
+            "",
+        )
+        if first_line:
+            return first_line[:200]
+    return None
+
+
+def _build_thumb_url(brand: str, piece_key: str, yt_id: Optional[str] = None) -> Optional[str]:
+    """Build the public mini-thumbnail proxy URL if parameters match the strict allowlist."""
+    b = (brand or "").strip().lower()
+    pk = (piece_key or "").strip()
+    if not _THUMB_BRAND_RE.fullmatch(b) or not _THUMB_PIECE_RE.fullmatch(pk) or ".." in pk:
+        return None
+    params: dict[str, str] = {"brand": b, "piece_key": pk}
+    if yt_id and _THUMB_YT_RE.fullmatch(yt_id.strip()):
+        params["yt_id"] = yt_id.strip()
+    return f"/api/mobile/hub/thumb?{urllib.parse.urlencode(params)}"
+
+
+def _brand_meta(brand: str, account_handle: Optional[str] = None) -> tuple[str, str]:
+    b = (brand or "unknown").strip().lower()
+    if b in _BRAND_META:
+        return _BRAND_META[b]
+    label = b.replace("_", " ").replace("-", " ").title() or "Unbekannt"
+    if account_handle and str(account_handle).strip():
+        h = str(account_handle).strip().lstrip("@")
+        return label, f"@{h}"
+    return label, f"@{b}"
+
+
+async def _load_retention_items(
     db: Optional[AsyncSession],
     *,
-    period: str = "30d",
-    brand: str = "all",
-    platform: str = "all",
-    piece_key: Optional[str] = None,
-) -> dict[str, Any]:
-    """Retention cockpit: Views -> 3s-Hold -> 50%-Hold -> Completion -> UTM-Clicks + 20-pt curves."""
-    period_key, _days, date_from, _date_to = _resolve_period(period)
-    brand_f = (brand or "all").strip().lower()
-    _plat_aliases = {
-        "instagram": "ig",
-        "tiktok": "tt",
-        "youtube": "yt",
-        "facebook": "fb",
-    }
-    raw_plat = (platform or "all").strip().lower()
-    plat_f = _plat_aliases.get(raw_plat, raw_plat)
-    pk_f = (piece_key or "").strip().lower() or None
-    cache_key = f"retention:{period_key}:{brand_f}:{plat_f}:{pk_f or 'all'}"
-    hit, cached = _cache_get(cache_key)
-    if hit:
-        return cached
+    date_from: date,
+    brand_f: str = "all",
+    plat_f: str = "all",
+    pk_f: Optional[str] = None,
+) -> tuple[list[dict[str, Any]], bool, list[dict[str, str]], dict[tuple[str, str], list[str]], dict[tuple[str, str], str]]:
+    """Load retention items from `cockpit.*` (schema-first) or Supabase fallback.
 
-    alerts: list[dict[str, str]] = []
+    Returns ``(filtered_items, used_cockpit, gaps, platforms_by_piece, yt_id_by_piece)``.
+    """
     gaps: list[dict[str, str]] = []
-    items: list[dict[str, Any]] = []
+    raw_items: list[dict[str, Any]] = []
 
-    # 1. Try schema-first `cockpit.content_pieces` + `cockpit.content_snapshots`
     cockpit_rows = await _query_cockpit_table(
         db,
         """
-        SELECT p.piece_key, p.brand, p.platform, p.hook_type, p.published_at,
+        SELECT p.piece_key, p.brand, p.platform, p.hook_type, p.script_text,
+               p.published_at, p.external_id, p.source_url, p.account_handle, p.metadata,
                s.window_label, s.measured_at,
                s.views, s.likes, s.comments, s.shares, s.saves,
                s.avg_watch_s, s.ret_3s_pct, s.ret_50_pct, s.completion_rate,
@@ -1387,21 +1517,24 @@ async def get_retention_cockpit(
         JOIN cockpit.content_snapshots s ON s.piece_id = p.id
         WHERE (p.published_at IS NULL OR p.published_at >= :date_from)
         ORDER BY s.views DESC
-        LIMIT 500
+        LIMIT 5000
         """,
         {"date_from": date_from},
     )
 
+    used_cockpit = bool(cockpit_rows)
+
     if cockpit_rows:
-        # Deduplicate multi-window snapshots per (piece_key, platform), preferring latest > 28d > 7d > 72h > 24h
+        # Deduplicate multi-window snapshots per (brand, piece_key, platform), preferring latest > 28d > 7d > 72h > 24h
         _win_rank = {"latest": 5, "28d": 4, "7d": 3, "72h": 2, "24h": 1}
-        best_rows: dict[tuple[str, str], tuple[int, str, dict[str, Any]]] = {}
+        best_rows: dict[tuple[str, str, str], tuple[int, str, dict[str, Any]]] = {}
         for r in cockpit_rows:
+            b = str(r.get("brand") or "").lower()
             pk = str(r.get("piece_key") or "")
             pl = str(r.get("platform") or "").lower()
             w_rank = _win_rank.get(str(r.get("window_label") or "latest").lower(), 0)
             m_at = str(r.get("measured_at") or "")
-            dedup_key = (pk.lower(), pl)
+            dedup_key = (b, pk.lower(), pl)
             prev = best_rows.get(dedup_key)
             if prev is None or (w_rank, m_at) > (prev[0], prev[1]):
                 best_rows[dedup_key] = (w_rank, m_at, r)
@@ -1411,10 +1544,6 @@ async def get_retention_cockpit(
             pl = str(r.get("platform") or "").lower()
             pk = str(r.get("piece_key") or "")
             if brand_f != "all" and b != brand_f:
-                continue
-            if plat_f != "all" and pl != plat_f:
-                continue
-            if pk_f and pk.lower() != pk_f:
                 continue
             curve = normalize_curve_20(r.get("curve_20"))
             ret_3s = r.get("ret_3s_pct")
@@ -1426,12 +1555,22 @@ async def get_retention_cockpit(
             comp = r.get("completion_rate")
             if comp is None and len(curve) == 20:
                 comp = curve[-1]
-            items.append(
+            yt_id = _extract_yt_id(
+                pl,
+                external_id=r.get("external_id"),
+                source_url=r.get("source_url") or r.get("platform_url"),
+                metadata=r.get("metadata"),
+            )
+            raw_items.append(
                 {
                     "piece_key": pk,
                     "brand": b,
                     "platform": pl,
                     "views": _safe_int(r.get("views")),
+                    "likes": _safe_int(r.get("likes")) if r.get("likes") is not None else None,
+                    "comments": _safe_int(r.get("comments")) if r.get("comments") is not None else None,
+                    "shares": _safe_int(r.get("shares")) if r.get("shares") is not None else None,
+                    "saves": _safe_int(r.get("saves")) if r.get("saves") is not None else None,
                     "ret_3s_pct": round(_safe_float(ret_3s), 2) if ret_3s is not None else None,
                     "ret_50_pct": round(_safe_float(ret_50), 2) if ret_50 is not None else None,
                     "completion_rate": round(_safe_float(comp), 2) if comp is not None else None,
@@ -1440,7 +1579,11 @@ async def get_retention_cockpit(
                     else None,
                     "utm_clicks": _safe_int(r.get("utm_clicks")),
                     "hook_type": r.get("hook_type") or None,
+                    "hook_text": _extract_hook_text(r),
+                    "script_text": str(r.get("script_text")).strip() if r.get("script_text") else None,
                     "published_at": _iso_date_only(r.get("published_at")),
+                    "account_handle": r.get("account_handle") or None,
+                    "yt_id": yt_id,
                     "curve_20": curve,
                 }
             )
@@ -1501,14 +1644,10 @@ async def get_retention_cockpit(
                         pl = "tt"
                     elif pl == "youtube":
                         pl = "yt"
-                    if plat_f != "all" and pl != plat_f:
-                        continue
                     pk = _extract_piece_key(
                         r.get("piece_key") or r.get("code") or r.get("reel_id") or r.get("id"),
                         b_name,
                     )
-                    if pk_f and pk.lower() != pk_f:
-                        continue
                     curve = normalize_curve_20(r.get("retention_curve") or r.get("curve_20"))
                     skip = r.get("skip_rate")
                     ret_3s = r.get("ret_3s_pct")
@@ -1520,12 +1659,21 @@ async def get_retention_cockpit(
                     comp = r.get("completion_rate")
                     if comp is None and len(curve) == 20:
                         comp = curve[-1]
-                    items.append(
+                    yt_id = _extract_yt_id(
+                        pl,
+                        external_id=r.get("video_id") or r.get("external_id"),
+                        source_url=r.get("youtube_url") or r.get("platform_url") or r.get("source_url"),
+                    )
+                    raw_items.append(
                         {
                             "piece_key": pk,
                             "brand": b_name,
                             "platform": pl,
                             "views": _safe_int(r.get("views") or r.get("ig_views") or r.get("tt_views")),
+                            "likes": _safe_int(r.get("likes")) if r.get("likes") is not None else None,
+                            "comments": _safe_int(r.get("comments")) if r.get("comments") is not None else None,
+                            "shares": _safe_int(r.get("shares")) if r.get("shares") is not None else None,
+                            "saves": _safe_int(r.get("saves")) if r.get("saves") is not None else None,
                             "ret_3s_pct": round(_safe_float(ret_3s), 2) if ret_3s is not None else None,
                             "ret_50_pct": round(_safe_float(ret_50), 2) if ret_50 is not None else None,
                             "completion_rate": round(_safe_float(comp), 2) if comp is not None else None,
@@ -1534,7 +1682,11 @@ async def get_retention_cockpit(
                             else None,
                             "utm_clicks": _safe_int(r.get("utm_clicks") or r.get("clicks")),
                             "hook_type": r.get("hook_type") or r.get("hook") or None,
+                            "hook_text": _extract_hook_text(r),
+                            "script_text": str(r.get("script_text")).strip() if r.get("script_text") else None,
                             "published_at": pub,
+                            "account_handle": None,
+                            "yt_id": yt_id,
                             "curve_20": curve,
                         }
                     )
@@ -1550,15 +1702,18 @@ async def get_retention_cockpit(
                         if pub and pub < date_from_str:
                             continue
                         pk = _extract_piece_key(r.get("piece_key") or r.get("video_id"), b_name)
-                        if pk_f and pk.lower() != pk_f:
-                            continue
                         curve = normalize_curve_20(r.get("kurve"))
-                        items.append(
+                        yt_id = _extract_yt_id("yt", external_id=r.get("video_id"))
+                        raw_items.append(
                             {
                                 "piece_key": pk,
                                 "brand": b_name,
                                 "platform": "yt",
                                 "views": _safe_int(r.get("views")),
+                                "likes": _safe_int(r.get("likes")) if r.get("likes") is not None else None,
+                                "comments": _safe_int(r.get("comments")) if r.get("comments") is not None else None,
+                                "shares": None,
+                                "saves": None,
                                 "ret_3s_pct": curve[1] if len(curve) >= 2 else None,
                                 "ret_50_pct": curve[9] if len(curve) >= 10 else None,
                                 "completion_rate": curve[-1] if len(curve) == 20 else None,
@@ -1567,7 +1722,11 @@ async def get_retention_cockpit(
                                 else None,
                                 "utm_clicks": 0,
                                 "hook_type": None,
+                                "hook_text": _extract_hook_text(r),
+                                "script_text": None,
                                 "published_at": pub,
+                                "account_handle": None,
+                                "yt_id": yt_id,
                                 "curve_20": curve,
                             }
                         )
@@ -1579,6 +1738,139 @@ async def get_retention_cockpit(
                     "NanoBanana-Verbindung prüfen",
                 )
             )
+
+    # Cross-platform index per (brand, piece_key.lower())
+    platforms_sets: dict[tuple[str, str], set[str]] = {}
+    yt_id_by_piece: dict[tuple[str, str], str] = {}
+    for item in raw_items:
+        key = (item["brand"], item["piece_key"].lower())
+        platforms_sets.setdefault(key, set()).add(item["platform"])
+        if item.get("yt_id") and key not in yt_id_by_piece:
+            yt_id_by_piece[key] = item["yt_id"]
+
+    platforms_by_piece = {k: sorted(v) for k, v in platforms_sets.items()}
+
+    # Apply platform & piece_key filters
+    filtered: list[dict[str, Any]] = []
+    for item in raw_items:
+        if plat_f != "all" and item["platform"] != plat_f:
+            continue
+        if pk_f and item["piece_key"].lower() != pk_f:
+            continue
+        filtered.append(item)
+
+    return filtered, used_cockpit, gaps, platforms_by_piece, yt_id_by_piece
+
+
+async def get_retention_channels(
+    db: Optional[AsyncSession],
+    *,
+    period: str = "30d",
+) -> dict[str, Any]:
+    """Per-brand channel overview for the 2-step Channel -> Reel picker."""
+    period_key, _days, date_from, _date_to = _resolve_period(period)
+    cache_key = f"retention_channels:{period_key}"
+    hit, cached = _cache_get(cache_key)
+    if hit:
+        return cached
+
+    items, _used_cockpit, _gaps, _platforms_by_piece, _yt_by_piece = await _load_retention_items(
+        db,
+        date_from=date_from,
+        brand_f="all",
+        plat_f="all",
+        pk_f=None,
+    )
+
+    by_brand: dict[str, dict[str, Any]] = {}
+    for item in items:
+        b = item["brand"] or "unknown"
+        agg = by_brand.setdefault(
+            b,
+            {
+                "piece_keys": set(),
+                "curve_keys": set(),
+                "total_views": 0,
+                "ret3_weighted": 0.0,
+                "ret3_weight": 0,
+                "platforms": set(),
+                "account_handle": None,
+            },
+        )
+        pk_l = item["piece_key"].lower()
+        agg["piece_keys"].add(pk_l)
+        if len(item.get("curve_20") or []) == 20:
+            agg["curve_keys"].add(pk_l)
+        agg["total_views"] += item["views"]
+        if item.get("ret_3s_pct") is not None:
+            w = max(1, item["views"])
+            agg["ret3_weighted"] += float(item["ret_3s_pct"]) * w
+            agg["ret3_weight"] += w
+        if item.get("platform"):
+            agg["platforms"].add(item["platform"])
+        if not agg["account_handle"] and item.get("account_handle"):
+            agg["account_handle"] = item["account_handle"]
+
+    channels: list[dict[str, Any]] = []
+    for b, agg in by_brand.items():
+        label, handle = _brand_meta(b, agg["account_handle"])
+        avg_ret_3s = (
+            round(agg["ret3_weighted"] / agg["ret3_weight"], 1)
+            if agg["ret3_weight"] > 0
+            else None
+        )
+        channels.append(
+            {
+                "brand": b,
+                "label": label,
+                "handle": handle,
+                "reels_count": len(agg["piece_keys"]),
+                "curves_count": len(agg["curve_keys"]),
+                "total_views": agg["total_views"],
+                "avg_ret_3s_pct": avg_ret_3s,
+                "platforms": sorted(agg["platforms"]),
+            }
+        )
+
+    channels.sort(key=lambda c: (c["total_views"], c["reels_count"]), reverse=True)
+    result = {"period": period_key, "channels": channels}
+    _cache_set(cache_key, result)
+    return result
+
+
+async def get_retention_cockpit(
+    db: Optional[AsyncSession],
+    *,
+    period: str = "30d",
+    brand: str = "all",
+    platform: str = "all",
+    piece_key: Optional[str] = None,
+) -> dict[str, Any]:
+    """Retention cockpit: Views -> 3s-Hold -> 50%-Hold -> Completion -> UTM-Clicks + 20-pt curves."""
+    period_key, _days, date_from, _date_to = _resolve_period(period)
+    brand_f = (brand or "all").strip().lower()
+    _plat_aliases = {
+        "instagram": "ig",
+        "tiktok": "tt",
+        "youtube": "yt",
+        "facebook": "fb",
+    }
+    raw_plat = (platform or "all").strip().lower()
+    plat_f = _plat_aliases.get(raw_plat, raw_plat)
+    pk_f = (piece_key or "").strip().lower() or None
+    cache_key = f"retention:{period_key}:{brand_f}:{plat_f}:{pk_f or 'all'}"
+    hit, cached = _cache_get(cache_key)
+    if hit:
+        return cached
+
+    alerts: list[dict[str, str]] = []
+    items, used_cockpit, gaps, platforms_by_piece, yt_id_by_piece = await _load_retention_items(
+        db,
+        date_from=date_from,
+        brand_f=brand_f,
+        plat_f=plat_f,
+        pk_f=pk_f,
+    )
 
     # Aggregate funnel & 20-pt platform curves
     total_views = sum(i["views"] for i in items)
@@ -1604,7 +1896,7 @@ async def get_retention_cockpit(
     hold_50_count = round(total_views * (avg_50 / 100.0)) if (avg_50 is not None and total_views > 0) else None
     comp_count = round(total_views * (avg_comp / 100.0)) if (avg_comp is not None and total_views > 0) else None
 
-    # Average 20-point curve per platform
+    # Average 20-point curve per platform (or exact per-platform curve when piece_key is set)
     curves_by_platform: dict[str, list[list[float]]] = {}
     for i in items:
         c = i.get("curve_20") or []
@@ -1642,7 +1934,7 @@ async def get_retention_cockpit(
                 "S21-OCR / YouTube-Kurven über cockpit_sync.py nachziehen",
             )
         )
-    if not cockpit_rows:
+    if not used_cockpit:
         gaps.append(
             _gap(
                 "ki.karte & Kunden-Reels",
@@ -1651,23 +1943,66 @@ async def get_retention_cockpit(
             )
         )
 
-    breakdown = [
-        {
-            "piece_key": i["piece_key"],
-            "brand": i["brand"],
-            "platform": i["platform"],
-            "views": i["views"],
-            "ret_3s_pct": i["ret_3s_pct"],
-            "ret_50_pct": i["ret_50_pct"],
-            "completion_rate": i["completion_rate"],
-            "avg_watch_s": i["avg_watch_s"],
-            "utm_clicks": i["utm_clicks"],
-            "hook_type": i["hook_type"],
-            "published_at": i["published_at"],
-            "has_curve": len(i.get("curve_20") or []) == 20,
+    breakdown: list[dict[str, Any]] = []
+    for i in sorted(items, key=lambda x: x["views"], reverse=True)[:100]:
+        pkey_idx = (i["brand"], i["piece_key"].lower())
+        yt_id = i.get("yt_id") or yt_id_by_piece.get(pkey_idx)
+        breakdown.append(
+            {
+                "piece_key": i["piece_key"],
+                "brand": i["brand"],
+                "platform": i["platform"],
+                "platforms": platforms_by_piece.get(pkey_idx, [i["platform"]]),
+                "views": i["views"],
+                "ret_3s_pct": i["ret_3s_pct"],
+                "ret_50_pct": i["ret_50_pct"],
+                "completion_rate": i["completion_rate"],
+                "avg_watch_s": i["avg_watch_s"],
+                "utm_clicks": i["utm_clicks"],
+                "hook_type": i["hook_type"],
+                "hook_text": i.get("hook_text"),
+                "published_at": i["published_at"],
+                "has_curve": len(i.get("curve_20") or []) == 20,
+                "thumb_url": _build_thumb_url(i["brand"], i["piece_key"], yt_id),
+            }
+        )
+
+    selected_reel: Optional[dict[str, Any]] = None
+    if pk_f and items:
+        sorted_reel_items = sorted(items, key=lambda x: x["views"], reverse=True)
+        lead_item = sorted_reel_items[0]
+        pkey_idx = (lead_item["brand"], lead_item["piece_key"].lower())
+        best_yt_id = yt_id_by_piece.get(pkey_idx) or next(
+            (x.get("yt_id") for x in sorted_reel_items if x.get("yt_id")),
+            None,
+        )
+        best_hook = next((x.get("hook_text") for x in sorted_reel_items if x.get("hook_text")), None)
+        best_script = next((x.get("script_text") for x in sorted_reel_items if x.get("script_text")), None)
+        best_pub = next((x.get("published_at") for x in sorted_reel_items if x.get("published_at")), None)
+        selected_reel = {
+            "piece_key": lead_item["piece_key"],
+            "brand": lead_item["brand"],
+            "thumb_url": _build_thumb_url(lead_item["brand"], lead_item["piece_key"], best_yt_id),
+            "hook_text": best_hook,
+            "script_text": best_script,
+            "published_at": best_pub,
+            "platforms_detail": [
+                {
+                    "platform": x["platform"],
+                    "views": x["views"],
+                    "likes": x.get("likes"),
+                    "comments": x.get("comments"),
+                    "shares": x.get("shares"),
+                    "saves": x.get("saves"),
+                    "avg_watch_s": x.get("avg_watch_s"),
+                    "ret_3s_pct": x.get("ret_3s_pct"),
+                    "ret_50_pct": x.get("ret_50_pct"),
+                    "completion_rate": x.get("completion_rate"),
+                    "utm_clicks": x.get("utm_clicks"),
+                }
+                for x in sorted_reel_items
+            ],
         }
-        for i in sorted(items, key=lambda x: x["views"], reverse=True)[:100]
-    ]
 
     funnel_stages = [
         _stage("views", "Views", total_views, parent=None),
@@ -1723,11 +2058,132 @@ async def get_retention_cockpit(
         },
         "series": series,
         "breakdown": breakdown,
+        "selected_reel": selected_reel,
         "alerts": alerts,
         "gaps": gaps,
     }
     _cache_set(cache_key, result)
     return result
+
+
+# ── 3b. ULTRA-COMPACT MINI-THUMBNAIL PROXY ───────────────────────────────────
+
+def _evict_thumb_cache_if_needed(cache_dir: Path) -> None:
+    """Keep local thumbnail cache bounded to `THUMB_CACHE_MAX_FILES` files."""
+    try:
+        files = list(cache_dir.glob("*.webp"))
+        if len(files) < THUMB_CACHE_MAX_FILES:
+            return
+        files.sort(key=lambda p: p.stat().st_mtime)
+        to_remove = max(1, len(files) - THUMB_CACHE_MAX_FILES + 250)
+        for p in files[:to_remove]:
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def _compress_thumb_webp(raw_bytes: bytes) -> Optional[bytes]:
+    """Center-crop & resize to 72x128 (9:16) and encode as compact WebP (~2-4 KB)."""
+    try:
+        from PIL import Image, ImageOps
+
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            rgb = img.convert("RGB")
+            fitted = ImageOps.fit(
+                rgb,
+                THUMB_TARGET_SIZE,
+                method=Image.Resampling.LANCZOS,
+                centering=(0.5, 0.5),
+            )
+            buf = io.BytesIO()
+            fitted.save(buf, format="WEBP", quality=THUMB_WEBP_QUALITY, method=6)
+            return buf.getvalue()
+    except Exception:
+        return None
+
+
+async def get_retention_thumbnail(
+    *,
+    brand: str,
+    piece_key: str,
+    yt_id: Optional[str] = None,
+) -> Optional[bytes]:
+    """Fetch, compress (72x128 WebP), and disk-cache a reel mini-thumbnail.
+
+    SSRF-safe: strictly validates inputs and proxies ONLY allowlisted Supabase
+    `ugc-assets/lab-thumbs/...` and `i.ytimg.com` URLs.
+    """
+    b = (brand or "").strip().lower()
+    pk = (piece_key or "").strip()
+    yt = (yt_id or "").strip() or None
+
+    if not _THUMB_BRAND_RE.fullmatch(b):
+        return None
+    if not _THUMB_PIECE_RE.fullmatch(pk) or ".." in pk:
+        return None
+    if yt is not None and not _THUMB_YT_RE.fullmatch(yt):
+        return None
+
+    cache_key = hashlib.sha256(f"{b}|{pk}|{yt or ''}".encode("utf-8")).hexdigest()
+    cache_dir = THUMB_CACHE_DIR
+    cache_path = cache_dir / f"{cache_key}.webp"
+
+    if cache_path.is_file():
+        try:
+            return cache_path.read_bytes()
+        except OSError:
+            pass
+
+    candidate_urls: list[str] = []
+    crm_url = os.getenv("CRM_SUPABASE_URL", "").strip().rstrip("/")
+    if crm_url.startswith(("https://", "http://")):
+        lab_brand = _THUMB_LAB_BRAND.get(b, b)
+        candidate_urls.append(
+            f"{crm_url}/storage/v1/object/public/ugc-assets/lab-thumbs/{lab_brand}/{pk}.jpg"
+        )
+    if yt:
+        candidate_urls.append(f"https://i.ytimg.com/vi/{yt}/default.jpg")
+
+    if not candidate_urls:
+        return None
+
+    raw_bytes: Optional[bytes] = None
+    try:
+        async with httpx.AsyncClient(
+            timeout=HTTP_TIMEOUT_SECONDS,
+            follow_redirects=False,
+        ) as client:
+            for url in candidate_urls:
+                try:
+                    resp = await client.get(url)
+                    if resp.status_code == 200 and resp.content:
+                        raw_bytes = resp.content
+                        break
+                except Exception:
+                    continue
+    except Exception:
+        return None
+
+    if not raw_bytes:
+        return None
+
+    webp_bytes = _compress_thumb_webp(raw_bytes)
+    if not webp_bytes:
+        return None
+
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        _evict_thumb_cache_if_needed(cache_dir)
+        tmp_path = cache_dir / f".{cache_key}.{os.getpid()}.tmp"
+        tmp_path.write_bytes(webp_bytes)
+        tmp_path.replace(cache_path)
+    except OSError:
+        pass
+
+    return webp_bytes
 
 
 # ── 4. CRM & REVENUE ─────────────────────────────────────────────────────────
@@ -2312,7 +2768,10 @@ async def get_funnels_cockpit(
         utm_by_site["profilfoto-ki.de"][plat] += c
         utm_by_site["profilfoto-ki.de"]["total"] += c
         if d:
-            dm = daily_utm.setdefault(d, {"profilfoto": 0, "ki_automatisieren": 0, "autohaus": 0, "total": 0})
+            dm = daily_utm.setdefault(
+                d,
+                {"profilfoto": 0, "ki_automatisieren": 0, "ki_karte": 0, "autohaus": 0, "total": 0},
+            )
             dm["profilfoto"] += c
             dm["total"] += c
 
@@ -2324,16 +2783,32 @@ async def get_funnels_cockpit(
             continue
         site = str(row.get("site") or "").strip().lower()
         c = _safe_int(row.get("clicks"))
-        if site not in utm_by_site:
-            utm_by_site[site] = {"instagram": 0, "tiktok": 0, "facebook": 0, "youtube": 0, "other_utm": 0, "total": 0}
+        if site == "ki-automatisieren.de":
+            target_site = _SITE_KI_KARTE if _is_kikarte_utm_row(row) else _SITE_KI_AUTO
+        else:
+            target_site = site
+        if target_site not in utm_by_site:
+            utm_by_site[target_site] = {
+                "instagram": 0,
+                "tiktok": 0,
+                "facebook": 0,
+                "youtube": 0,
+                "other_utm": 0,
+                "total": 0,
+            }
         plat = _platform_of(str(row.get("source") or "")) or "other_utm"
-        utm_by_site[site][plat] += c
-        utm_by_site[site]["total"] += c
+        utm_by_site[target_site][plat] += c
+        utm_by_site[target_site]["total"] += c
         if d:
-            dm = daily_utm.setdefault(d, {"profilfoto": 0, "ki_automatisieren": 0, "autohaus": 0, "total": 0})
-            if site == "ki-automatisieren.de":
+            dm = daily_utm.setdefault(
+                d,
+                {"profilfoto": 0, "ki_automatisieren": 0, "ki_karte": 0, "autohaus": 0, "total": 0},
+            )
+            if target_site == _SITE_KI_KARTE:
+                dm["ki_karte"] += c
+            elif target_site == _SITE_KI_AUTO:
                 dm["ki_automatisieren"] += c
-            elif site == "autohaus-video.de":
+            elif target_site == "autohaus-video.de":
                 dm["autohaus"] += c
             dm["total"] += c
 

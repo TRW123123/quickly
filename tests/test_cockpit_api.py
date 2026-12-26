@@ -337,6 +337,7 @@ def test_all_six_cockpit_endpoints_require_auth():
         "/api/mobile/hub/outreach",
         "/api/mobile/hub/seo",
         "/api/mobile/hub/retention",
+        "/api/mobile/hub/retention/channels",
         "/api/mobile/hub/crm-revenue",
         "/api/mobile/hub/funnels",
         "/api/mobile/hub/gaps",
@@ -693,3 +694,321 @@ def test_normalize_curve_20():
     assert c20[0] == 100.0
     assert c20[-1] == pytest.approx(50.5, abs=0.5)
     assert svc.normalize_curve_20([]) == []
+
+
+# ── 11. Retention Channels, Selected Reel & Cross-Platform Enrichments ───────
+
+@pytest.mark.asyncio
+async def test_retention_channels_and_selected_reel_from_cockpit_schema(session, monkeypatch):
+    today_s = FIXED_TODAY.isoformat()
+    ig_curve = [100.0 - i * 3.0 for i in range(20)]
+    yt_curve = [100.0 - i * 2.5 for i in range(20)]
+
+    fake_rows = [
+        {
+            "piece_key": "KIA-093",
+            "brand": "kiauto",
+            "platform": "ig",
+            "hook_type": "pain",
+            "script_text": "Warum 90% der Betriebe Zeit verlieren\nUnd wie KI es löst.",
+            "published_at": today_s,
+            "external_id": "ig_93",
+            "source_url": "https://instagram.com/reel/abc",
+            "account_handle": "@ki_automatisieren",
+            "metadata": {},
+            "window_label": "latest",
+            "measured_at": f"{today_s}T12:00:00Z",
+            "views": 12000,
+            "likes": 400,
+            "comments": 20,
+            "shares": 80,
+            "saves": 50,
+            "avg_watch_s": 14.2,
+            "ret_3s_pct": 74.5,
+            "ret_50_pct": 42.1,
+            "completion_rate": 24.0,
+            "skip_rate": 25.5,
+            "utm_clicks": 12,
+            "curve_20": ig_curve,
+        },
+        {
+            "piece_key": "KIA-093",
+            "brand": "kiauto",
+            "platform": "yt",
+            "hook_type": "pain",
+            "script_text": "Warum 90% der Betriebe Zeit verlieren\nUnd wie KI es löst.",
+            "published_at": today_s,
+            "external_id": "dQw4w9WgXcQ",
+            "source_url": "https://www.youtube.com/shorts/dQw4w9WgXcQ",
+            "account_handle": "@ki_automatisieren",
+            "metadata": {"video_id": "dQw4w9WgXcQ"},
+            "window_label": "latest",
+            "measured_at": f"{today_s}T12:00:00Z",
+            "views": 5000,
+            "likes": 180,
+            "comments": 9,
+            "shares": 15,
+            "saves": 0,
+            "avg_watch_s": 16.0,
+            "ret_3s_pct": 80.0,
+            "ret_50_pct": 51.0,
+            "completion_rate": 31.0,
+            "skip_rate": 20.0,
+            "utm_clicks": 3,
+            "curve_20": yt_curve,
+        },
+        {
+            "piece_key": "PFS-101",
+            "brand": "profilfoto",
+            "platform": "tt",
+            "hook_type": "contrast",
+            "script_text": "Selfie vs Studio-Porträt",
+            "published_at": today_s,
+            "external_id": "tt_101",
+            "source_url": None,
+            "account_handle": "@profilfoto_ki",
+            "metadata": {},
+            "window_label": "latest",
+            "measured_at": f"{today_s}T12:00:00Z",
+            "views": 30000,
+            "likes": 900,
+            "comments": 30,
+            "shares": 120,
+            "saves": 70,
+            "avg_watch_s": 11.5,
+            "ret_3s_pct": 78.4,
+            "ret_50_pct": 39.0,
+            "completion_rate": 19.0,
+            "skip_rate": 21.6,
+            "utm_clicks": 40,
+            "curve_20": None,
+        },
+        {
+            "piece_key": "NEW-001",
+            "brand": "custombrand",
+            "platform": "ig",
+            "hook_type": None,
+            "script_text": None,
+            "published_at": today_s,
+            "external_id": "ig_new",
+            "source_url": None,
+            "account_handle": "custom.handle",
+            "metadata": {},
+            "window_label": "latest",
+            "measured_at": f"{today_s}T12:00:00Z",
+            "views": 1000,
+            "likes": 10,
+            "comments": 1,
+            "shares": 2,
+            "saves": 3,
+            "avg_watch_s": 8.0,
+            "ret_3s_pct": 60.0,
+            "ret_50_pct": 30.0,
+            "completion_rate": 15.0,
+            "skip_rate": 40.0,
+            "utm_clicks": 0,
+            "curve_20": None,
+        },
+    ]
+
+    async def _fake_cockpit_query(db, sql, params=None):
+        if "cockpit.content_pieces" in sql:
+            return fake_rows
+        return None
+
+    monkeypatch.setattr(svc, "_query_cockpit_table", _fake_cockpit_query)
+    app.dependency_overrides[get_current_user] = lambda: USER
+
+    async def _override_db():
+        yield session
+
+    app.dependency_overrides[get_db] = _override_db
+    client = TestClient(app)
+
+    # 1. Channels overview
+    ch_resp = client.get("/api/mobile/hub/retention/channels?period=30d")
+    assert ch_resp.status_code == 200
+    ch_data = ch_resp.json()
+    assert ch_data["period"] == "30d"
+    by_brand = {c["brand"]: c for c in ch_data["channels"]}
+    assert by_brand["profilfoto"]["label"] == "Profilfoto KI"
+    assert by_brand["profilfoto"]["handle"] == "@profilfoto_ki"
+    assert by_brand["profilfoto"]["reels_count"] == 1
+    assert by_brand["profilfoto"]["curves_count"] == 0
+    assert by_brand["profilfoto"]["total_views"] == 30000
+    assert by_brand["profilfoto"]["avg_ret_3s_pct"] == pytest.approx(78.4, abs=0.1)
+
+    assert by_brand["kiauto"]["label"] == "KI Automatisieren"
+    assert by_brand["kiauto"]["handle"] == "@ki_automatisieren"
+    assert by_brand["kiauto"]["reels_count"] == 1
+    assert by_brand["kiauto"]["curves_count"] == 1
+    assert by_brand["kiauto"]["total_views"] == 17000
+    assert by_brand["kiauto"]["platforms"] == ["ig", "yt"]
+
+    assert by_brand["custombrand"]["label"] == "Custombrand"
+    assert by_brand["custombrand"]["handle"] == "@custom.handle"
+
+    # 2. Retention with specific piece_key -> selected_reel + per-platform curves + thumb_url with yt_id
+    r_resp = client.get("/api/mobile/hub/retention?period=30d&brand=kiauto&platform=all&piece_key=KIA-093")
+    assert r_resp.status_code == 200
+    r_data = r_resp.json()
+    _assert_cockpit_contract(r_data, "retention", "30d")
+
+    assert len(r_data["breakdown"]) == 2
+    for row in r_data["breakdown"]:
+        assert row["platforms"] == ["ig", "yt"]
+        assert row["hook_text"] == "Warum 90% der Betriebe Zeit verlieren"
+        assert row["thumb_url"] == "/api/mobile/hub/thumb?brand=kiauto&piece_key=KIA-093&yt_id=dQw4w9WgXcQ"
+
+    series_by_pl = {s["platform"]: s for s in r_data["series"]}
+    assert set(series_by_pl.keys()) == {"ig", "yt"}
+    assert series_by_pl["ig"]["sample_size"] == 1
+    assert series_by_pl["ig"]["points"] == ig_curve
+    assert series_by_pl["yt"]["points"] == yt_curve
+
+    sr = r_data["selected_reel"]
+    assert sr is not None
+    assert sr["piece_key"] == "KIA-093"
+    assert sr["brand"] == "kiauto"
+    assert sr["thumb_url"] == "/api/mobile/hub/thumb?brand=kiauto&piece_key=KIA-093&yt_id=dQw4w9WgXcQ"
+    assert sr["hook_text"] == "Warum 90% der Betriebe Zeit verlieren"
+    assert "Und wie KI es löst." in sr["script_text"]
+    assert len(sr["platforms_detail"]) == 2
+    ig_det = next(p for p in sr["platforms_detail"] if p["platform"] == "ig")
+    assert ig_det["views"] == 12000
+    assert ig_det["likes"] == 400
+    assert ig_det["comments"] == 20
+    assert ig_det["shares"] == 80
+    assert ig_det["saves"] == 50
+    assert ig_det["utm_clicks"] == 12
+
+
+# ── 12. Public Mini-Thumbnail Proxy (SSRF guard, WebP resize, cache, 404) ───
+
+def test_thumb_proxy_public_ssrf_webp_resize_fallback_and_404(monkeypatch, tmp_path):
+    import io
+    from PIL import Image
+
+    monkeypatch.setattr(svc, "THUMB_CACHE_DIR", tmp_path / "thumb-cache")
+
+    # Build a synthetic 720x1280 JPEG image
+    src_img = Image.new("RGB", (720, 1280), color=(40, 120, 210))
+    buf = io.BytesIO()
+    src_img.save(buf, format="JPEG", quality=90)
+    sample_jpg = buf.getvalue()
+
+    calls: list[str] = []
+
+    def _thumb_handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        calls.append(url)
+        if url == "https://crm.example.test/storage/v1/object/public/ugc-assets/lab-thumbs/kiauto/KIA-093.jpg":
+            return httpx.Response(200, content=sample_jpg, headers={"Content-Type": "image/jpeg"}, request=request)
+        if url == "https://i.ytimg.com/vi/dQw4w9WgXcQ/default.jpg":
+            return httpx.Response(200, content=sample_jpg, headers={"Content-Type": "image/jpeg"}, request=request)
+        return httpx.Response(404, content=b"not found", request=request)
+
+    _patch_httpx(monkeypatch, _thumb_handler)
+
+    # IMPORTANT: NO auth override! Must work publicly without Bearer token.
+    app.dependency_overrides.clear()
+    client = TestClient(app)
+
+    # 1. SSRF / invalid parameter rejection (400 or 422)
+    for bad_url in (
+        "/api/mobile/hub/thumb?brand=../etc&piece_key=KIA-093",
+        "/api/mobile/hub/thumb?brand=http://evil&piece_key=KIA-093",
+        "/api/mobile/hub/thumb?brand=kiauto&piece_key=../../secret",
+        "/api/mobile/hub/thumb?brand=kiauto&piece_key=a/b",
+        "/api/mobile/hub/thumb?brand=kiauto&piece_key=KIA-093&yt_id=../bad",
+        "/api/mobile/hub/thumb?brand=kiauto&piece_key=KIA-093&yt_id=ab",
+    ):
+        bad_resp = client.get(bad_url)
+        assert bad_resp.status_code in (400, 422), f"Expected 400/422 for {bad_url}, got {bad_resp.status_code}"
+    assert len(calls) == 0
+
+    # 2. Primary Supabase hit -> WebP <= 72x128 and < 10 KB + immutable Cache-Control
+    ok = client.get("/api/mobile/hub/thumb?brand=kiauto&piece_key=KIA-093")
+    assert ok.status_code == 200
+    assert ok.headers["content-type"] == "image/webp"
+    assert "max-age=604800" in ok.headers["cache-control"]
+    assert "immutable" in ok.headers["cache-control"]
+    assert len(ok.content) < 10_000
+    with Image.open(io.BytesIO(ok.content)) as out_im:
+        assert out_im.format == "WEBP"
+        assert out_im.size == (72, 128)
+    assert len(calls) == 1
+
+    # 3. Second request served from local disk cache (no extra upstream call)
+    ok_cached = client.get("/api/mobile/hub/thumb?brand=kiauto&piece_key=KIA-093")
+    assert ok_cached.status_code == 200
+    assert ok_cached.content == ok.content
+    assert len(calls) == 1
+
+    # 4. Fallback to YouTube i.ytimg.com when Supabase 404s
+    yt_resp = client.get("/api/mobile/hub/thumb?brand=kiauto&piece_key=MISSING-1&yt_id=dQw4w9WgXcQ")
+    assert yt_resp.status_code == 200
+    assert yt_resp.headers["content-type"] == "image/webp"
+    assert len(yt_resp.content) < 10_000
+    assert any("i.ytimg.com/vi/dQw4w9WgXcQ/default.jpg" in u for u in calls)
+
+    # 5. Missing on both upstreams -> 404 with 1h Cache-Control
+    miss = client.get("/api/mobile/hub/thumb?brand=kiauto&piece_key=DOES-NOT-EXIST")
+    assert miss.status_code == 404
+    assert "max-age=3600" in miss.headers["cache-control"]
+
+
+# ── 13. Funnels UTM split: ki-automatisieren.de (KI Automatisieren vs ki.karte) ──
+
+@pytest.mark.asyncio
+async def test_funnels_splits_ki_automatisieren_and_ki_karte_utm_clicks(session, monkeypatch):
+    today_s = FIXED_TODAY.isoformat()
+    base_handler = _mock_supabase_handler()
+
+    def _split_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "crm.example.test" and request.url.path.endswith("/rpc/lab_site_clicks_daily"):
+            return httpx.Response(
+                200,
+                json=[
+                    {"day": today_s, "site": "ki-automatisieren.de", "source": "instagram", "medium": "social", "campaign": "bio", "is_utm": True, "clicks": 19},
+                    {"day": today_s, "site": "ki-automatisieren.de", "source": "tiktok", "medium": "social", "campaign": "bio", "is_utm": True, "clicks": 22},
+                    {"day": today_s, "site": "ki-automatisieren.de", "source": "instagram", "medium": "social", "campaign": "ki-karte-bio", "is_utm": True, "clicks": 65},
+                    {"day": today_s, "site": "ki-automatisieren.de", "source": "instagram", "medium": "dm", "campaign": "ki-karte-dm", "is_utm": True, "clicks": 11},
+                    {"day": today_s, "site": "ki-automatisieren.de", "source": "instagram", "medium": "social", "campaign": "(leer)", "path": "/karte", "is_utm": True, "clicks": 4},
+                    {"day": today_s, "site": "autohaus-video.de", "source": "youtube", "medium": "social", "campaign": "bio", "is_utm": True, "clicks": 15},
+                ],
+                request=request,
+            )
+        return base_handler(request)
+
+    _patch_httpx(monkeypatch, _split_handler)
+    app.dependency_overrides[get_current_user] = lambda: USER
+
+    async def _override_db():
+        yield session
+
+    app.dependency_overrides[get_db] = _override_db
+    client = TestClient(app)
+
+    resp = client.get("/api/mobile/hub/funnels?period=30d")
+    assert resp.status_code == 200
+    data = resp.json()
+
+    utm_rows = {b["site"]: b for b in data["breakdown"] if b.get("kind") == "utm_site"}
+    assert "ki-automatisieren.de" not in utm_rows
+    assert "ki-automatisieren.de (KI Automatisieren)" in utm_rows
+    assert "ki-automatisieren.de (ki.karte)" in utm_rows
+
+    kia = utm_rows["ki-automatisieren.de (KI Automatisieren)"]
+    assert kia["instagram"] == 19
+    assert kia["tiktok"] == 22
+    assert kia["total"] == 41
+
+    kk = utm_rows["ki-automatisieren.de (ki.karte)"]
+    assert kk["instagram"] == 65 + 11 + 4
+    assert kk["total"] == 80
+
+    # Sum check: no double counting (35+20 profilfoto + 41 kia + 80 ki.karte + 15 autohaus = 191)
+    kpis = {k["key"]: k["value"] for k in data["kpis"]}
+    assert kpis["utm_clicks_total"] == sum(r["total"] for r in utm_rows.values())
+    assert kpis["utm_clicks_total"] == 35 + 20 + 41 + 80 + 15

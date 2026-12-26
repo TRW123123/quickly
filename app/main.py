@@ -356,6 +356,7 @@ app.include_router(reply_inbox_router.router, dependencies=_auth_deps)
 app.include_router(mobile_router.router, dependencies=_auth_deps)
 app.include_router(command_center_router.router, dependencies=_auth_deps)
 app.include_router(cockpit_api_router.router, dependencies=_auth_deps)
+app.include_router(cockpit_api_router.public_router)
 app.include_router(crm_leads_router.router, dependencies=_auth_deps)
 
 # lightweight public utility for MX-based provider detection
