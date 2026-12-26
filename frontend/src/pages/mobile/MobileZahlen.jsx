@@ -60,9 +60,7 @@ const DEFAULT_RETENTION_PLATFORMS = [
   { id: 'facebook', label: 'Facebook' },
 ];
 
-const DEFAULT_CRM_SEGMENTS = [
-  { id: 'all', label: 'Alle Segmente' },
-];
+const DEFAULT_CRM_SEGMENTS = [{ id: 'all', label: 'Alle Segmente' }];
 
 function formatUpdatedAt(iso) {
   if (!iso) return '';
@@ -106,7 +104,7 @@ function FilterPillRow({ label, options, value, onChange }) {
   if (!options || options.length <= 1) return null;
   return (
     <div
-      className="no-scrollbar flex items-center gap-1.5 overflow-x-auto px-4 pb-2.5"
+      className="no-scrollbar flex items-center gap-1.5 overflow-x-auto border-t border-slate-100 px-4 py-2"
       role="group"
       aria-label={label}
     >
@@ -118,10 +116,10 @@ function FilterPillRow({ label, options, value, onChange }) {
             type="button"
             onClick={() => onChange(opt.id)}
             aria-pressed={active}
-            className={`min-h-[32px] shrink-0 rounded-full border px-3 text-xs font-medium transition-colors ${
+            className={`min-h-[32px] shrink-0 rounded-lg border px-2.5 text-[11.5px] font-medium transition-colors ${
               active
-                ? 'border-indigo-600 bg-indigo-50 text-indigo-700'
-                : 'border-slate-200 bg-white text-slate-600 active:bg-slate-100'
+                ? 'border-indigo-500/40 bg-indigo-50/80 font-semibold text-indigo-700'
+                : 'border-transparent bg-transparent text-slate-500 active:bg-slate-100'
             }`}
           >
             {opt.label}
@@ -176,30 +174,41 @@ function LegacyLiveNumbersDetail({ period }) {
   const dateTo = data?.date_to || '';
 
   return (
-    <section className="rounded-2xl border border-slate-200/80 bg-white px-4 py-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+    <section className="rounded-2xl border border-slate-200/75 bg-white px-4 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.03),0_4px_12px_-4px_rgba(15,23,42,0.04)]">
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
         aria-expanded={open}
-        className="flex w-full items-center justify-between gap-2 text-left"
+        className="flex min-h-[44px] w-full items-center justify-between gap-3 text-left"
       >
-        <div>
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+        <div className="min-w-0">
+          <h2 className="text-[13px] font-semibold text-slate-900">
             KI-Karte SVG-Trichter &amp; Live-Detail
           </h2>
           <p className="mt-0.5 text-[11px] text-slate-400">
             Konischer Trichter inkl. Rollen-Split &amp; Profilfoto-Umsatz
           </p>
         </div>
-        <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-600">
-          {open ? 'Zuklappen ▲' : 'Öffnen ▼'}
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-50 text-slate-400">
+          <svg
+            viewBox="0 0 20 20"
+            className={`h-4 w-4 transition-transform duration-200 ${open ? 'rotate-180' : ''}`}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M5.5 7.5 10 12l4.5-4.5" />
+          </svg>
         </span>
       </button>
 
       {open && (
-        <div className="mt-3.5 space-y-4 border-t border-slate-100 pt-3.5">
+        <div className="mt-3 space-y-4 border-t border-slate-100 pt-3.5">
           {error && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+            <div className="rounded-xl border border-rose-200/80 bg-rose-50/70 px-3 py-2 text-xs text-rose-800">
               {error}
             </div>
           )}
@@ -208,7 +217,7 @@ function LegacyLiveNumbersDetail({ period }) {
             <div className="h-40 w-full animate-pulse rounded-xl bg-slate-100" />
           ) : kikarte.available ? (
             <div>
-              <div className="mb-2 flex items-center justify-between text-[11px] text-slate-400 tabular-nums">
+              <div className="mb-2.5 flex items-center justify-between text-[11px] text-slate-400 tabular-nums">
                 <span>
                   {Number(kikarte.total_views) > 0
                     ? `${formatInt(kikarte.total_views)} Reel-Views`
@@ -223,20 +232,24 @@ function LegacyLiveNumbersDetail({ period }) {
               <KikarteFunnelSvg steps={kikarte.steps} roles={kikarte.roles} />
             </div>
           ) : (
-            <p className="text-xs text-slate-500">KI-Karte Live-Trichter aktuell nicht erreichbar.</p>
+            <p className="text-xs text-slate-400">KI-Karte Live-Trichter aktuell nicht erreichbar.</p>
           )}
 
           {revenue.available && (
-            <div className="grid grid-cols-2 gap-2 border-t border-slate-100 pt-3 text-xs tabular-nums">
-              <div className="rounded-xl bg-slate-50 px-3 py-2">
-                <div className="text-[11px] text-slate-500">Profilfoto-KI Umsatz</div>
-                <div className="mt-0.5 text-base font-bold text-slate-900">
+            <div className="grid grid-cols-2 gap-2.5 border-t border-slate-100 pt-3.5 text-xs tabular-nums">
+              <div className="rounded-xl border border-slate-200/60 bg-slate-50/70 px-3 py-2.5">
+                <div className="text-[10.5px] font-medium uppercase tracking-wider text-slate-400">
+                  Profilfoto-KI
+                </div>
+                <div className="mt-1 text-base font-bold text-slate-950">
                   {formatEur(revenue.total_eur)}
                 </div>
               </div>
-              <div className="rounded-xl bg-slate-50 px-3 py-2">
-                <div className="text-[11px] text-slate-500">Zahlende Kunden</div>
-                <div className="mt-0.5 text-base font-bold text-slate-900">
+              <div className="rounded-xl border border-slate-200/60 bg-slate-50/70 px-3 py-2.5">
+                <div className="text-[10.5px] font-medium uppercase tracking-wider text-slate-400">
+                  Zahlende Kunden
+                </div>
+                <div className="mt-1 text-base font-bold text-slate-950">
                   {formatInt(revenue.paying_customers)}
                 </div>
               </div>
@@ -244,27 +257,29 @@ function LegacyLiveNumbersDetail({ period }) {
           )}
 
           {appDownloads.length > 0 && (
-            <div className="border-t border-slate-100 pt-3">
-              <h3 className="text-xs font-semibold text-slate-900">iPhone-Downloads</h3>
-              <p className="mt-0.5 text-[11px] text-slate-500">
-                Neue Downloads · Apple-Stand {appDownloads[0].as_of.slice(8)}.{appDownloads[0].as_of.slice(5, 7)}.
-              </p>
-              <table className="mt-2 w-full text-xs tabular-nums">
+            <div className="border-t border-slate-100 pt-3.5">
+              <div className="flex items-baseline justify-between gap-2">
+                <h3 className="text-xs font-semibold text-slate-900">iPhone-Downloads</h3>
+                <span className="text-[11px] text-slate-400 tabular-nums">
+                  Apple-Stand {appDownloads[0].as_of.slice(8)}.{appDownloads[0].as_of.slice(5, 7)}.
+                </span>
+              </div>
+              <table className="mt-2.5 w-full text-xs tabular-nums">
                 <thead>
-                  <tr className="text-[11px] text-slate-400">
-                    <th className="pb-1 text-left font-medium">App</th>
-                    <th className="pb-1 text-right font-medium">Letzter Tag</th>
-                    <th className="pb-1 text-right font-medium">30 Tage</th>
-                    <th className="pb-1 text-right font-medium">Gesamt</th>
+                  <tr className="border-b border-slate-100 text-[10.5px] text-slate-400">
+                    <th className="pb-1.5 text-left font-medium">App</th>
+                    <th className="pb-1.5 text-right font-medium">Tag</th>
+                    <th className="pb-1.5 text-right font-medium">30T</th>
+                    <th className="pb-1.5 text-right font-medium">Gesamt</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody className="divide-y divide-slate-100">
                   {appDownloads.map((a) => (
-                    <tr key={a.app} className="border-t border-slate-100">
-                      <td className="py-1.5 pr-2 text-slate-700">{a.app}</td>
-                      <td className="py-1.5 text-right text-slate-500">{formatInt(a.last_day)}</td>
-                      <td className="py-1.5 text-right font-bold text-slate-900">{formatInt(a.days_30)}</td>
-                      <td className="py-1.5 text-right text-slate-500">{formatInt(a.total)}</td>
+                    <tr key={a.app}>
+                      <td className="py-2 pr-2 font-medium text-slate-700">{a.app}</td>
+                      <td className="py-2 text-right text-slate-500">{formatInt(a.last_day)}</td>
+                      <td className="py-2 text-right font-bold text-slate-950">{formatInt(a.days_30)}</td>
+                      <td className="py-2 text-right text-slate-500">{formatInt(a.total)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -475,12 +490,12 @@ export default function MobileZahlen() {
   const areaGaps = Array.isArray(data?.gaps) ? data.gaps : [];
 
   return (
-    <div className="pb-6">
+    <div className="pb-8">
       <MobileHeader
         title="Cockpit"
         subtitle={
           updatedTime
-            ? `${areaMeta.label} · ${periodMeta.label} · Stand ${updatedTime}`
+            ? `${areaMeta.label} · ${periodMeta.label} · ${updatedTime}`
             : `${areaMeta.label} · ${periodMeta.label}`
         }
         onRefresh={() => {
@@ -491,60 +506,64 @@ export default function MobileZahlen() {
         }}
         refreshing={loading}
       >
-        {/* 5 Bereichs-Pills */}
-        <div
-          className="no-scrollbar flex items-center gap-1.5 overflow-x-auto px-4 pb-2.5"
-          role="tablist"
-          aria-label="Cockpit-Bereich wählen"
-        >
-          {AREAS.map((a) => {
-            const active = area === a.id;
-            return (
-              <button
-                key={a.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => handleSelectArea(a.id)}
-                className={`min-h-[36px] shrink-0 rounded-full px-3.5 text-xs font-semibold transition-colors ${
-                  active
-                    ? 'bg-indigo-600 text-white shadow-sm'
-                    : 'bg-slate-100 text-slate-600 active:bg-slate-200'
-                }`}
-              >
-                {a.label}
-              </button>
-            );
-          })}
+        {/* Clean Area Navigation Track */}
+        <div className="px-4 pb-2.5">
+          <div
+            className="no-scrollbar flex items-center gap-1 overflow-x-auto rounded-xl border border-slate-200/70 bg-slate-100/85 p-1"
+            role="tablist"
+            aria-label="Cockpit-Bereich wählen"
+          >
+            {AREAS.map((a) => {
+              const active = area === a.id;
+              return (
+                <button
+                  key={a.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => handleSelectArea(a.id)}
+                  className={`min-h-[38px] shrink-0 rounded-lg px-3.5 text-xs transition-all ${
+                    active
+                      ? 'bg-white font-semibold text-slate-950 shadow-[0_1px_2px_rgba(15,23,42,0.08),0_0_0_1px_rgba(15,23,42,0.04)]'
+                      : 'font-medium text-slate-500 active:text-slate-800'
+                  }`}
+                >
+                  {a.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        {/* Zeitraum-Pills: 7T | 14T | 30T | 90T | Alle */}
-        <div
-          className="flex items-center gap-1 px-4 pb-2.5"
-          role="group"
-          aria-label="Zeitraum wählen"
-        >
-          {PERIODS.map((p) => {
-            const active = period === p.id;
-            return (
-              <button
-                key={p.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => setPeriod(p.id)}
-                className={`min-h-[34px] flex-1 rounded-full px-2 text-xs font-medium transition-colors ${
-                  active
-                    ? 'bg-slate-900 text-white shadow-sm'
-                    : 'bg-slate-100 text-slate-600 active:bg-slate-200'
-                }`}
-              >
-                {p.short}
-              </button>
-            );
-          })}
+        {/* Period Segmented Control: 7T | 14T | 30T | 90T | Alle */}
+        <div className="px-4 pb-2.5">
+          <div
+            className="grid grid-cols-5 gap-0.5 rounded-xl border border-slate-200/60 bg-slate-100/70 p-0.5"
+            role="group"
+            aria-label="Zeitraum wählen"
+          >
+            {PERIODS.map((p) => {
+              const active = period === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setPeriod(p.id)}
+                  className={`min-h-[34px] rounded-[9px] text-[11.5px] transition-all tabular-nums ${
+                    active
+                      ? 'bg-white font-semibold text-slate-900 shadow-[0_1px_2px_rgba(15,23,42,0.07)]'
+                      : 'font-medium text-slate-500 active:text-slate-800'
+                  }`}
+                >
+                  {p.short}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        {/* Bereichsspezifische Filter-Pills */}
+        {/* Subordinate Area-Specific Filter Bar */}
         {area === 'outreach' && (
           <FilterPillRow
             label="Kanal filtern"
@@ -580,21 +599,24 @@ export default function MobileZahlen() {
       </MobileHeader>
 
       <div className="mx-auto max-w-xl space-y-4 px-4 pt-4">
-        {/* Ehrlicher Fehlerzustand + Retry */}
+        {/* Honest Error State + Retry */}
         {error && !data && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs text-rose-900">
-            <span className="min-w-0 flex-1">{error}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-rose-200/80 bg-white px-4 py-3 text-xs shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+            <div className="flex min-w-0 flex-1 items-center gap-2 text-rose-900">
+              <span className="h-2 w-2 shrink-0 rounded-full bg-rose-500" aria-hidden="true" />
+              <span className="min-w-0 flex-1">{error}</span>
+            </div>
             <button
               type="button"
               onClick={() => loadArea({ force: true })}
-              className="shrink-0 rounded-full bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white active:bg-rose-700"
+              className="min-h-[38px] shrink-0 rounded-xl bg-rose-600 px-3.5 text-xs font-semibold text-white active:bg-rose-700"
             >
               Erneut laden
             </button>
           </div>
         )}
 
-        {/* Retention: 2-stufige Kanal → Reel Auswahl + Einzel-Reel-Ansicht */}
+        {/* Retention: 2-stage Channel -> Reel Picker + Single-Reel View */}
         {area === 'retention' && (
           <ReelChannelPicker
             channels={retentionChannels}
@@ -618,12 +640,12 @@ export default function MobileZahlen() {
           />
         )}
 
-        {/* KPI-Leiste (bei Einzel-Reel-Inspektion im Retention-Tab ausgeblendet) */}
+        {/* KPI Strip (hidden during single-reel inspection in Retention tab) */}
         {!(area === 'retention' && pieceKey) && (
           <KpiStrip kpis={data?.kpis || []} loading={loading && !data} />
         )}
 
-        {/* Visueller Trichter im ki.karte-Muster */}
+        {/* Visual Funnel Card */}
         {!(area === 'retention' && pieceKey) && (
           <VisualFunnelCard
             funnel={data?.funnel}
@@ -637,7 +659,7 @@ export default function MobileZahlen() {
           />
         )}
 
-        {/* Aggregierte Retention-Haltekurven (wenn kein Einzel-Reel gewählt) */}
+        {/* Aggregated Retention Curves (when no single reel is selected) */}
         {area === 'retention' && !pieceKey && (
           <RetentionCurveChart
             series={Array.isArray(data?.series) ? data.series : []}
@@ -645,7 +667,7 @@ export default function MobileZahlen() {
           />
         )}
 
-        {/* Sortierbare Drilldown-Tabelle / Kartenliste (in Retention ersetzt durch ReelChannelPicker Stufe 2) */}
+        {/* Sortable Drilldown Table / Card List (in Retention replaced by ReelChannelPicker Stage 2) */}
         {area !== 'retention' && (
           <DrilldownTable
             rows={Array.isArray(data?.breakdown) ? data.breakdown : []}
@@ -659,17 +681,17 @@ export default function MobileZahlen() {
           />
         )}
 
-        {/* Bestehender KI-Karte SVG-Trichter als aufklappbares Live-Detail im Funnels-Tab */}
+        {/* Existing KI-Karte SVG Funnel as collapsible Live Detail in Funnels tab */}
         {area === 'funnels' && <LegacyLiveNumbersDetail period={period} />}
 
-        {/* Bereichsspezifische Datenlücken & Alerts */}
+        {/* Area-specific Data Gaps & Alerts */}
         <GapBanner alerts={combinedAlerts} gaps={areaGaps} />
 
-        {/* Systemweite Datenlücken (/api/mobile/hub/gaps) auf Abruf */}
-        <section className="rounded-2xl border border-slate-200/80 bg-white px-4 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-          <div className="flex items-center justify-between gap-2">
+        {/* System-wide Data Gaps (/api/mobile/hub/gaps) on demand */}
+        <section className="rounded-2xl border border-slate-200/75 bg-white px-4 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+          <div className="flex min-h-[44px] items-center justify-between gap-3">
             <div className="min-w-0">
-              <div className="text-xs font-semibold text-slate-700">Systemweite Datenlücken</div>
+              <div className="text-[13px] font-semibold text-slate-800">Systemweite Datenlücken</div>
               <div className="text-[11px] text-slate-400">
                 Alle offenen Lücken über alle 5 Bereiche
               </div>
@@ -678,13 +700,13 @@ export default function MobileZahlen() {
               type="button"
               onClick={() => loadGlobalGaps(Boolean(globalGaps))}
               disabled={globalGapsLoading}
-              className="shrink-0 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 active:bg-slate-100 disabled:opacity-50"
+              className="min-h-[38px] shrink-0 rounded-xl border border-slate-200/80 bg-slate-50/90 px-3 text-xs font-semibold text-slate-700 transition-colors active:bg-slate-100 disabled:opacity-50"
             >
               {globalGapsLoading
                 ? 'Lädt …'
                 : globalGaps
                   ? 'Aktualisieren'
-                  : 'Alle Lücken prüfen'}
+                  : 'Prüfen'}
             </button>
           </div>
 
@@ -702,7 +724,7 @@ export default function MobileZahlen() {
                   defaultOpen
                 />
               ) : (
-                <p className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+                <p className="rounded-xl border border-emerald-200/70 bg-emerald-50/70 px-3 py-2 text-xs font-medium text-emerald-800">
                   Keine offenen Datenlücken gemeldet.
                 </p>
               )}
