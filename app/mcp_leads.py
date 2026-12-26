@@ -225,3 +225,5 @@ async def leads_mcp_lifespan():
 
 # Campaign / blocklist-aware tools share this server (same /api/mcp endpoint and auth).
 from app import mcp_campaigns as _mcp_campaigns  # noqa: E402,F401
+# Read-only System Cockpit tools share this server (same /api/mcp endpoint and auth).
+from app import mcp_cockpit_tools as _mcp_cockpit_tools  # noqa: E402,F401
