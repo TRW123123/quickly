@@ -109,6 +109,9 @@ def run_sync(
                     written["outreach_daily"] = writer.upsert_outreach_daily(
                         results["outreach"].records.get("outreach_daily", [])
                     )
+                    outreach_gap_metrics = {g.metric for g in results["outreach"].gaps}
+                    if "quickly_pg_outreach" not in outreach_gap_metrics:
+                        writer.delete_data_gaps([("outreach", "quickly_pg_outreach")])
                 if "revenue" in results:
                     written["revenue_events"] = writer.upsert_revenue_events(
                         results["revenue"].records.get("revenue_events", [])

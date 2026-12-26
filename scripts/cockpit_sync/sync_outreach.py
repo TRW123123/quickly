@@ -179,10 +179,29 @@ def _fetch_quickly_daily_from_pg(pg_dsn: str) -> tuple[list[dict[str, Any]], str
     try:
         with psycopg2.connect(pg_dsn) as conn:
             with conn.cursor() as cur:
+                # Enrolled leads per campaign/day
+                cur.execute(
+                    """
+                    SELECT COALESCE(campaign_id::text, 'unknown') AS camp,
+                           DATE(enrolled_at) AS day,
+                           COUNT(*) AS leads_cnt
+                    FROM quickly.campaign_lead
+                    WHERE enrolled_at IS NOT NULL
+                    GROUP BY 1, 2
+                    """
+                )
+                for camp, d, cnt in cur.fetchall():
+                    if not d:
+                        continue
+                    key = (f"camp_{camp}", d)
+                    if key not in buckets:
+                        buckets[key] = _blank_bucket("quickly", f"camp_{camp}", d, "claw_pg_quickly")
+                    buckets[key]["leads_added"] += int(cnt)
+
                 # Sent emails per campaign/day
                 cur.execute(
                     """
-                    SELECT COALESCE(c.id::text, 'unknown') AS camp,
+                    SELECT COALESCE(c.id::text, e.campaign_id::text, 'unknown') AS camp,
                            DATE(e.sent_at) AS day,
                            COUNT(*) AS sent_cnt
                     FROM quickly.email_log e
@@ -200,14 +219,25 @@ def _fetch_quickly_daily_from_pg(pg_dsn: str) -> tuple[list[dict[str, Any]], str
                     buckets[key]["sent"] += int(cnt)
                     buckets[key]["delivered"] += int(cnt)
 
-                # Bounces per campaign/day
+                # Bounces per campaign/day (`bounce_event` has email + inbox_id, no campaign_id)
                 cur.execute(
                     """
-                    SELECT COALESCE(campaign_id::text, 'unknown') AS camp,
-                           DATE(created_at) AS day,
+                    SELECT COALESCE(matched.campaign_id::text, 'unknown') AS camp,
+                           DATE(b.created_at) AS day,
                            COUNT(*) AS bounce_cnt
-                    FROM quickly.bounce_event
-                    WHERE created_at IS NOT NULL
+                    FROM quickly.bounce_event b
+                    LEFT JOIN LATERAL (
+                        SELECT e.campaign_id
+                        FROM quickly.lead l
+                        JOIN quickly.email_log e ON e.lead_id = l.id
+                        WHERE LOWER(l.email) = LOWER(b.email)
+                          AND (e.sent_at IS NULL OR e.sent_at <= b.created_at + INTERVAL '1 day')
+                        ORDER BY (e.inbox_id = b.inbox_id) DESC NULLS LAST,
+                                 e.sent_at DESC NULLS LAST,
+                                 e.id DESC
+                        LIMIT 1
+                    ) matched ON TRUE
+                    WHERE b.created_at IS NOT NULL
                     GROUP BY 1, 2
                     """
                 )
@@ -220,15 +250,19 @@ def _fetch_quickly_daily_from_pg(pg_dsn: str) -> tuple[list[dict[str, Any]], str
                     buckets[key]["bounced"] += int(cnt)
                     buckets[key]["delivered"] = max(0, buckets[key]["sent"] - buckets[key]["bounced"])
 
-                # Replies per campaign/day
+                # Replies per campaign/day (excluding automatic OOO/auto_reply rows)
                 cur.execute(
                     """
                     SELECT COALESCE(campaign_id::text, 'unknown') AS camp,
-                           DATE(received_at) AS day,
+                           DATE(COALESCE(received_at, created_at)) AS day,
                            COUNT(*) AS reply_cnt,
-                           COUNT(*) FILTER (WHERE classification = 'positive') AS pos_cnt
+                           COUNT(*) FILTER (
+                               WHERE is_positive IS TRUE
+                                  OR LOWER(COALESCE(classification, '')) IN ('positive', 'interested')
+                           ) AS pos_cnt
                     FROM quickly.reply_inbox
-                    WHERE received_at IS NOT NULL
+                    WHERE COALESCE(received_at, created_at) IS NOT NULL
+                      AND COALESCE(status, '') <> 'auto'
                     GROUP BY 1, 2
                     """
                 )

@@ -828,3 +828,20 @@ class CockpitPostgresWriter:
                     )
             conn.commit()
         return len(gap_list)
+
+    def delete_data_gaps(self, keys: Iterable[tuple[str, str]]) -> int:
+        """Remove explicitly resolved `(area, metric)` rows from `cockpit.data_gaps`."""
+        key_list = [(str(a), str(m)) for a, m in keys]
+        if not key_list:
+            return 0
+        deleted = 0
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                for area, metric in key_list:
+                    cur.execute(
+                        "DELETE FROM cockpit.data_gaps WHERE area = %s AND metric = %s",
+                        (area, metric),
+                    )
+                    deleted += cur.rowcount or 0
+            conn.commit()
+        return deleted

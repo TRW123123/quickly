@@ -20,6 +20,7 @@ from scripts.cockpit_sync.common import (
 from scripts.cockpit_sync.sync_all import main as sync_all_main
 from scripts.cockpit_sync.sync_all import run_sync
 from scripts.cockpit_sync.sync_outreach import (
+    _fetch_quickly_daily_from_pg,
     parse_initiativ_work_dir,
     parse_ki_karte_dm_csv,
     parse_linkedin_send_log,
@@ -319,6 +320,79 @@ def test_outreach_parsers(tmp_path: Path):
     assert kk_rows[0]["delivered"] == 1
 
 
+def test_fetch_quickly_daily_from_pg_resolves_bounce_without_bounce_campaign_id(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Ensure bounce_event query joins via lead/email_log (bounce_event has no campaign_id)."""
+    import sys
+    import types
+
+    executed_sql: list[str] = []
+
+    class _FakeCursor:
+        def __init__(self) -> None:
+            self._rows: list[tuple] = []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql: str):
+            executed_sql.append(sql)
+            if "FROM quickly.campaign_lead" in sql:
+                self._rows = [("5", date(2026, 12, 20), 12)]
+            elif "FROM quickly.bounce_event" in sql:
+                # Must never select campaign_id directly from bounce_event
+                assert "SELECT COALESCE(campaign_id" not in sql
+                assert "JOIN quickly.email_log" in sql
+                self._rows = [
+                    ("5", date(2026, 12, 20), 2),
+                    ("unknown", date(2026, 12, 21), 1),
+                ]
+            elif "FROM quickly.email_log" in sql:
+                self._rows = [("5", date(2026, 12, 20), 10)]
+            elif "FROM quickly.reply_inbox" in sql:
+                assert "is_positive IS TRUE" in sql
+                self._rows = [("5", date(2026, 12, 20), 3, 1)]
+            else:
+                self._rows = []
+
+        def fetchall(self):
+            return list(self._rows)
+
+    class _FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def cursor(self):
+            return _FakeCursor()
+
+    fake_pg = types.SimpleNamespace(connect=lambda dsn: _FakeConn())
+    monkeypatch.setitem(sys.modules, "psycopg2", fake_pg)
+
+    rows, err = _fetch_quickly_daily_from_pg("postgresql://example/quickly")
+    assert err is None
+    assert len(executed_sql) == 4
+    by_key = {(r["campaign_key"], r["day"]): r for r in rows}
+
+    r5 = by_key[("camp_5", date(2026, 12, 20))]
+    assert r5["leads_added"] == 12
+    assert r5["sent"] == 10
+    assert r5["bounced"] == 2
+    assert r5["delivered"] == 8
+    assert r5["replied"] == 3
+    assert r5["positive_replies"] == 1
+
+    r_unk = by_key[("camp_unknown", date(2026, 12, 21))]
+    assert r_unk["bounced"] == 1
+    assert r_unk["delivered"] == 0
+
+
 def test_revenue_parsers():
     ang = parse_angebote_rows([{"id": 10, "marke": "ki", "datum": "2026-12-18", "netto_eur": 1500, "status": "gesehen"}])
     assert ang[0]["source"] == "angebot"
@@ -374,6 +448,21 @@ def test_sync_all_cli_dry_run_exits_zero(monkeypatch: pytest.MonkeyPatch, tmp_pa
     payload = json.loads(capsys.readouterr().out)
     assert payload["only"] == "seo"
     assert payload["dry_run"] is True
+
+
+def test_import_desktop_payload_loads_gzip_and_json(tmp_path: Path):
+    import gzip
+    from scripts.cockpit_sync.import_desktop_payload import load_payload
+
+    sample = {"outreach_daily": [{"channel": "initiativ", "sent": 3}]}
+    gz_file = tmp_path / "payload.json.gz"
+    with gzip.open(gz_file, "wt", encoding="utf-8") as fh:
+        json.dump(sample, fh)
+    assert load_payload(gz_file) == sample
+
+    plain_file = tmp_path / "payload.json"
+    plain_file.write_text(json.dumps(sample), encoding="utf-8")
+    assert load_payload(plain_file) == sample
 
 
 # ── 5. SQL Schema Syntax & Safety Checks ─────────────────────────────────────
