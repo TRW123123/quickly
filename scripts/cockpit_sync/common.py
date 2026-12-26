@@ -55,7 +55,8 @@ class SyncConfig:
             or None
         )
         nb_key = (
-            os.getenv("CRM_SUPABASE_KEY")
+            os.getenv("CRM_SUPABASE_SERVICE_ROLE_KEY")
+            or os.getenv("CRM_SUPABASE_KEY")
             or os.getenv("NANOBANANA_SUPABASE_KEY")
             or os.getenv("SUPABASE_SERVICE_ROLE_KEY")
             or os.getenv("NEXT_PUBLIC_SUPABASE_ANON_KEY")
@@ -343,7 +344,8 @@ def normalize_window_label(
 def normalize_curve_20(raw_curve: Any) -> Optional[list[float]]:
     """Resample any numeric retention curve (e.g. 100-pt YT or 18/20-pt OCR) to 20 points (0..100).
 
-    - Accepts list of floats/ints, or list of dicts with keys like `audienceWatchRatio`, `pct`, `y`, `value`.
+    - Accepts list of floats/ints, list of dicts (`audienceWatchRatio`, `w`, `pct`, `y`, `value`),
+      or NanoBanana YT dict envelopes like `{"art": "audienceWatchRatio", "punkte": [{"w": ...}]}`.
     - Detects 0..1 ratio scale (typical for YouTube `audienceWatchRatio`) and scales ×100.
     - Linearly interpolates onto 20 evenly spaced grid points across [0%, 100%].
     - Values are rounded to 2 decimals and clamped to [0.0, 200.0] (allowing >100% replay spikes).
@@ -355,6 +357,20 @@ def normalize_curve_20(raw_curve: Any) -> Optional[list[float]]:
             raw_curve = json.loads(raw_curve)
         except ValueError:
             return None
+
+    is_ratio_hint = False
+    if isinstance(raw_curve, dict):
+        is_ratio_hint = str(raw_curve.get("art") or "").lower() in (
+            "audiencewatchratio",
+            "watchratio",
+        )
+        raw_curve = (
+            raw_curve.get("punkte")
+            or raw_curve.get("points")
+            or raw_curve.get("values")
+            or raw_curve.get("curve")
+        )
+
     if not isinstance(raw_curve, (list, tuple)) or len(raw_curve) < 2:
         return None
 
@@ -362,7 +378,15 @@ def normalize_curve_20(raw_curve: Any) -> Optional[list[float]]:
     for item in raw_curve:
         if isinstance(item, dict):
             v = None
-            for k in ("audienceWatchRatio", "watchRatio", "pct", "value", "y", "retention"):
+            for k in (
+                "audienceWatchRatio",
+                "watchRatio",
+                "w",
+                "pct",
+                "value",
+                "y",
+                "retention",
+            ):
                 if k in item and item[k] is not None:
                     v = safe_float(item[k])
                     break
@@ -378,7 +402,7 @@ def normalize_curve_20(raw_curve: Any) -> Optional[list[float]]:
 
     # Auto-detect 0..1 ratio scale (e.g. YouTube Analytics API audienceWatchRatio)
     max_val = max(vals)
-    if 0.0 < max_val <= 2.0:
+    if (is_ratio_hint and 0.0 < max_val <= 5.0) or (0.0 < max_val <= 2.0):
         vals = [v * 100.0 for v in vals]
 
     n = len(vals)
@@ -457,25 +481,36 @@ class SupabaseRestClient:
         if not self.configured:
             return None, "Supabase URL/Key nicht konfiguriert"
         endpoint = f"{self.url}/rest/v1/{table}"
-        headers = {
+        base_headers = {
             "apikey": self.key or "",
             "Authorization": f"Bearer {self.key}",
             "Accept-Profile": schema,
             "Accept": "application/json",
-            "Range": f"0-{max(0, limit - 1)}",
         }
         query = {"select": select}
         if params:
             query.update(params)
+        page_size = min(1000, max(1, limit))
+        collected: list[dict[str, Any]] = []
+        offset = 0
         try:
             with httpx.Client(timeout=self.timeout_s) as client:
-                resp = client.get(endpoint, headers=headers, params=query)
-            if resp.status_code >= 400:
-                return None, f"HTTP {resp.status_code} fuer {schema}.{table}"
-            data = resp.json()
-            if isinstance(data, list):
-                return data, None
-            return None, f"Unerwartetes Antwortformat fuer {schema}.{table}"
+                while offset < limit:
+                    end = min(limit - 1, offset + page_size - 1)
+                    headers = {**base_headers, "Range": f"{offset}-{end}"}
+                    resp = client.get(endpoint, headers=headers, params=query)
+                    if resp.status_code == 416 and collected:
+                        break
+                    if resp.status_code >= 400:
+                        return None, f"HTTP {resp.status_code} fuer {schema}.{table}"
+                    data = resp.json()
+                    if not isinstance(data, list):
+                        return None, f"Unerwartetes Antwortformat fuer {schema}.{table}"
+                    collected.extend(data)
+                    if len(data) < page_size:
+                        break
+                    offset += len(data)
+            return collected, None
         except Exception as exc:  # noqa: BLE001
             return None, f"Netzwerk-/Clientfehler fuer {schema}.{table}: {exc}"
 

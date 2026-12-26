@@ -272,11 +272,11 @@ def collect_seo(config: SyncConfig) -> SyncResult:
                     "source_system": "supabase_gsc_url_index_status",
                 }
 
-        bing_rows, err = nb.fetch_table("bing_ai_citations", schema="public", limit=5000)
+        bing_rows, err = nb.fetch_table("bing_ai_citations_daily", schema="public", limit=5000)
         if err or bing_rows is None:
             res.add_gap(
                 metric="bing_geo_citations",
-                reason=f"Abruf public.bing_ai_citations fehlgeschlagen: {err}",
+                reason=f"Abruf public.bing_ai_citations_daily fehlgeschlagen: {err}",
                 action="Tabellenname/Zugriff fuer Bing GEO-Citations in NanoBanana pruefen",
                 severity="low",
             )
@@ -297,7 +297,7 @@ def collect_seo(config: SyncConfig) -> SyncResult:
                         "avg_position": None,
                         "geo_citations": safe_int(r.get("citations") or r.get("count"), 0) or 0,
                         "pages_built": 0,
-                        "source_system": "supabase_bing_ai_citations",
+                        "source_system": "supabase_bing_ai_citations_daily",
                     }
                 )
 

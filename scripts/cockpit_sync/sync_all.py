@@ -95,6 +95,22 @@ def run_sync(
                     )
                     written["content_pieces"] = p_cnt
                     written["content_snapshots"] = s_cnt
+                    ret_gap_metrics = {g.metric for g in results["retention"].gaps}
+                    resolved_ret = [
+                        ("retention", m)
+                        for m in (
+                            "claw_yt_video_stats",
+                            "claw_reel_posts",
+                            "claw_autohaus_reels",
+                            "claw_kiauto_reels",
+                            "claw_kikarte_reels",
+                            "claw_pratik_reels",
+                            "claw_seo_geo_reel_stats",
+                        )
+                        if m not in ret_gap_metrics
+                    ]
+                    if resolved_ret:
+                        writer.delete_data_gaps(resolved_ret)
                 if "seo" in results:
                     written["seo_daily"] = writer.upsert_seo_daily(
                         results["seo"].records.get("seo_daily", [])
@@ -105,6 +121,18 @@ def run_sync(
                     written["seo_pages"] = writer.upsert_seo_pages(
                         results["seo"].records.get("seo_pages", [])
                     )
+                    seo_gap_metrics = {g.metric for g in results["seo"].gaps}
+                    resolved_seo = [
+                        ("seo", m)
+                        for m in (
+                            "gsc_daily_summary",
+                            "gsc_url_index_status",
+                            "bing_geo_citations",
+                        )
+                        if m not in seo_gap_metrics
+                    ]
+                    if resolved_seo:
+                        writer.delete_data_gaps(resolved_seo)
                 if "outreach" in results:
                     written["outreach_daily"] = writer.upsert_outreach_daily(
                         results["outreach"].records.get("outreach_daily", [])

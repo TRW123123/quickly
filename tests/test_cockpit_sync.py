@@ -71,6 +71,23 @@ def test_normalize_curve_100_dict_youtube_format():
     assert c20[-1] == pytest.approx(45.0, abs=0.1)
 
 
+def test_normalize_curve_nanobanana_yt_envelope():
+    """NanoBanana `claw.yt_video_stats.kurve` stores `{art, dauer_s, punkte: [{t, w, x, rel}]}`."""
+    yt_envelope = {
+        "art": "audienceWatchRatio",
+        "dauer_s": 42,
+        "punkte": [
+            {"t": round(0.42 * (i + 1), 2), "w": round(1.60 - (i / 99.0) * 1.10, 4), "x": round((i + 1) / 100.0, 2)}
+            for i in range(100)
+        ],
+    }
+    c20 = normalize_curve_20(yt_envelope)
+    assert c20 is not None
+    assert len(c20) == 20
+    assert c20[0] == pytest.approx(160.0, abs=0.1)
+    assert c20[-1] == pytest.approx(50.0, abs=0.1)
+
+
 def test_normalize_curve_18_point_ocr_to_20():
     ocr_18 = [68, 56, 44, 39, 35, 32, 30, 29, 27, 26, 22, 21, 20, 18, 16, 15, 14, 12]
     c20 = normalize_curve_20(ocr_18)
@@ -255,6 +272,133 @@ def test_parse_s21_stats_jsonl_and_yt_and_brands(tmp_path: Path):
     assert br_p[0]["piece_key"] == "KIA-093"
     assert br_p[0]["script_text"] == "Hook Satz"
     assert br_s[0]["views"] == 500
+
+    # NanoBanana real German schema for claw.yt_video_stats (kurve dict + dauer_s + avg_view_s + gemessen_um)
+    yt_de_p, yt_de_s = parse_yt_video_stats_rows(
+        [
+            {
+                "video_id": "OZmcaIzhNDs",
+                "kanal": "seogeo",
+                "titel": "Firmenname mit Werbezeile #Shorts",
+                "veroeffentlicht_um": "2026-12-04T14:13:19Z",
+                "gemessen_um": "2026-12-08T14:13:19Z",
+                "dauer_s": 42,
+                "stufe": "tag3",
+                "alter_h": 95.4,
+                "views": 372,
+                "avg_view_s": 23,
+                "kurve": {
+                    "art": "audienceWatchRatio",
+                    "dauer_s": 42,
+                    "punkte": [
+                        {"t": 0.4 * (i + 1), "w": round(1.13 - (i / 99.0) * 0.97, 4), "x": (i + 1) / 100.0}
+                        for i in range(100)
+                    ],
+                },
+            }
+        ]
+    )
+    assert yt_de_p[0]["piece_key"] == "OZMC-AIZH-NDS" or yt_de_p[0]["external_id"] == "OZmcaIzhNDs"
+    assert yt_de_p[0]["brand"] == "seogeo"
+    assert yt_de_s[0]["window_label"] == "72h"
+    assert yt_de_s[0]["duration_s"] == 42.0
+    assert yt_de_s[0]["avg_watch_s"] == 23.0
+    assert yt_de_s[0]["curve_20"] is not None
+    assert len(yt_de_s[0]["curve_20"]) == 20
+    assert yt_de_s[0]["curve_20"][0] == pytest.approx(113.0, abs=0.2)
+
+    # NanoBanana real schema for claw.kikarte_reels (nested instagram_performance)
+    kk_p, kk_s = parse_brand_reel_rows(
+        [
+            {
+                "id": "4290b319-9286-4957-b504-2da989a2bf4f",
+                "reel_id": "KK-024",
+                "skript": "Test Skript",
+                "instagram_performance": {
+                    "s21_2026-12-17_film_079a9fb1": {
+                        "views": 235,
+                        "likes": 2,
+                        "comments": 4,
+                        "shares": 1,
+                        "saves": 3,
+                        "alter_h": 26,
+                        "avg_watch_seconds": 5,
+                        "gepostet_um": "2026-12-16T16:26:54Z",
+                    }
+                },
+            }
+        ],
+        brand="kikarte",
+        default_platform="ig",
+        table_name="kikarte_reels",
+    )
+    assert kk_p[0]["piece_key"] == "KK-024"
+    assert kk_p[0]["script_text"] == "Test Skript"
+    assert kk_s[0]["views"] == 235
+    assert kk_s[0]["window_label"] == "24h"
+    assert kk_s[0]["avg_watch_s"] == 5.0
+
+    # NanoBanana real schema for claw.seo_geo_reel_stats (gepostet_um, gemessen_um, alter_h, avg_watch_seconds)
+    sg_p, sg_s = parse_brand_reel_rows(
+        [
+            {
+                "id": 1,
+                "stueck": "SEO-001",
+                "plattform": "tiktok",
+                "konto": "seo.geo.mit.claude",
+                "gepostet_um": "2026-11-26T13:14:00Z",
+                "gemessen_um": "2026-11-28T11:55:03Z",
+                "alter_h": 47,
+                "views": 185,
+                "avg_watch_seconds": 5.8,
+                "duration_seconds": 43.37,
+                "completion_rate": 2.17,
+            }
+        ],
+        brand="seogeo",
+        default_platform="ig",
+        table_name="seo_geo_reel_stats",
+    )
+    assert sg_p[0]["piece_key"] == "SEO-001"
+    assert sg_p[0]["platform"] == "tt"
+    assert sg_s[0]["window_label"] == "24h"
+    assert sg_s[0]["avg_watch_s"] == 5.8
+    assert sg_s[0]["completion_rate"] == 2.17
+
+
+def test_collect_seo_queries_bing_ai_citations_daily(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """Verify `collect_seo` reads `public.bing_ai_citations_daily` and populates `geo_citations`."""
+    from scripts.cockpit_sync.common import SupabaseRestClient
+    from scripts.cockpit_sync.sync_seo import collect_seo
+
+    called_tables: list[tuple[str, str]] = []
+
+    def _fake_fetch(self, table: str, schema: str = "public", select: str = "*", params=None, limit: int = 5000):
+        called_tables.append((schema, table))
+        if table == "gsc_daily_summary":
+            return [{"domain": "profilfoto-ki.de", "date": "2026-12-10", "clicks": 100, "impressions": 2000}], None
+        if table == "gsc_url_index_status":
+            return [], None
+        if table == "bing_ai_citations_daily":
+            return [{"domain": "profilfoto-ki.de", "date": "2026-12-10", "citations": 42}], None
+        return None, f"HTTP 404 fuer {schema}.{table}"
+
+    monkeypatch.setattr(SupabaseRestClient, "fetch_table", _fake_fetch)
+
+    cfg = SyncConfig(
+        nb_supabase_url="https://example.supabase.co",
+        nb_supabase_key="test-key",
+        claude_dir=tmp_path / "missing_c",
+        projects_dir=tmp_path / "missing_p",
+        skills_dir=tmp_path / "missing_s",
+    )
+    res = collect_seo(cfg)
+    assert ("public", "bing_ai_citations_daily") in called_tables
+    assert not any(g.metric == "bing_geo_citations" for g in res.gaps)
+    assert res.counts["bing_citation_rows"] == 1
+    daily = {(r["domain"], r["day"]): r for r in res.records["seo_daily"]}
+    assert daily[("profilfoto-ki.de", date(2026, 12, 10))]["geo_citations"] == 42
+    assert daily[("profilfoto-ki.de", date(2026, 12, 10))]["clicks"] == 100
 
 
 def test_outreach_parsers(tmp_path: Path):

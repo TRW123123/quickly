@@ -192,17 +192,26 @@ def parse_yt_video_stats_rows(
         raw_stueck = (
             row.get("stueck")
             or row.get("reel_id")
-            or row.get("title")
             or row.get("video_id")
+            or row.get("titel")
+            or row.get("title")
         )
         piece_key, lang = normalize_piece_key(raw_stueck, fallback_id=row.get("video_id"))
         brand = map_brand(row.get("kanal") or row.get("channel"), fallback="youtube")
         platform = "yt"
-        window_label = normalize_window_label(row.get("stufe") or row.get("window_label"))
+        window_label = normalize_window_label(
+            row.get("stufe") or row.get("window_label"),
+            alter_h=safe_float(row.get("alter_h")),
+        )
 
         raw_curve = row.get("kurve") or row.get("retention_curve")
         curve_20 = normalize_curve_20(raw_curve)
-        duration_s = safe_float(row.get("duration_s") or row.get("duration_seconds"))
+        duration_s = safe_float(
+            row.get("dauer_s")
+            or row.get("duration_s")
+            or row.get("duration_seconds")
+            or (raw_curve.get("dauer_s") if isinstance(raw_curve, dict) else None)
+        )
         ret_3s, ret_50, completion = compute_retention_metrics(
             curve_20,
             duration_s=duration_s,
@@ -218,7 +227,9 @@ def parse_yt_video_stats_rows(
             "lang": lang,
             "hook_type": row.get("hook_type"),
             "script_text": row.get("script_text"),
-            "published_at": parse_timestamp(row.get("published_at")),
+            "published_at": parse_timestamp(
+                row.get("veroeffentlicht_um") or row.get("published_at")
+            ),
             "external_id": str(row.get("video_id") or ""),
             "source_url": (
                 f"https://www.youtube.com/shorts/{row['video_id']}"
@@ -228,17 +239,23 @@ def parse_yt_video_stats_rows(
             "account_handle": row.get("kanal") or row.get("channel"),
             "raw_stueck": str(raw_stueck or ""),
             "source_system": "supabase_yt_video_stats",
-            "metadata": {"video_id": row.get("video_id")},
+            "metadata": {
+                "video_id": row.get("video_id"),
+                "title": row.get("titel") or row.get("title"),
+            },
         }
 
         skey = (piece_key, platform, lang, window_label)
-        snaps_map[skey] = {
+        snap_row = {
             "piece_key": piece_key,
             "platform": platform,
             "lang": lang,
             "window_label": window_label,
             "measured_at": parse_timestamp(
-                row.get("measured_at") or row.get("abgerufen_am") or row.get("updated_at")
+                row.get("gemessen_um")
+                or row.get("measured_at")
+                or row.get("abgerufen_am")
+                or row.get("updated_at")
             )
             or datetime.now(timezone.utc),
             "views": safe_int(row.get("views"), 0) or 0,
@@ -247,7 +264,9 @@ def parse_yt_video_stats_rows(
             "shares": safe_int(row.get("shares"), 0) or 0,
             "saves": safe_int(row.get("saves"), 0) or 0,
             "avg_watch_s": safe_float(
-                row.get("avg_watch_s") or row.get("average_view_duration")
+                row.get("avg_view_s")
+                or row.get("avg_watch_s")
+                or row.get("average_view_duration")
             ),
             "duration_s": duration_s,
             "ret_3s_pct": ret_3s,
@@ -259,8 +278,34 @@ def parse_yt_video_stats_rows(
             "raw_curve": raw_curve if isinstance(raw_curve, (list, dict)) else None,
             "source_system": "supabase_yt_video_stats",
         }
+        prev = snaps_map.get(skey)
+        if prev is None or (
+            (snap_row["curve_20"] is not None and prev["curve_20"] is None)
+            or (
+                (snap_row["curve_20"] is not None) == (prev["curve_20"] is not None)
+                and snap_row["measured_at"] >= prev["measured_at"]
+            )
+        ):
+            snaps_map[skey] = snap_row
 
     return list(pieces_map.values()), list(snaps_map.values())
+
+
+def _extract_nested_perf(row: dict[str, Any]) -> dict[str, Any]:
+    """Extract latest nested performance entry (e.g. `instagram_performance` in `kikarte_reels`)."""
+    for field in ("instagram_performance", "tiktok_performance", "youtube_performance"):
+        perf = row.get(field)
+        if isinstance(perf, dict) and perf:
+            if "views" in perf:
+                return perf
+            # Entries keyed like `s21_2026-12-17_film_...` -> pick last sorted key with dict value
+            dict_entries = [
+                (k, v) for k, v in perf.items() if isinstance(v, dict)
+            ]
+            if dict_entries:
+                dict_entries.sort(key=lambda kv: str(kv[0]))
+                return dict_entries[-1][1]
+    return {}
 
 
 def parse_brand_reel_rows(
@@ -274,11 +319,13 @@ def parse_brand_reel_rows(
     snaps: list[dict[str, Any]] = []
 
     for row in rows:
+        nested = _extract_nested_perf(row)
         raw_stueck = (
             row.get("reel_id")
             or row.get("stueck")
             or row.get("code")
             or row.get("slug")
+            or nested.get("stueck")
             or row.get("id")
         )
         piece_key, lang = normalize_piece_key(raw_stueck, fallback_id=row.get("id"))
@@ -286,20 +333,31 @@ def parse_brand_reel_rows(
 
         script_parts = [
             row.get("script_text"),
+            row.get("skript"),
             row.get("script_clip1"),
             row.get("script_clip2"),
             row.get("hook_text"),
+            row.get("hook_overlay"),
         ]
         script_text = "\n".join(str(p).strip() for p in script_parts if p and str(p).strip()) or None
 
-        raw_curve = row.get("retention_curve") or row.get("curve")
+        raw_curve = row.get("retention_curve") or row.get("curve") or nested.get("curve")
         curve_20 = normalize_curve_20(raw_curve)
-        duration_s = safe_float(row.get("duration_s") or row.get("duration_seconds"))
+        duration_s = safe_float(
+            row.get("duration_s")
+            or row.get("duration_seconds")
+            or nested.get("duration_seconds")
+        )
         ret_3s, ret_50, completion = compute_retention_metrics(
             curve_20,
             duration_s=duration_s,
             explicit_ret_3s=row.get("ret_3s_pct") or row.get("ret_3s"),
-            explicit_completion=row.get("completion_rate"),
+            explicit_completion=row.get("completion_rate") or nested.get("completion_rate"),
+        )
+        alter_h = safe_float(row.get("alter_h") if row.get("alter_h") is not None else nested.get("alter_h"))
+        window_label = normalize_window_label(
+            raw_window=row.get("stufe") or row.get("window_label"),
+            alter_h=alter_h,
         )
 
         pieces.append(
@@ -308,14 +366,27 @@ def parse_brand_reel_rows(
                 "brand": brand,
                 "platform": platform,
                 "lang": lang,
-                "hook_type": row.get("hook_type") or row.get("psych_mechanic"),
+                "hook_type": row.get("hook_type") or row.get("psych_mechanic") or row.get("psych_trigger"),
                 "script_text": script_text,
                 "published_at": parse_timestamp(
-                    row.get("published_at") or row.get("posted_at") or row.get("created_at")
+                    row.get("published_at")
+                    or row.get("posted_at")
+                    or row.get("gepostet_um")
+                    or row.get("instagram_posted_at")
+                    or row.get("first_posted_at")
+                    or nested.get("gepostet_um")
+                    or row.get("created_at")
                 ),
                 "external_id": str(row.get("id") or raw_stueck or ""),
-                "source_url": row.get("ig_url") or row.get("url") or row.get("tiktok_url"),
-                "account_handle": row.get("konto") or row.get("account"),
+                "source_url": (
+                    row.get("ig_url")
+                    or row.get("instagram_url")
+                    or row.get("url")
+                    or row.get("tiktok_url")
+                    or row.get("youtube_url")
+                    or nested.get("url")
+                ),
+                "account_handle": row.get("konto") or row.get("account") or nested.get("konto"),
                 "raw_stueck": str(raw_stueck or ""),
                 "source_system": f"supabase_{table_name}",
                 "metadata": {"source_table": table_name},
@@ -327,25 +398,33 @@ def parse_brand_reel_rows(
                 "piece_key": piece_key,
                 "platform": platform,
                 "lang": lang,
-                "window_label": "latest",
+                "window_label": window_label,
                 "measured_at": parse_timestamp(
-                    row.get("updated_at") or row.get("measured_at") or row.get("created_at")
+                    row.get("gemessen_um")
+                    or row.get("updated_at")
+                    or row.get("measured_at")
+                    or row.get("created_at")
                 )
                 or datetime.now(timezone.utc),
-                "views": safe_int(row.get("views") or row.get("ig_views"), 0) or 0,
-                "likes": safe_int(row.get("likes") or row.get("ig_likes"), 0) or 0,
-                "comments": safe_int(row.get("comments") or row.get("ig_comments"), 0) or 0,
-                "shares": safe_int(row.get("shares") or row.get("ig_shares"), 0) or 0,
-                "saves": safe_int(row.get("saves") or row.get("ig_saves"), 0) or 0,
-                "avg_watch_s": safe_float(row.get("avg_watch_s") or row.get("avg_watch_time")),
+                "views": safe_int(row.get("views") or row.get("ig_views") or nested.get("views"), 0) or 0,
+                "likes": safe_int(row.get("likes") or row.get("ig_likes") or nested.get("likes"), 0) or 0,
+                "comments": safe_int(row.get("comments") or row.get("ig_comments") or nested.get("comments"), 0) or 0,
+                "shares": safe_int(row.get("shares") or row.get("ig_shares") or nested.get("shares"), 0) or 0,
+                "saves": safe_int(row.get("saves") or row.get("ig_saves") or nested.get("saves"), 0) or 0,
+                "avg_watch_s": safe_float(
+                    row.get("avg_watch_s")
+                    or row.get("avg_watch_seconds")
+                    or row.get("avg_watch_time")
+                    or nested.get("avg_watch_seconds")
+                ),
                 "duration_s": duration_s,
                 "ret_3s_pct": ret_3s,
                 "ret_50_pct": ret_50,
                 "completion_rate": completion,
-                "skip_rate": safe_float(row.get("skip_rate")),
+                "skip_rate": safe_float(row.get("skip_rate") or nested.get("skip_rate")),
                 "utm_clicks": safe_int(row.get("utm_clicks"), 0) or 0,
                 "curve_20": curve_20,
-                "raw_curve": raw_curve if isinstance(raw_curve, list) else None,
+                "raw_curve": raw_curve if isinstance(raw_curve, (list, dict)) else None,
                 "source_system": f"supabase_{table_name}",
             }
         )
