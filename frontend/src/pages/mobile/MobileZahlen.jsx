@@ -1,155 +1,453 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { api } from '../../api';
+import {
+  cockpitPathForArea,
+  getCachedCockpitArea,
+  getCockpitArea,
+  getCockpitGaps,
+  isCockpitAreaFresh,
+} from '../../api/cockpit';
+import {
+  DrilldownTable,
+  GapBanner,
+  KpiStrip,
+  RetentionCurveChart,
+  VisualFunnelCard,
+} from '../../components/cockpit';
 import { MobileHeader } from './MobileShell';
 import KikarteFunnelSvg from './KikarteFunnelSvg';
-import { formatEur, formatInt, formatPct, formatShortDate } from './mobileFormat';
+import { formatEur, formatInt, formatShortDate } from './mobileFormat';
 import { MOBILE_CACHE_KEYS, fetchCached, getCached, isFresh } from './mobileCache';
+
+const AREAS = [
+  { id: 'outreach', label: 'Outreach', breakdownTitle: 'Kanäle & Kampagnen' },
+  { id: 'seo', label: 'SEO', breakdownTitle: 'Domains & Sichtbarkeit' },
+  { id: 'retention', label: 'Retention', breakdownTitle: 'Reels & Haltewerte' },
+  { id: 'funnels', label: 'Funnels', breakdownTitle: 'Funnel-Aufschlüsselung' },
+  { id: 'crm_revenue', label: 'CRM & Umsatz', breakdownTitle: 'Segmente & Umsatz' },
+];
+
+const VALID_AREAS = new Set(AREAS.map((a) => a.id));
 
 const PERIODS = [
   { id: '7d', short: '7T', label: 'Letzte 7 Tage' },
   { id: '14d', short: '14T', label: 'Letzte 14 Tage' },
   { id: '30d', short: '30T', label: 'Letzte 30 Tage' },
-  { id: 'all', short: 'Gesamt', label: 'Gesamt' },
+  { id: '90d', short: '90T', label: 'Letzte 90 Tage' },
+  { id: 'all', short: 'Alle', label: 'Gesamt' },
 ];
 
-const CHANNELS = [
-  { key: 'instagram', label: 'Instagram', bar: 'bg-rose-500' },
-  { key: 'tiktok', label: 'TikTok', bar: 'bg-slate-800' },
-  { key: 'youtube', label: 'YouTube', bar: 'bg-red-500' },
-  { key: 'facebook', label: 'Facebook', bar: 'bg-indigo-500' },
-  { key: 'other_utm', label: 'Sonstige', bar: 'bg-slate-400' },
+const DEFAULT_OUTREACH_CHANNELS = [
+  { id: 'all', label: 'Alle Kanäle' },
+  { id: 'quickly', label: 'Quickly Mail' },
+  { id: 'insta_autohaus', label: 'IG Autohaus' },
+  { id: 'insta_kiauto', label: 'IG KI-Auto' },
+  { id: 'li_pratik', label: 'LI Pratik' },
+  { id: 'li_meltem', label: 'LI Meltem' },
+  { id: 'seo_geo_dm', label: 'SEO/GEO DM' },
 ];
 
-function PeriodBadge({ label, dateFrom, dateTo }) {
-  const range =
-    dateFrom && dateTo ? `${formatShortDate(dateFrom)} – ${formatShortDate(dateTo)}` : '';
-  return (
-    <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200/90 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-slate-600 tabular-nums">
-      <span className="font-semibold text-slate-800">{label}</span>
-      {range && <span className="text-slate-400">· {range}</span>}
-    </span>
-  );
+const DEFAULT_RETENTION_BRANDS = [
+  { id: 'all', label: 'Alle Marken' },
+  { id: 'profilfoto', label: 'Profilfoto' },
+  { id: 'autohaus', label: 'Autohaus' },
+  { id: 'kiauto', label: 'KI-Auto' },
+  { id: 'kikarte', label: 'KI-Karte' },
+];
+
+const DEFAULT_RETENTION_PLATFORMS = [
+  { id: 'all', label: 'Alle Plattformen' },
+  { id: 'instagram', label: 'Instagram' },
+  { id: 'tiktok', label: 'TikTok' },
+  { id: 'youtube', label: 'YouTube' },
+  { id: 'facebook', label: 'Facebook' },
+];
+
+const DEFAULT_CRM_SEGMENTS = [
+  { id: 'all', label: 'Alle Segmente' },
+];
+
+function formatUpdatedAt(iso) {
+  if (!iso) return '';
+  try {
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return '';
+    return dt.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
 }
 
-function HorizontalFunnel({ steps, barColor = 'bg-emerald-500' }) {
-  const maxVal = Math.max(1, ...steps.map((s) => Number(s.count) || 0));
+function mergeFilterOptions(baseOptions, dynamicValues) {
+  const seen = new Set(baseOptions.map((o) => o.id));
+  const merged = [...baseOptions];
+  (dynamicValues || []).forEach((val) => {
+    const str = typeof val === 'string' ? val.trim() : '';
+    if (!str || seen.has(str)) return;
+    seen.add(str);
+    merged.push({ id: str, label: str });
+  });
+  return merged;
+}
 
+function extractValuesFromBreakdown(rows, keys) {
+  if (!Array.isArray(rows)) return [];
+  const out = [];
+  rows.forEach((row) => {
+    if (!row || typeof row !== 'object') return;
+    for (const key of keys) {
+      if (typeof row[key] === 'string' && row[key].trim()) {
+        out.push(row[key].trim());
+        break;
+      }
+    }
+  });
+  return out;
+}
+
+function FilterPillRow({ label, options, value, onChange }) {
+  if (!options || options.length <= 1) return null;
   return (
-    <div className="space-y-3">
-      {steps.map((step, idx) => {
-        const count = Number(step.count) || 0;
-        const prevCount = idx > 0 ? Number(steps[idx - 1].count) || 0 : null;
-        const conv = prevCount !== null ? formatPct(count, prevCount) : null;
-        const pct = count > 0 ? Math.max(4, Math.round((count / maxVal) * 100)) : 0;
-
+    <div
+      className="no-scrollbar flex items-center gap-1.5 overflow-x-auto px-4 pb-2.5"
+      role="group"
+      aria-label={label}
+    >
+      {options.map((opt) => {
+        const active = value === opt.id;
         return (
-          <div key={step.label}>
-            <div className="mb-1 flex items-baseline justify-between gap-2 text-xs">
-              <span className="font-medium text-slate-700">{step.label}</span>
-              <div className="flex items-baseline gap-2 tabular-nums">
-                {conv && <span className="text-[11px] text-slate-400">{conv}</span>}
-                <span className="font-semibold text-slate-900">{formatInt(count)}</span>
-              </div>
-            </div>
-            <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-100">
-              {pct > 0 && (
-                <div
-                  className={`h-full rounded-full transition-all duration-300 ${barColor}`}
-                  style={{ width: `${pct}%` }}
-                />
-              )}
-            </div>
-          </div>
+          <button
+            key={opt.id}
+            type="button"
+            onClick={() => onChange(opt.id)}
+            aria-pressed={active}
+            className={`min-h-[32px] shrink-0 rounded-full border px-3 text-xs font-medium transition-colors ${
+              active
+                ? 'border-indigo-600 bg-indigo-50 text-indigo-700'
+                : 'border-slate-200 bg-white text-slate-600 active:bg-slate-100'
+            }`}
+          >
+            {opt.label}
+          </button>
         );
       })}
     </div>
   );
 }
 
-export default function MobileZahlen() {
-  const [period, setPeriod] = useState('14d');
-  const cacheKey = MOBILE_CACHE_KEYS.numbers(period);
+/**
+ * Optional collapsible live detail block inside the Funnels tab that preserves
+ * the existing `/mobile/hub/numbers` conical KI-Karte SVG funnel & UTM summary.
+ */
+function LegacyLiveNumbersDetail({ period }) {
+  const legacyPeriod = period === '90d' ? '30d' : period;
+  const cacheKey = MOBILE_CACHE_KEYS.numbers(legacyPeriod);
+  const [open, setOpen] = useState(false);
   const [data, setData] = useState(() => getCached(cacheKey) ?? null);
-  const [loading, setLoading] = useState(() => getCached(cacheKey) === undefined);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const activeKeyRef = useRef(cacheKey);
-  activeKeyRef.current = cacheKey;
-
-  const load = useCallback(async ({ force = false } = {}) => {
-    const key = MOBILE_CACHE_KEYS.numbers(period);
-    const cached = getCached(key);
-    if (cached !== undefined) {
-      setData(cached);
-      if (!force && isFresh(key)) {
-        setLoading(false);
-        return;
-      }
-    }
-
-    setLoading(true);
-    setError('');
-    try {
-      const res = await fetchCached(key, () => api.get(key), { force });
-      if (activeKeyRef.current === key) {
-        setData(res);
-      }
-    } catch (e) {
-      if (activeKeyRef.current === key) {
-        setError(e.message || 'Zahlen konnten nicht geladen werden');
-      }
-    } finally {
-      if (activeKeyRef.current === key) {
-        setLoading(false);
-      }
-    }
-  }, [period]);
 
   useEffect(() => {
-    load({ force: false });
-  }, [load]);
+    if (!open) return;
+    const cached = getCached(cacheKey);
+    if (cached !== undefined) {
+      setData(cached);
+      if (isFresh(cacheKey)) return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    setError('');
+    fetchCached(cacheKey, () => api.get(cacheKey))
+      .then((res) => {
+        if (!cancelled) setData(res);
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e.message || 'Live-Detail nicht erreichbar');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, cacheKey]);
 
-  const periodMeta = PERIODS.find((p) => p.id === period) || PERIODS[1];
-  const periodLabel = data?.period_label || periodMeta.label;
+  const kikarte = data?.kikarte || { available: false, steps: [], roles: null, total_views: 0 };
+  const revenue = data?.revenue || { available: false, total_eur: 0, paying_customers: 0 };
   const dateFrom = data?.date_from || '';
   const dateTo = data?.date_to || '';
 
-  const revenue = data?.revenue || {
-    available: false,
-    total_eur: 0,
-    paying_customers: 0,
-    avg_eur: 0,
-    funnel: { visits: 0, signups: 0, generations: 0, buyers: 0 },
+  return (
+    <section className="rounded-2xl border border-slate-200/80 bg-white px-4 py-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+      <button
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        aria-expanded={open}
+        className="flex w-full items-center justify-between gap-2 text-left"
+      >
+        <div>
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+            KI-Karte SVG-Trichter &amp; Live-Detail
+          </h2>
+          <p className="mt-0.5 text-[11px] text-slate-400">
+            Konischer Trichter inkl. Rollen-Split &amp; Profilfoto-Umsatz
+          </p>
+        </div>
+        <span className="shrink-0 rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-600">
+          {open ? 'Zuklappen ▲' : 'Öffnen ▼'}
+        </span>
+      </button>
+
+      {open && (
+        <div className="mt-3.5 space-y-4 border-t border-slate-100 pt-3.5">
+          {error && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+              {error}
+            </div>
+          )}
+
+          {loading && !data ? (
+            <div className="h-40 w-full animate-pulse rounded-xl bg-slate-100" />
+          ) : kikarte.available ? (
+            <div>
+              <div className="mb-2 flex items-center justify-between text-[11px] text-slate-400 tabular-nums">
+                <span>
+                  {Number(kikarte.total_views) > 0
+                    ? `${formatInt(kikarte.total_views)} Reel-Views`
+                    : 'KI-Karte Kohorte'}
+                </span>
+                {dateFrom && dateTo && (
+                  <span>
+                    {formatShortDate(dateFrom)} – {formatShortDate(dateTo)}
+                  </span>
+                )}
+              </div>
+              <KikarteFunnelSvg steps={kikarte.steps} roles={kikarte.roles} />
+            </div>
+          ) : (
+            <p className="text-xs text-slate-500">KI-Karte Live-Trichter aktuell nicht erreichbar.</p>
+          )}
+
+          {revenue.available && (
+            <div className="grid grid-cols-2 gap-2 border-t border-slate-100 pt-3 text-xs tabular-nums">
+              <div className="rounded-xl bg-slate-50 px-3 py-2">
+                <div className="text-[11px] text-slate-500">Profilfoto-KI Umsatz</div>
+                <div className="mt-0.5 text-base font-bold text-slate-900">
+                  {formatEur(revenue.total_eur)}
+                </div>
+              </div>
+              <div className="rounded-xl bg-slate-50 px-3 py-2">
+                <div className="text-[11px] text-slate-500">Zahlende Kunden</div>
+                <div className="mt-0.5 text-base font-bold text-slate-900">
+                  {formatInt(revenue.paying_customers)}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+export default function MobileZahlen() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialArea = VALID_AREAS.has(searchParams.get('area') || '')
+    ? searchParams.get('area')
+    : 'outreach';
+
+  const [area, setArea] = useState(initialArea);
+  const [period, setPeriod] = useState('30d');
+  const [channel, setChannel] = useState('all');
+  const [domain, setDomain] = useState('all');
+  const [brand, setBrand] = useState('all');
+  const [platform, setPlatform] = useState('all');
+  const [segment, setSegment] = useState('all');
+
+  const queryParams = useMemo(() => {
+    switch (area) {
+      case 'outreach':
+        return { period, channel };
+      case 'seo':
+        return { period, domain };
+      case 'retention':
+        return { period, brand, platform };
+      case 'crm_revenue':
+        return { period, segment };
+      case 'funnels':
+      default:
+        return { period };
+    }
+  }, [area, period, channel, domain, brand, platform, segment]);
+
+  const requestKey = cockpitPathForArea(area, queryParams);
+  const [data, setData] = useState(() => getCachedCockpitArea(area, queryParams) ?? null);
+  const [loading, setLoading] = useState(() => getCachedCockpitArea(area, queryParams) === undefined);
+  const [error, setError] = useState('');
+
+  // Optional system-wide gaps loader
+  const [globalGaps, setGlobalGaps] = useState(null);
+  const [globalGapsLoading, setGlobalGapsLoading] = useState(false);
+  const [globalGapsError, setGlobalGapsError] = useState('');
+
+  const activeKeyRef = useRef(requestKey);
+  activeKeyRef.current = requestKey;
+
+  const handleSelectArea = (nextArea) => {
+    setArea(nextArea);
+    setSearchParams({ area: nextArea }, { replace: true });
   };
-  const utmDaily = Array.isArray(data?.utm_daily) ? data.utm_daily : [];
-  const utmByChannel = Array.isArray(data?.utm_by_channel) ? data.utm_by_channel : [];
-  const kikarte = data?.kikarte || { available: false, steps: [], roles: null, total_views: 0 };
-  const warnings = Array.isArray(data?.warnings) ? data.warnings.filter(Boolean) : [];
 
-  const funnelSteps = [
-    { label: 'Besuche', count: revenue.funnel?.visits || 0 },
-    { label: 'Signups', count: revenue.funnel?.signups || 0 },
-    { label: 'Fotos', count: revenue.funnel?.generations || 0 },
-    { label: 'Käufe', count: revenue.funnel?.buyers || 0 },
-  ];
+  const loadArea = useCallback(
+    async ({ force = false } = {}) => {
+      const key = cockpitPathForArea(area, queryParams);
+      const cached = getCachedCockpitArea(area, queryParams);
+      if (cached !== undefined) {
+        setData(cached);
+        if (!force && isCockpitAreaFresh(area, queryParams)) {
+          setLoading(false);
+          setError('');
+          return;
+        }
+      } else {
+        setData(null);
+      }
 
-  const maxDailyTotal = Math.max(1, ...utmDaily.map((r) => Number(r.total) || 0));
-  const totalUtmClicks = utmDaily.reduce((sum, r) => sum + (Number(r.total) || 0), 0);
+      setLoading(true);
+      setError('');
+      try {
+        const res = await getCockpitArea(area, queryParams, { force });
+        if (activeKeyRef.current === key) {
+          setData(res);
+        }
+      } catch (e) {
+        if (activeKeyRef.current === key) {
+          setError(e?.message || 'Cockpit-Daten konnten nicht geladen werden.');
+        }
+      } finally {
+        if (activeKeyRef.current === key) {
+          setLoading(false);
+        }
+      }
+    },
+    [area, queryParams]
+  );
+
+  useEffect(() => {
+    loadArea({ force: false });
+  }, [loadArea]);
+
+  const loadGlobalGaps = useCallback(async (force = false) => {
+    setGlobalGapsLoading(true);
+    setGlobalGapsError('');
+    try {
+      const res = await getCockpitGaps({ force });
+      setGlobalGaps(res);
+    } catch (e) {
+      setGlobalGapsError(e?.message || 'System-Lücken konnten nicht geladen werden.');
+    } finally {
+      setGlobalGapsLoading(false);
+    }
+  }, []);
+
+  const areaMeta = AREAS.find((a) => a.id === area) || AREAS[0];
+  const periodMeta = PERIODS.find((p) => p.id === period) || PERIODS[2];
+  const updatedTime = formatUpdatedAt(data?.updated_at);
+
+  const channelOptions = useMemo(() => {
+    const dyn = [
+      ...(data?.filters?.channel || []),
+      ...extractValuesFromBreakdown(data?.breakdown, ['channel']),
+    ];
+    return mergeFilterOptions(DEFAULT_OUTREACH_CHANNELS, dyn);
+  }, [data]);
+
+  const domainOptions = useMemo(() => {
+    const dyn = [
+      ...(data?.filters?.domain || []),
+      ...extractValuesFromBreakdown(data?.breakdown, ['domain', 'site']),
+    ];
+    return mergeFilterOptions([{ id: 'all', label: 'Alle Domains' }], dyn);
+  }, [data]);
+
+  const brandOptions = useMemo(() => {
+    const dyn = [
+      ...(data?.filters?.brand || []),
+      ...extractValuesFromBreakdown(data?.breakdown, ['brand']),
+    ];
+    return mergeFilterOptions(DEFAULT_RETENTION_BRANDS, dyn);
+  }, [data]);
+
+  const segmentOptions = useMemo(() => {
+    const dyn = [
+      ...(data?.filters?.segment || []),
+      ...extractValuesFromBreakdown(data?.breakdown, ['segment']),
+    ];
+    return mergeFilterOptions(DEFAULT_CRM_SEGMENTS, dyn);
+  }, [data]);
+
+  const errorAlerts = useMemo(() => {
+    if (!error) return [];
+    return [
+      {
+        severity: 'error',
+        title: `${areaMeta.label}-Endpunkt nicht erreichbar`,
+        detail: error,
+      },
+    ];
+  }, [error, areaMeta.label]);
+
+  const combinedAlerts = useMemo(
+    () => [...errorAlerts, ...(Array.isArray(data?.alerts) ? data.alerts : [])],
+    [errorAlerts, data]
+  );
+
+  const areaGaps = Array.isArray(data?.gaps) ? data.gaps : [];
 
   return (
     <div className="pb-6">
       <MobileHeader
-        title="Zahlen"
+        title="Cockpit"
         subtitle={
-          dateFrom && dateTo
-            ? `${periodLabel} · ${formatShortDate(dateFrom)} – ${formatShortDate(dateTo)}`
-            : periodLabel
+          updatedTime
+            ? `${areaMeta.label} · ${periodMeta.label} · Stand ${updatedTime}`
+            : `${areaMeta.label} · ${periodMeta.label}`
         }
-        onRefresh={() => load({ force: true })}
+        onRefresh={() => loadArea({ force: true })}
         refreshing={loading}
       >
+        {/* 5 Bereichs-Pills */}
         <div
-          className="flex items-center gap-1.5 px-4 pb-3"
+          className="no-scrollbar flex items-center gap-1.5 overflow-x-auto px-4 pb-2.5"
           role="tablist"
+          aria-label="Cockpit-Bereich wählen"
+        >
+          {AREAS.map((a) => {
+            const active = area === a.id;
+            return (
+              <button
+                key={a.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => handleSelectArea(a.id)}
+                className={`min-h-[36px] shrink-0 rounded-full px-3.5 text-xs font-semibold transition-colors ${
+                  active
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'bg-slate-100 text-slate-600 active:bg-slate-200'
+                }`}
+              >
+                {a.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Zeitraum-Pills: 7T | 14T | 30T | 90T | Alle */}
+        <div
+          className="flex items-center gap-1 px-4 pb-2.5"
+          role="group"
           aria-label="Zeitraum wählen"
         >
           {PERIODS.map((p) => {
@@ -158,10 +456,9 @@ export default function MobileZahlen() {
               <button
                 key={p.id}
                 type="button"
-                role="tab"
-                aria-selected={active}
+                aria-pressed={active}
                 onClick={() => setPeriod(p.id)}
-                className={`min-h-[38px] flex-1 rounded-full px-3 text-sm font-medium transition-colors ${
+                className={`min-h-[34px] flex-1 rounded-full px-2 text-xs font-medium transition-colors ${
                   active
                     ? 'bg-slate-900 text-white shadow-sm'
                     : 'bg-slate-100 text-slate-600 active:bg-slate-200'
@@ -172,214 +469,148 @@ export default function MobileZahlen() {
             );
           })}
         </div>
+
+        {/* Bereichsspezifische Filter-Pills */}
+        {area === 'outreach' && (
+          <FilterPillRow
+            label="Kanal filtern"
+            options={channelOptions}
+            value={channel}
+            onChange={setChannel}
+          />
+        )}
+        {area === 'seo' && (
+          <FilterPillRow
+            label="Domain filtern"
+            options={domainOptions}
+            value={domain}
+            onChange={setDomain}
+          />
+        )}
+        {area === 'retention' && (
+          <>
+            <FilterPillRow
+              label="Marke filtern"
+              options={brandOptions}
+              value={brand}
+              onChange={setBrand}
+            />
+            <FilterPillRow
+              label="Plattform filtern"
+              options={DEFAULT_RETENTION_PLATFORMS}
+              value={platform}
+              onChange={setPlatform}
+            />
+          </>
+        )}
+        {area === 'crm_revenue' && (
+          <FilterPillRow
+            label="Segment filtern"
+            options={segmentOptions}
+            value={segment}
+            onChange={setSegment}
+          />
+        )}
       </MobileHeader>
 
-      <div className="mx-auto max-w-xl space-y-5 px-4 pt-4">
-        {error && (
-          <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-sm text-rose-800">
-            {error}
+      <div className="mx-auto max-w-xl space-y-4 px-4 pt-4">
+        {/* Ehrlicher Fehlerzustand + Retry */}
+        {error && !data && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-xs text-rose-900">
+            <span className="min-w-0 flex-1">{error}</span>
+            <button
+              type="button"
+              onClick={() => loadArea({ force: true })}
+              className="shrink-0 rounded-full bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white active:bg-rose-700"
+            >
+              Erneut laden
+            </button>
           </div>
         )}
 
-        {warnings.length > 0 && (
-          <div className="rounded-xl border border-amber-200/90 bg-amber-50/90 px-3.5 py-2.5 text-xs leading-relaxed text-amber-900">
-            <span className="font-semibold">Hinweis:</span> {warnings.join(' · ')}
-          </div>
+        {/* KPI-Leiste */}
+        <KpiStrip kpis={data?.kpis || []} loading={loading && !data} />
+
+        {/* Visueller Trichter im ki.karte-Muster */}
+        <VisualFunnelCard
+          funnel={data?.funnel}
+          periodLabel={periodMeta.short}
+          loading={loading && !data}
+          emptyMessage={
+            error
+              ? 'Trichter nicht verfügbar, solange der Endpunkt nicht antwortet.'
+              : 'Keine Trichter-Stufen im gewählten Zeitraum.'
+          }
+        />
+
+        {/* Retention-Haltekurven (nur im Retention-Bereich) */}
+        {area === 'retention' && (
+          <RetentionCurveChart
+            series={Array.isArray(data?.series) ? data.series : []}
+            loading={loading && !data}
+          />
         )}
 
-        {/* Block 1: Interaktiver KI-Karte-Trichter (SVG) */}
-        <section className="rounded-2xl border border-slate-200/80 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                KI-Karte Trichter
-              </h2>
-              {Number(kikarte.total_views) > 0 && (
-                <p className="mt-0.5 text-[11px] text-slate-400 tabular-nums">
-                  {formatInt(kikarte.total_views)} Reel-Views
+        {/* Sortierbare Drilldown-Tabelle / Kartenliste */}
+        <DrilldownTable
+          rows={Array.isArray(data?.breakdown) ? data.breakdown : []}
+          title={areaMeta.breakdownTitle}
+          loading={loading && !data}
+          emptyMessage={
+            error
+              ? 'Detaildaten konnten nicht geladen werden.'
+              : 'Keine Einträge im gewählten Zeitraum.'
+          }
+        />
+
+        {/* Bestehender KI-Karte SVG-Trichter als aufklappbares Live-Detail im Funnels-Tab */}
+        {area === 'funnels' && <LegacyLiveNumbersDetail period={period} />}
+
+        {/* Bereichsspezifische Datenlücken & Alerts */}
+        <GapBanner alerts={combinedAlerts} gaps={areaGaps} />
+
+        {/* Systemweite Datenlücken (/api/mobile/hub/gaps) auf Abruf */}
+        <section className="rounded-2xl border border-slate-200/80 bg-white px-4 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+          <div className="flex items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-slate-700">Systemweite Datenlücken</div>
+              <div className="text-[11px] text-slate-400">
+                Alle offenen Lücken über alle 5 Bereiche
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => loadGlobalGaps(Boolean(globalGaps))}
+              disabled={globalGapsLoading}
+              className="shrink-0 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 active:bg-slate-100 disabled:opacity-50"
+            >
+              {globalGapsLoading
+                ? 'Lädt …'
+                : globalGaps
+                  ? 'Aktualisieren'
+                  : 'Alle Lücken prüfen'}
+            </button>
+          </div>
+
+          {globalGapsError && (
+            <p className="mt-2 text-xs text-rose-700">{globalGapsError}</p>
+          )}
+
+          {globalGaps && (
+            <div className="mt-3">
+              {Array.isArray(globalGaps.gaps) && globalGaps.gaps.length > 0 ? (
+                <GapBanner
+                  title="Alle System-Lücken"
+                  alerts={globalGaps.alerts || []}
+                  gaps={globalGaps.gaps}
+                  defaultOpen
+                />
+              ) : (
+                <p className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+                  Keine offenen Datenlücken gemeldet.
                 </p>
               )}
             </div>
-            <PeriodBadge
-              label={kikarte.period_label || periodLabel}
-              dateFrom={dateFrom}
-              dateTo={dateTo}
-            />
-          </div>
-
-          {!data && loading ? (
-            <p className="py-6 text-center text-sm text-slate-400">Lade Trichter …</p>
-          ) : !kikarte.available ? (
-            <p className="text-sm text-slate-500">KI-Karte Trichter aktuell nicht erreichbar.</p>
-          ) : (
-            <KikarteFunnelSvg steps={kikarte.steps} roles={kikarte.roles} />
-          )}
-        </section>
-
-        {/* Block 2: UTM-Klicks pro Tag (bereinigte echte Social-/UTM-Klicks) */}
-        <section className="rounded-2xl border border-slate-200/80 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                UTM-Klicks pro Tag
-              </h2>
-              <p className="mt-0.5 text-[11px] text-slate-400 tabular-nums">
-                Echte Social-/UTM-Klicks · {formatInt(totalUtmClicks)} gesamt
-              </p>
-            </div>
-            <PeriodBadge label={periodLabel} dateFrom={dateFrom} dateTo={dateTo} />
-          </div>
-
-          {!data && loading ? (
-            <p className="py-4 text-sm text-slate-400">Lade Klickdaten …</p>
-          ) : utmDaily.length === 0 ? (
-            <p className="text-sm text-slate-500">Keine Tagesdaten im gewählten Zeitraum.</p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs tabular-nums">
-                <thead>
-                  <tr className="border-b border-slate-100 text-[11px] font-medium text-slate-400">
-                    <th className="pb-2 pr-2 text-left font-medium">Datum</th>
-                    <th className="pb-2 px-1.5 text-right font-medium">KI-Auto</th>
-                    <th className="pb-2 px-1.5 text-right font-medium">Profilf.</th>
-                    <th className="pb-2 px-1.5 text-right font-medium">Autoh.</th>
-                    <th className="pb-2 pl-2 text-right font-medium">Σ</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100/80">
-                  {utmDaily.map((row) => {
-                    const total = Number(row.total) || 0;
-                    const barPct = total > 0 ? Math.max(6, Math.round((total / maxDailyTotal) * 100)) : 0;
-                    return (
-                      <tr key={row.date}>
-                        <td className="py-1.5 pr-2 font-medium text-slate-700">{formatShortDate(row.date)}</td>
-                        <td className="py-1.5 px-1.5 text-right text-slate-600">
-                          {row.ki_automatisieren ? formatInt(row.ki_automatisieren) : '·'}
-                        </td>
-                        <td className="py-1.5 px-1.5 text-right text-slate-600">
-                          {row.profilfoto ? formatInt(row.profilfoto) : '·'}
-                        </td>
-                        <td className="py-1.5 px-1.5 text-right text-slate-600">
-                          {row.autohaus ? formatInt(row.autohaus) : '·'}
-                        </td>
-                        <td className="py-1.5 pl-2">
-                          <div className="flex items-center justify-end gap-2">
-                            <div className="h-1.5 w-12 overflow-hidden rounded-full bg-slate-100">
-                              {barPct > 0 && (
-                                <div
-                                  className="h-full rounded-full bg-indigo-500"
-                                  style={{ width: `${barPct}%` }}
-                                />
-                              )}
-                            </div>
-                            <span className={`w-6 text-right font-semibold ${total > 0 ? 'text-slate-900' : 'text-slate-300'}`}>
-                              {formatInt(total)}
-                            </span>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-
-        {/* Block 3: Kanal-Aufschlüsselung je Website (mit eigenem Zeitraum-Badge) */}
-        {utmByChannel.length > 0 && (
-          <section className="rounded-2xl border border-slate-200/80 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                Kanäle je Website
-              </h2>
-              <PeriodBadge label={periodLabel} dateFrom={dateFrom} dateTo={dateTo} />
-            </div>
-
-            <div className="divide-y divide-slate-100">
-              {utmByChannel.map((siteRow) => {
-                const siteTotal = Number(siteRow.total) || 0;
-                const activeChannels = CHANNELS.filter((ch) =>
-                  ch.key !== 'other_utm' ? true : Number(siteRow[ch.key]) > 0
-                );
-                const maxCh = Math.max(1, ...activeChannels.map((ch) => Number(siteRow[ch.key]) || 0));
-
-                return (
-                  <div key={siteRow.site} className="py-3 first:pt-1 last:pb-0">
-                    <div className="mb-2 flex items-baseline justify-between">
-                      <span className="text-sm font-semibold text-slate-900">{siteRow.site}</span>
-                      <span className="text-xs font-semibold text-slate-500 tabular-nums">
-                        {formatInt(siteTotal)} Klicks
-                      </span>
-                    </div>
-                    <div className="space-y-1.5">
-                      {activeChannels.map((ch) => {
-                        const val = Number(siteRow[ch.key]) || 0;
-                        const pct = val > 0 ? Math.max(4, Math.round((val / maxCh) * 100)) : 0;
-                        return (
-                          <div key={ch.key} className="grid grid-cols-[72px_1fr_32px] items-center gap-2 text-xs">
-                            <span className="truncate text-slate-500">{ch.label}</span>
-                            <div className="h-2 overflow-hidden rounded-full bg-slate-100">
-                              {pct > 0 && (
-                                <div className={`h-full rounded-full ${ch.bar}`} style={{ width: `${pct}%` }} />
-                              )}
-                            </div>
-                            <span className={`text-right tabular-nums ${val > 0 ? 'font-semibold text-slate-800' : 'text-slate-300'}`}>
-                              {formatInt(val)}
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        )}
-
-        {/* Block 4: Profilfoto-KI Umsatz & Funnel */}
-        <section className="rounded-2xl border border-slate-200/80 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-              Profilfoto-KI Umsatz &amp; Funnel
-            </h2>
-            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-500">
-              Gesamt
-            </span>
-          </div>
-
-          {!data && loading ? (
-            <p className="mt-3 text-sm text-slate-400">Lade Umsatzdaten …</p>
-          ) : !revenue.available ? (
-            <p className="mt-2 text-sm text-slate-500">Umsatz- und Funneldaten aktuell nicht erreichbar.</p>
-          ) : (
-            <>
-              <div className="mt-3 grid grid-cols-3 gap-3 border-b border-slate-100 pb-4">
-                <div>
-                  <div className="text-xs text-slate-500">Umsatz</div>
-                  <div className="mt-0.5 text-xl font-bold tracking-tight text-slate-900 tabular-nums">
-                    {formatEur(revenue.total_eur)}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-xs text-slate-500">Kunden</div>
-                  <div className="mt-0.5 text-xl font-bold tracking-tight text-slate-900 tabular-nums">
-                    {formatInt(revenue.paying_customers)}
-                  </div>
-                </div>
-                <div>
-                  <div className="text-xs text-slate-500">Ø Wert</div>
-                  <div className="mt-0.5 text-xl font-bold tracking-tight text-emerald-700 tabular-nums">
-                    {formatEur(revenue.avg_eur)}
-                  </div>
-                </div>
-              </div>
-
-              <div className="mt-4">
-                <HorizontalFunnel steps={funnelSteps} barColor="bg-emerald-500" />
-              </div>
-            </>
           )}
         </section>
       </div>
