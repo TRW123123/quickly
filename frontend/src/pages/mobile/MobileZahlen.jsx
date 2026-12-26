@@ -175,6 +175,7 @@ function LegacyLiveNumbersDetail({ period }) {
 
   const kikarte = data?.kikarte || { available: false, steps: [], roles: null, total_views: 0 };
   const revenue = data?.revenue || { available: false, total_eur: 0, paying_customers: 0 };
+  const appDownloads = Array.isArray(data?.app_downloads) ? data.app_downloads : [];
   const dateFrom = data?.date_from || '';
   const dateTo = data?.date_to || '';
 
@@ -243,6 +244,35 @@ function LegacyLiveNumbersDetail({ period }) {
                   {formatInt(revenue.paying_customers)}
                 </div>
               </div>
+            </div>
+          )}
+
+          {appDownloads.length > 0 && (
+            <div className="border-t border-slate-100 pt-3">
+              <h3 className="text-xs font-semibold text-slate-900">iPhone-Downloads</h3>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                Neue Downloads · Apple-Stand {appDownloads[0].as_of.slice(8)}.{appDownloads[0].as_of.slice(5, 7)}.
+              </p>
+              <table className="mt-2 w-full text-xs tabular-nums">
+                <thead>
+                  <tr className="text-[11px] text-slate-400">
+                    <th className="pb-1 text-left font-medium">App</th>
+                    <th className="pb-1 text-right font-medium">Letzter Tag</th>
+                    <th className="pb-1 text-right font-medium">30 Tage</th>
+                    <th className="pb-1 text-right font-medium">Gesamt</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {appDownloads.map((a) => (
+                    <tr key={a.app} className="border-t border-slate-100">
+                      <td className="py-1.5 pr-2 text-slate-700">{a.app}</td>
+                      <td className="py-1.5 text-right text-slate-500">{formatInt(a.last_day)}</td>
+                      <td className="py-1.5 text-right font-bold text-slate-900">{formatInt(a.days_30)}</td>
+                      <td className="py-1.5 text-right text-slate-500">{formatInt(a.total)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </div>
