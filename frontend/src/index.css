@@ -204,3 +204,10 @@ html, body, #root {
 .mobile-hub table tr:nth-child(even) {
   background-color: transparent;
 }
+.mobile-hub .no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.mobile-hub .no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
