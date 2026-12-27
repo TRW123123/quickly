@@ -10,18 +10,23 @@ Existing `/overview`, `/crm`, `/crm/action`, `/crm/from-reply/{reply_id}`, and
 """
 from __future__ import annotations
 
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import get_current_user
 from app.database import get_db
 from app.services.cockpit_service import (
+    CashPeriod,
     CockpitPeriod,
+    add_gehirn_timeline_entry,
+    get_cash_summary_cockpit,
     get_crm_revenue_cockpit,
     get_funnels_cockpit,
     get_gaps_cockpit,
+    get_gehirn_cockpit,
     get_outreach_cockpit,
     get_retention_channels,
     get_retention_cockpit,
@@ -118,6 +123,62 @@ async def hub_gaps(
 ):
     """Consolidated live data-gaps list across all cockpit areas."""
     return await get_gaps_cockpit(db)
+
+
+@router.get("/cash-summary")
+async def hub_cash_summary(
+    period: CashPeriod = Query(default="14d"),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_user),
+):
+    """5-Number Cash Header + 3 Spur-Ampeln + honest cash gaps for `/m/zahlen`."""
+    return await get_cash_summary_cockpit(db, period=period)
+
+
+class GehirnTimelineCreate(BaseModel):
+    projekt_id: str = Field(..., min_length=1, max_length=32)
+    datum: Optional[str] = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    typ: Literal["SWARM", "MD", "STRATEGIE", "AUDIT", "DECISION", "RELEASE"] = "DECISION"
+    titel: str = Field(..., min_length=2, max_length=200)
+    zusammenfassung: str = Field(default="", max_length=2000)
+    quelle: str = Field(default="", max_length=500)
+    author_modell: str = Field(default="safak", max_length=64)
+
+
+@router.get("/gehirn")
+async def hub_gehirn(
+    status: str = Query(default="all", min_length=1, max_length=32),
+    typ: str = Query(default="all", min_length=1, max_length=32),
+    q: Optional[str] = Query(default=None, max_length=120),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_user),
+):
+    """1-Gehirn-System project index (Zeiger + Zeitstrahl + Live-Schalter) for `/m/gehirn`."""
+    return await get_gehirn_cockpit(db, status=status, typ=typ, q=q)
+
+
+@router.post("/gehirn/timeline", status_code=201)
+async def hub_gehirn_timeline_add(
+    body: GehirnTimelineCreate,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_user),
+):
+    """Append a new milestone to a project's strategy timeline (protected)."""
+    try:
+        return await add_gehirn_timeline_entry(
+            db,
+            projekt_id=body.projekt_id,
+            datum=body.datum,
+            typ=body.typ,
+            titel=body.titel,
+            zusammenfassung=body.zusammenfassung,
+            quelle=body.quelle,
+            author_modell=body.author_modell,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @public_router.get("/thumb")

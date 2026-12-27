@@ -7,6 +7,8 @@ import {
   isFresh,
 } from '../pages/mobile/mobileCache';
 import type {
+  CashPeriod,
+  CashSummaryResponse,
   CockpitArea,
   CockpitGapsResponse,
   CockpitPeriod,
@@ -14,6 +16,8 @@ import type {
   CockpitResponse,
   CrmRevenueParams,
   FunnelsParams,
+  GehirnResponse,
+  GehirnTimelineCreatePayload,
   OutreachParams,
   RetentionChannelsResponse,
   RetentionParams,
@@ -98,6 +102,8 @@ export function invalidateCockpitCache(): void {
   invalidatePrefix(`${HUB_BASE}/retention`);
   invalidatePrefix(`${HUB_BASE}/crm-revenue`);
   invalidatePrefix(`${HUB_BASE}/funnels`);
+  invalidatePrefix(`${HUB_BASE}/cash-summary`);
+  invalidatePrefix(`${HUB_BASE}/gehirn`);
   invalidatePrefix(COCKPIT_GAPS_PATH);
 }
 
@@ -180,4 +186,57 @@ export function getCockpitArea(
 
 export function getCockpitGaps(opts?: FetchCockpitOptions): Promise<CockpitGapsResponse> {
   return fetchWithCache<CockpitGapsResponse>(COCKPIT_GAPS_PATH, opts);
+}
+
+export function cashSummaryPath(period: CashPeriod = '14d'): string {
+  return `${HUB_BASE}/cash-summary${buildQuery({ period })}`;
+}
+
+export function getCachedCashSummary(period: CashPeriod = '14d'): CashSummaryResponse | undefined {
+  return getCached(cashSummaryPath(period)) as CashSummaryResponse | undefined;
+}
+
+export function isCashSummaryFresh(period: CashPeriod = '14d', ttlMs: number = DEFAULT_TTL_MS): boolean {
+  return isFresh(cashSummaryPath(period), ttlMs);
+}
+
+export function getCashSummary(
+  period: CashPeriod = '14d',
+  opts?: FetchCockpitOptions
+): Promise<CashSummaryResponse> {
+  return fetchWithCache<CashSummaryResponse>(cashSummaryPath(period), opts);
+}
+
+export function gehirnPath(params: { status?: string; typ?: string; q?: string } = {}): string {
+  return `${HUB_BASE}/gehirn${buildQuery({
+    status: params.status || 'all',
+    typ: params.typ || 'all',
+    q: params.q || undefined,
+  })}`;
+}
+
+export function getCachedGehirn(
+  params: { status?: string; typ?: string; q?: string } = {}
+): GehirnResponse | undefined {
+  return getCached(gehirnPath(params)) as GehirnResponse | undefined;
+}
+
+export function isGehirnFresh(
+  params: { status?: string; typ?: string; q?: string } = {},
+  ttlMs: number = DEFAULT_TTL_MS
+): boolean {
+  return isFresh(gehirnPath(params), ttlMs);
+}
+
+export function getGehirn(
+  params: { status?: string; typ?: string; q?: string } = {},
+  opts?: FetchCockpitOptions
+): Promise<GehirnResponse> {
+  return fetchWithCache<GehirnResponse>(gehirnPath(params), opts);
+}
+
+export async function addGehirnTimelineEntry(payload: GehirnTimelineCreatePayload) {
+  const res = await api.post(`${HUB_BASE}/gehirn/timeline`, payload);
+  invalidatePrefix(`${HUB_BASE}/gehirn`);
+  return res;
 }

@@ -1,0 +1,1381 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-27T13:15:00+01:00",
+  "prinzip": "Zeiger + Zeitstrahl statt Kopien",
+  "source_of_truth": "C:/Users/User/Projects/system/gehirn-index.json",
+  "remote_mirror": "TRW123123/safak-gehirn (main)",
+  "projekte": [
+    {
+      "id": "P001",
+      "nr": 1,
+      "name": "Motor Check NVH (App + 3×10 Autopilot)",
+      "kategorie": "App & B2C",
+      "status": "AKTIV",
+      "kurzstand": "v2.1.0 iOS+Android LIVE. 3×10 Autopilot (60 S21-Aufträge, 1/Tag IG @autohaus.video + TT @autohausvideo) läuft; Weg-B manage_comments seit 27.12. 08:42 UTC LIVE (Regeln #138–#148 scharf). Tor 10.01.: App-Umsatz > 7,98 EUR & Gewinnerformat F1/F2/F3.",
+      "owner_modell": "S21-Bot + Neon",
+      "daten_anker": [
+        {
+          "typ": "ORDNER",
+          "label": "App-Repository lokal",
+          "pfad_oder_url": "C:/Users/User/Projects/motor-check-app",
+          "umfang": "Capacitor/Native iOS+Android v2.1.0"
+        },
+        {
+          "typ": "ORDNER",
+          "label": "S21-Queue (60 MC-Aufträge)",
+          "pfad_oder_url": "C:/Users/User/Projects/system/s21/eingang",
+          "umfang": "30 Folgen × IG/TT (F1/F2/F3)"
+        },
+        {
+          "typ": "DB",
+          "label": "iOS/App Downloads",
+          "pfad_oder_url": "supabase:public.app_downloads_daily",
+          "umfang": "Tägliche Store-Downloads"
+        },
+        {
+          "typ": "DB",
+          "label": "Weg-B Kommentar-DM-Regeln",
+          "pfad_oder_url": "supabase:claw.ig_gate_protokoll (#138–#148)",
+          "umfang": "@autohaus.video (konto_id=4)"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-12-03",
+          "typ": "RELEASE",
+          "titel": "Apple App Store v1.1 Livegang",
+          "zusammenfassung": "Motor Check NVH erstmals im Apple App Store freigeschaltet; 3 Sprachen bei Google Play & Apple in Prüfung.",
+          "quelle": "Projects/safak-dna/JETZT.md"
+        },
+        {
+          "datum": "2026-12-19",
+          "typ": "AUDIT",
+          "titel": "Motor Check 2.0 Praxistest 19/20 Gate-PASS",
+          "zusammenfassung": "Version 2.0 bestand Praxistest (19/20 Gate-PASS); Verhandlungs-Coach gestrichen zugunsten klarem NVH-Diagnose-Kern.",
+          "quelle": "Projects/safak-dna/JETZT.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "RELEASE",
+          "titel": "v2.1.0 iOS+Android LIVE & Weg-B manage_comments aktiv",
+          "zusammenfassung": "v2.1.0 auf beiden Stores live. Weg-B Scope instagram_business_manage_comments um 08:42 UTC verbunden; 3×10-Autopilot gestartet (MC-H01-FILM).",
+          "quelle": "Projects/system/FOKUS-KANBAN.md"
+        }
+      ]
+    },
+    {
+      "id": "P002",
+      "nr": 2,
+      "name": "ViceDex (GTA-6 Companion App)",
+      "kategorie": "App & B2C",
+      "status": "GESPERRT",
+      "kurzstand": "App Store & Google Play eingereicht; Komplett-Umbau auf eigenem Zweig. Weiterbau bis 10.01.2027 im 1-Gehirn-Kanban gesperrt (0 Tokens).",
+      "owner_modell": "Niemand (gesperrt bis 10.01.)",
+      "daten_anker": [
+        {
+          "typ": "ORDNER",
+          "label": "Projektordner ViceDex",
+          "pfad_oder_url": "C:/Users/User/Projects/meine-projekte/vicedex-gta6",
+          "umfang": "App-Code & Assets"
+        },
+        {
+          "typ": "DATEI",
+          "label": "Projekt-Topic",
+          "pfad_oder_url": "C:/Users/User/Claude/topics/vicedex.md",
+          "umfang": "Stand 25.12.2026"
+        },
+        {
+          "typ": "DB",
+          "label": "Cloudflare D1 Stats",
+          "pfad_oder_url": "cloudflare-d1:vicedex-stats",
+          "umfang": "Nutzungs-Telemetrie"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-11-28",
+          "typ": "RELEASE",
+          "titel": "Apple-Ablehnung behoben & Android-Test gestartet",
+          "zusammenfassung": "App Store Einreichung bereinigt und interner Google-Play-Test gestartet.",
+          "quelle": "Projects/safak-dna/JETZT.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "DECISION",
+          "titel": "Weiterbau bis 10.01.2027 gesperrt",
+          "zusammenfassung": "Fokus-Kanban sperrt ViceDex-Weiterbau zugunsten der 3 Geld-Spuren (1-Rein-1-Raus ab 10.01.).",
+          "quelle": "Projects/system/FOKUS-KANBAN.md"
+        }
+      ]
+    },
+    {
+      "id": "P003",
+      "nr": 3,
+      "name": "@ki.karte B2B-Trichter & Demos",
+      "kategorie": "B2B Funnel & Social",
+      "status": "AKTIV",
+      "kurzstand": "Spur 2: 6 Gratis-Test-Stories (STRASSE, BÜRO, CHATGPT, SCHILD, GESELLE, GLORIA ab 28.12.), 5 Elektriker-DMs, /demo/-Seiten, kunden. & buero. Handy-Test. Tor 10.01.: >= 15 Test-Starts & >= 3 Käufe oder >= 2 Termine.",
+      "owner_modell": "Claude + Neon + Codex",
+      "daten_anker": [
+        {
+          "typ": "DB",
+          "label": "11-Stufen Kommentar-zu-DM-Trichter",
+          "pfad_oder_url": "supabase:claw.ig_gate_protokoll + claw.kikarte_reels",
+          "umfang": "Live-Trichter in Quickly /m/zahlen"
+        },
+        {
+          "typ": "DB",
+          "label": "Kundenkarte D1",
+          "pfad_oder_url": "cloudflare-d1:kunden-karte",
+          "umfang": "Anfragen & Planbestellungen"
+        },
+        {
+          "typ": "ORDNER",
+          "label": "S21 Queue KK-038..KK-062",
+          "pfad_oder_url": "C:/Users/User/Projects/system/s21/eingang",
+          "umfang": "24 aktive KK-Aufträge (IG+FB)"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-12-12",
+          "typ": "RELEASE",
+          "titel": "ig-link-gate Kommentar-zu-DM live (50/50 Quote)",
+          "zusammenfassung": "Erste Welle 30 gestartet; 50 von 50 Kommentaren erhielten automatisch die DM.",
+          "quelle": "Projects/safak-dna/JETZT.md"
+        },
+        {
+          "datum": "2026-12-19",
+          "typ": "STRATEGIE",
+          "titel": "/karte/ & 149-€-Sprechstunde gestrichen — Fokus auf direkte Demos",
+          "zusammenfassung": "Umstellung von Beratungs-Pitch auf direkte interaktive Demo-Test-Starts für Handwerker.",
+          "quelle": "Projects/safak-dna/JETZT.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "DECISION",
+          "titel": "Spur 2 im 14-Tage-Fokus-Kanban",
+          "zusammenfassung": "6 Gratis-Test-Stories ab 28.12. + stündliche Antwort-Routine (ki-karte-antworten-daily) als Kernkanal bis 10.01.",
+          "quelle": "Projects/system/FOKUS-KANBAN.md"
+        }
+      ]
+    },
+    {
+      "id": "P004",
+      "nr": 4,
+      "name": "autohaus-video.de & aicarvideo.com",
+      "kategorie": "B2B Automotive",
+      "status": "IN_MESSUNG",
+      "kurzstand": "Neue Preise & Rechner live auf autohaus-video.de (Auswertung 08.01.). insta-dm-chain aktiv; Grokbot SEO-Seitenbau & Draft-PRs bis 10.01. pausiert. S21 auf @autohaus.video exklusiv für Motor Check 3×10.",
+      "owner_modell": "Neon + Claude (insta-dm-chain)",
+      "daten_anker": [
+        {
+          "typ": "URL",
+          "label": "Produktions-Domains",
+          "pfad_oder_url": "https://autohaus-video.de",
+          "umfang": "DE + aicarvideo.com (EN/Intl)"
+        },
+        {
+          "typ": "DATEI",
+          "label": "Projekt-Topic",
+          "pfad_oder_url": "C:/Users/User/Claude/topics/autohaus-video.md",
+          "umfang": "Stand 25.12.2026"
+        },
+        {
+          "typ": "ORDNER",
+          "label": "Projektordner Autohaus & AICarVideo",
+          "pfad_oder_url": "C:/Users/User/Projects/meine-projekte/autohaus",
+          "umfang": "Websites, Rechner & Assets"
+        },
+        {
+          "typ": "DB",
+          "label": "Langsteher-Autopilot D1",
+          "pfad_oder_url": "cloudflare-d1:langsteher-autopilot",
+          "umfang": "Händler-Scans & Pilot-Anfragen"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-10-17",
+          "typ": "STRATEGIE",
+          "titel": "Verkaufsweg-Umbau & dunkles Design B live",
+          "zusammenfassung": "Startseiten-Formular zurück, Bezahl-Freischaltung ohne Wasserzeichen in aicarvideo-App, bloße Slide-Animationen verworfen.",
+          "quelle": "Projects/safak-dna/JETZT.md"
+        },
+        {
+          "datum": "2026-11-22",
+          "typ": "RELEASE",
+          "titel": "Cloudflare Workers Migration abgeschlossen",
+          "zusammenfassung": "autohaus-video.de und aicarvideo.com von Netlify auf Cloudflare Workers umgezogen.",
+          "quelle": "Projects/safak-dna/JETZT.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "DECISION",
+          "titel": "Mess-Phase bis 08.01. & Grokbot SEO-Stopp",
+          "zusammenfassung": "Neue Preise & Rechner werden ohne weiteren Neubau gemessen; Grokbot SEO-Seitenbau & Draft-PRs gestoppt; @autohaus.video S21 auf Motor Check fokussiert.",
+          "quelle": "Projects/system/FOKUS-KANBAN.md"
+        }
+      ]
+    },
+    {
+      "id": "P005",
+      "nr": 5,
+      "name": "buero.ki-automatisieren.de (Büro- & Angebots-Assistent)",
+      "kategorie": "B2B SaaS / Handwerk",
+      "status": "AKTIV",
+      "kurzstand": "Kern-Demo für Spur 2 (@ki.karte) & Meta-Ads-Pre-Flight (anzeige-buero-angebot-vorlesen.mp4 ab 06.01. nach Handytest).",
+      "owner_modell": "Claude + Neon",
+      "daten_anker": [
+        {
+          "typ": "URL",
+          "label": "Live-Subdomain",
+          "pfad_oder_url": "https://buero.ki-automatisieren.de",
+          "umfang": "Angebots-Assistent für Handwerker"
+        },
+        {
+          "typ": "DATEI",
+          "label": "Fokus-Kanban Spur 2 & Meta Ads",
+          "pfad_oder_url": "C:/Users/User/Projects/system/FOKUS-KANBAN.md",
+          "umfang": "Spur 2 + Meta Ads Pre-Flight"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-12-26",
+          "typ": "RELEASE",
+          "titel": "Demo-Anbindung & Ad-Creative fertiggestellt",
+          "zusammenfassung": "anzeige-buero-angebot-vorlesen.mp4 für 5-EUR/Tag-Test vorbereitet.",
+          "quelle": "Projects/system/FOKUS-KANBAN.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "DECISION",
+          "titel": "Handytest vor Meta-Ad-Start am 06.01.",
+          "zusammenfassung": "Mobile-Flow wird vor Ad-Schaltung verifiziert; Test-Starts wandern in Quickly Cash-Header.",
+          "quelle": "Projects/system/FOKUS-KANBAN.md"
+        }
+      ]
+    },
+    {
+      "id": "P006",
+      "nr": 6,
+      "name": "musikcheck. (Reel-Musik-Check)",
+      "kategorie": "Micro-SaaS / Tool",
+      "status": "IN_MESSUNG",
+      "kurzstand": "Live auf Cloudflare mit D1 musikcheck-db; Scans werden passiv beobachtet (Bau-Stopp bis 10.01.).",
+      "owner_modell": "Passiv (Bau-Stopp)",
+      "daten_anker": [
+        {
+          "typ": "ORDNER",
+          "label": "Projektordner",
+          "pfad_oder_url": "C:/Users/User/Projects/reel-musik-check",
+          "umfang": "Web-Tool & Worker"
+        },
+        {
+          "typ": "DB",
+          "label": "Cloudflare D1",
+          "pfad_oder_url": "cloudflare-d1:musikcheck-db",
+          "umfang": "Durchgeführte Musik-Scans"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-12-20",
+          "typ": "RELEASE",
+          "titel": "Cloudflare-Livegang mit D1-Tracking",
+          "zusammenfassung": "Reel-Musik-Check live deployed und in Shop-Wächter aufgenommen.",
+          "quelle": "Claude/sessions/EIN-GEHIRN-SYSTEM-2026-12-27/03-logs-locks-und-kollisionen.md"
+        }
+      ]
+    },
+    {
+      "id": "P007",
+      "nr": 7,
+      "name": "claims. (EU Health Claims Guard)",
+      "kategorie": "Compliance / Micro-SaaS",
+      "status": "IN_MESSUNG",
+      "kurzstand": "Live mit D1 eu-health-claims-leads; passiver Betrieb während 14-Tage-Fokus.",
+      "owner_modell": "Passiv (Bau-Stopp)",
+      "daten_anker": [
+        {
+          "typ": "ORDNER",
+          "label": "Projektordner",
+          "pfad_oder_url": "C:/Users/User/Projects/eu-health-claims-guard",
+          "umfang": "App & Worker"
+        },
+        {
+          "typ": "DB",
+          "label": "Cloudflare D1 Leads",
+          "pfad_oder_url": "cloudflare-d1:eu-health-claims-leads",
+          "umfang": "Health-Claims Prüfanfragen"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-12-21",
+          "typ": "RELEASE",
+          "titel": "EU Health Claims Guard live",
+          "zusammenfassung": "Compliance-Checker live mit D1-Lead-Speicherung und Überwachung im Shop-Wächter.",
+          "quelle": "Claude/sessions/EIN-GEHIRN-SYSTEM-2026-12-27/03-logs-locks-und-kollisionen.md"
+        }
+      ]
+    },
+    {
+      "id": "P008",
+      "nr": 8,
+      "name": "profilfoto-ki.de (Passiv-Betrieb & Gast-Kasse)",
+      "kategorie": "B2C SaaS & App",
+      "status": "AKTIV",
+      "kurzstand": "Spur 3 Passiv/kein Neubau: Neue Gast-Kasse (4,99 € / 29 €) & /fuehrerscheinfoto/ (Frist 19.01.) live messen; Live-URLs via Grokbot in GSC. Tor 10.01.: >= 200 EUR in 14T & >= 3× 29-EUR-Käufe.",
+      "owner_modell": "Neon + Grokbot (GSC)",
+      "daten_anker": [
+        {
+          "typ": "URL",
+          "label": "Produktions-Website",
+          "pfad_oder_url": "https://profilfoto-ki.de",
+          "umfang": "Gast-Kasse + /fuehrerscheinfoto/"
+        },
+        {
+          "typ": "DB",
+          "label": "Supabase profilfoto-v2",
+          "pfad_oder_url": "supabase:lxfghshqgjptgrdorhfp (orders, photo_generations, gast_sitzungen)",
+          "umfang": "Orders, Generierungen, Funnel-RPCs"
+        },
+        {
+          "typ": "DATEI",
+          "label": "Projekt-Topic",
+          "pfad_oder_url": "C:/Users/User/Claude/topics/profilfoto-ki.md",
+          "umfang": "Stand 25.12.2026"
+        },
+        {
+          "typ": "ORDNER",
+          "label": "App & Static Code",
+          "pfad_oder_url": "C:/Users/User/Projects/profilfoto-ki-app-v2",
+          "umfang": "Web-App, iOS & Android"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-10-30",
+          "typ": "RELEASE",
+          "titel": "Redesign (227/228 Seiten) & iOS-App live",
+          "zusammenfassung": "Neue Startseite ausgerollt; Kaufweg nach September-Fix wieder stabil.",
+          "quelle": "Projects/safak-dna/JETZT.md"
+        },
+        {
+          "datum": "2026-12-09",
+          "typ": "DECISION",
+          "titel": "Fremdsprachen-Seitenbau (unique-page-en) abgeschaltet",
+          "zusammenfassung": "Fokus zurück auf kaufstarke DE-Seiten und Kassen-Conversion (84,9 % Abbruch im Angebotsschritt behoben).",
+          "quelle": "Projects/safak-dna/JETZT.md"
+        },
+        {
+          "datum": "2026-12-26",
+          "typ": "AUDIT",
+          "titel": "Security-Fix 02ec3fb (RLS auf public.orders) & Gast-Kasse live",
+          "zusammenfassung": "orders auf service_role abgesichert; Gast-Kasse 4,99 €/29 € live. Nebenwirkung entdeckt: Quickly-Cockpit brauchte Service-Role-Fix & Zero-Row-Guard.",
+          "quelle": "Claude/sessions/EIN-GEHIRN-SYSTEM-2026-12-27/03-logs-locks-und-kollisionen.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "STRATEGIE",
+          "titel": "Passiv-Betrieb bis 10.01. (0 Neubau, nur Messen + GSC)",
+          "zusammenfassung": "27 PFS-S21-Ordner in pausiert-2026-12-27/ gerettet; Grokbot nur GSC-Submit, kein Seitenbau.",
+          "quelle": "Projects/system/FOKUS-KANBAN.md"
+        }
+      ]
+    },
+    {
+      "id": "P009",
+      "nr": 9,
+      "name": "ki-automatisieren.de & @ki_automatisieren",
+      "kategorie": "B2B Hauptmarke",
+      "status": "IN_MESSUNG",
+      "kurzstand": "Redesign & /befund/ live; local-smb-chain (34–38 DMs/Tag) + shops-versand (29.12.–04.01., Cap-Reserve 04.01.=4 inkl. af-ueberdachung). S21-Queue bis 10.01. pausiert (66 KIA gerettet).",
+      "owner_modell": "Claude + Neon",
+      "daten_anker": [
+        {
+          "typ": "URL",
+          "label": "Hauptdomain",
+          "pfad_oder_url": "https://ki-automatisieren.de",
+          "umfang": "Redesign + /befund/ + /10-effekte/"
+        },
+        {
+          "typ": "DATEI",
+          "label": "Projekt-Topic & DM-Cap-Reserve",
+          "pfad_oder_url": "C:/Users/User/Claude/topics/ki-automatisieren.md",
+          "umfang": "Stand 25.12. + dm-cap-reserve.json"
+        },
+        {
+          "typ": "ORDNER",
+          "label": "Astro-Website & Pausierte S21-Queue",
+          "pfad_oder_url": "C:/Users/User/Projects/ki-automatisieren-astro",
+          "umfang": "Website + 66 KIA in s21/pausiert-2026-12-27/"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-11-23",
+          "typ": "RELEASE",
+          "titel": "Cloudflare-Umzug & /10-effekte/ Funnel",
+          "zusammenfassung": "Domain auf Cloudflare Workers umgestellt; Sofort-Mail-Automatik alle 5 Min. aktiv.",
+          "quelle": "Projects/safak-dna/JETZT.md"
+        },
+        {
+          "datum": "2026-12-13",
+          "typ": "STRATEGIE",
+          "titel": "local-smb auf 3-Stufen-Kette umgestellt",
+          "zusammenfassung": "local-smb-chain-daily übernimmt 35–38 DMs/Tag über Meta-Discovery statt Apify.",
+          "quelle": "Projects/safak-dna/JETZT.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "AUDIT",
+          "titel": "66 KIA-Ordner gerettet & Cap-Reserve 04.01. auf 4 erhöht",
+          "zusammenfassung": "KIA-Queue vor S21-Schredder gerettet; Kollision shops-versand + af-ueberdachung am 04.01. in dm-cap-reserve.json gefixt.",
+          "quelle": "Claude/sessions/EIN-GEHIRN-SYSTEM-2026-12-27/04-ein-gehirn-umsetzung-und-abnahme.md"
+        }
+      ]
+    },
+    {
+      "id": "P010",
+      "nr": 10,
+      "name": "Bestandskunden, warme Deals & Freelance (Spur 1 Quick Cash)",
+      "kategorie": "Quick Cash & Vertrieb",
+      "status": "AKTIV",
+      "kurzstand": "Höchste Umsatz-Spur bis 10.01.: PMD/Nomio (/fr-Upsell), B19 Automobile, Milla Seredin (30.12.), Küchen Palast (09.01.), EduKom, Rinke, Freelance (Weiler & ORYZAR am 27.12. gesendet; H&H, naun, Power-Connect). Tor: >= 2.500 EUR oder >= 2 Einsätze.",
+      "owner_modell": "Claude + Safak + Grokbot (Upwork)",
+      "daten_anker": [
+        {
+          "typ": "DB",
+          "label": "CRM Kontakte, Deals & Angebote",
+          "pfad_oder_url": "supabase:crm.contacts + crm.deals + claw.angebote",
+          "umfang": "57 Angebote/Rechnungen, aktive Leads"
+        },
+        {
+          "typ": "DB",
+          "label": "Termin-Buchungen D1",
+          "pfad_oder_url": "cloudflare-d1:termin-booking",
+          "umfang": "termin.ki-automatisieren.de"
+        },
+        {
+          "typ": "ORDNER",
+          "label": "Kunden- & Freelance-Ordner",
+          "pfad_oder_url": "C:/Users/User/Projects/kunden",
+          "umfang": "PMD, Küchenpalast, Linda, Kati, Netzfreunde"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-11-27",
+          "typ": "RELEASE",
+          "titel": "CRM als MCP-Server mit Nachfass-Vertrag",
+          "zusammenfassung": "Zentrales CRM für alle Sessions freigeschaltet; feste Reminder- & Deal-Prozesse.",
+          "quelle": "Projects/safak-dna/JETZT.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "DECISION",
+          "titel": "Spur 1 Quick Cash + Freelance-Split (PC vs. Grokbot)",
+          "zusammenfassung": "Weiler & ORYZAR gesendet; Freelance sauber getrennt: PC macht freelancermap/Mail, Grokbot exklusiv Upwork (max. 2/Tag).",
+          "quelle": "Projects/system/FOKUS-KANBAN.md"
+        }
+      ]
+    },
+    {
+      "id": "P011",
+      "nr": 11,
+      "name": "Meta Ads Pre-Flight (2× 5-EUR-Ads)",
+      "kategorie": "Paid Acquisition",
+      "status": "AKTIV",
+      "kurzstand": "Genehmigte Ausnahme vom Bau-Stopp: anzeige-autohaus-sonne-im-inserat.mp4 (ab 04.01., 5 EUR/Tag) & anzeige-buero-angebot-vorlesen.mp4 (ab 06.01. nach Handytest, 5 EUR/Tag; Deckel 140 EUR).",
+      "owner_modell": "Claude + Neon + Safak",
+      "daten_anker": [
+        {
+          "typ": "DATEI",
+          "label": "Pre-Flight Vorgaben im Fokus-Kanban",
+          "pfad_oder_url": "C:/Users/User/Projects/system/FOKUS-KANBAN.md",
+          "umfang": "2 fertige Creatives, 140 EUR Budget-Deckel"
+        },
+        {
+          "typ": "ORDNER",
+          "label": "Video-Werkstatt / Hub",
+          "pfad_oder_url": "C:/Users/User/Projects/system/video-werkstatt",
+          "umfang": "Render-Assets & Export-MP4s"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-12-27",
+          "typ": "DECISION",
+          "titel": "2 fertige 5-EUR-Ads als Bau-Stopp-Ausnahme genehmigt",
+          "zusammenfassung": "Starttermine 04.01. (Autohaus) und 06.01. (Büro) mit sauberem Tracking & 140-EUR-Deckel festgelegt.",
+          "quelle": "Projects/system/LIVE-SCHALTER.json"
+        }
+      ]
+    },
+    {
+      "id": "P012",
+      "nr": 12,
+      "name": "Gratis-Credits & 0-€-Infrastruktur (CF / Colab / Antigravity)",
+      "kategorie": "Infrastruktur & FinOps",
+      "status": "AKTIV",
+      "kurzstand": "Netlify gekündigt, Domains auf Cloudflare Workers/Pages; Supabase-Entlastung auf claw-pg + R2/Drive; Render-Weiche Dell → Laptop 2 → Colab (0,26 CU/h) → Desktop; Antigravity Starter Tier für 2 Spezial-Apps.",
+      "owner_modell": "System / Alle Modelle",
+      "daten_anker": [
+        {
+          "typ": "DATEI",
+          "label": "Hosting- & Speicher-Regeln",
+          "pfad_oder_url": "C:/Users/User/Claude/regeln/hosting-und-speicher.md",
+          "umfang": "Free-First Architektur & Wächter"
+        },
+        {
+          "typ": "DATEI",
+          "label": "Render-Weiche & Cloud-Regeln",
+          "pfad_oder_url": "C:/Users/User/Claude/regeln/laptop-und-cloud.md",
+          "umfang": "Dell, Laptop 2, Colab CPU/GPU"
+        },
+        {
+          "typ": "ORDNER",
+          "label": "Cloudflare Umzugs-Doku",
+          "pfad_oder_url": "C:/Users/User/Projects/system/cf-umzug",
+          "umfang": "Migrierte Domains & Workers"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-12-08",
+          "typ": "DECISION",
+          "titel": "Netlify-Stopp & Kündigung Personal-Plan",
+          "zusammenfassung": "Alle Web-Domains auf Cloudflare Workers/Pages umgezogen; Netlify-Deploy technisch gesperrt.",
+          "quelle": "Projects/safak-dna/JETZT.md"
+        },
+        {
+          "datum": "2026-12-17",
+          "typ": "STRATEGIE",
+          "titel": "Supabase-Entlastung: Quickly & Content Studio auf lokalem Postgres",
+          "zusammenfassung": "Nach Supabase-Limit-Warnung wurden große Datenbanken auf claw-pg (GCE-VM) und Medien auf R2/Drive verlagert.",
+          "quelle": "Projects/safak-dna/JETZT.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "AUDIT",
+          "titel": "0-€-Hosting-Zweischienen-Check für 10-Apps-Swarm",
+          "zusammenfassung": "8 Apps auf Cloudflare Pages (Custom Domains + Client-Side Compute), 2 Apps auf Antigravity Cloud Run (Python pikepdf / Zero-Domain Viral).",
+          "quelle": "Claude/sessions/ANTIGRAVITY-10-APPS-2026-12-27/00-TOP-10-IDEALE-APPS-MASTERPLAN.md"
+        }
+      ]
+    },
+    {
+      "id": "P013",
+      "nr": 13,
+      "name": "GAEB- & VOB-Baupreis-Werk (gaeb-vob-werk)",
+      "kategorie": "10-Apps Swarm (DE Handwerk)",
+      "status": "AKTIV",
+      "kurzstand": "App #1 nach Sonnet-5.6-UX-Audit (57/100). Privates Repo live & verifiziert; Codex Cloud Headless-Test erfolgreich. Wartet auf Opus+Sonnet-5.6 Fix-Sprint auf >= 80/100.",
+      "owner_modell": "Antigravity-Swarm + Claude Cloud",
+      "daten_anker": [
+        {
+          "typ": "REPO",
+          "label": "Privates GitHub-Repo",
+          "pfad_oder_url": "https://github.com/TRW123123/app-gaeb-vob-werk",
+          "umfang": "50 Dateien, main @ e044322"
+        },
+        {
+          "typ": "ORDNER",
+          "label": "Lokaler App-Ordner",
+          "pfad_oder_url": "C:/Users/User/Projects/antigravity-10-apps/gaeb-vob-werk",
+          "umfang": "inkl. docs/AUDIT-SONNET-5-6.md"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-12-27",
+          "typ": "SWARM",
+          "titel": "10-Apps-Swarm Build & Masterplan (Rang #9, Score 90)",
+          "zusammenfassung": "DE-Bau/Handwerk GAEB-Viewer/Konverter & VOB-Baupreisindex-Rechner (129 EUR Einmal-Lizenz) gebaut.",
+          "quelle": "Claude/sessions/ANTIGRAVITY-10-APPS-2026-12-27/00-TOP-10-IDEALE-APPS-MASTERPLAN.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "AUDIT",
+          "titel": "Claude Sonnet 5.6 Human-UX-Audit: 57/100 & GitHub-Push",
+          "zusammenfassung": "Höchster Start-Score aller 10 Apps; privat gepusht (0 Secrets); Codex Cloud Live-Mount verifiziert.",
+          "quelle": "Claude/sessions/ANTIGRAVITY-10-APPS-2026-12-27/08-github-und-cloud-status.md"
+        }
+      ]
+    },
+    {
+      "id": "P014",
+      "nr": 14,
+      "name": "NebenkostenKlar (nebenkosten-klar)",
+      "kategorie": "10-Apps Swarm (DE Mass-Search)",
+      "status": "AKTIV",
+      "kurzstand": "Dual-Side Mieter-Prüfer + Kleinvermieter-NKA ohne Abo. Sonnet-5.6-Audit 54/100; privates GitHub-Repo gepusht & bereit für Fix-Sprint.",
+      "owner_modell": "Antigravity-Swarm + Claude Cloud",
+      "daten_anker": [
+        {
+          "typ": "REPO",
+          "label": "Privates GitHub-Repo",
+          "pfad_oder_url": "https://github.com/TRW123123/app-nebenkosten-klar",
+          "umfang": "41 Dateien, main @ 2d322a4"
+        },
+        {
+          "typ": "ORDNER",
+          "label": "Lokaler App-Ordner",
+          "pfad_oder_url": "C:/Users/User/Projects/antigravity-10-apps/nebenkosten-klar",
+          "umfang": "inkl. docs/AUDIT-SONNET-5-6.md"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-12-27",
+          "typ": "SWARM",
+          "titel": "Red-Team-Verschmelzung (Mieter + Vermieter) & Build",
+          "zusammenfassung": "Vereint NebenkostenPrüfer & NKA-Sofort auf einem gemeinsamen BetrKV-/CO2KostAufG-Rechenkern (2× 1k–10k Keywords).",
+          "quelle": "Claude/sessions/ANTIGRAVITY-10-APPS-2026-12-27/00-TOP-10-IDEALE-APPS-MASTERPLAN.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "AUDIT",
+          "titel": "Claude Sonnet 5.6 Human-UX-Audit: 54/100 & GitHub-Push",
+          "zusammenfassung": "Privat auf TRW123123/app-nebenkosten-klar gepusht; Fix-Prompt bereit.",
+          "quelle": "Claude/sessions/ANTIGRAVITY-10-APPS-2026-12-27/08-github-und-cloud-status.md"
+        }
+      ]
+    },
+    {
+      "id": "P015",
+      "nr": 15,
+      "name": "AccessFix 2027 (accessfix-2027)",
+      "kategorie": "10-Apps Swarm (Compliance DE+US)",
+      "status": "AKTIV",
+      "kurzstand": "PDF/UA Auto-Tagger (US DOJ 26.04.2027) + BFSG-Shop-Check (DE, 0 Playwright). Sonnet-5.6-Audit 54/100; Ziel-Hosting Antigravity Cloud Run (Python pikepdf).",
+      "owner_modell": "Antigravity-Swarm + Claude Cloud",
+      "daten_anker": [
+        {
+          "typ": "REPO",
+          "label": "Privates GitHub-Repo",
+          "pfad_oder_url": "https://github.com/TRW123123/app-accessfix-2027",
+          "umfang": "65 Dateien, main @ 49a0ccb"
+        },
+        {
+          "typ": "ORDNER",
+          "label": "Lokaler App-Ordner",
+          "pfad_oder_url": "C:/Users/User/Projects/antigravity-10-apps/accessfix-2027",
+          "umfang": "FastAPI + React + AUDIT-SONNET-5-6.md"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-12-27",
+          "typ": "SWARM",
+          "titel": "Verschmelzung DocAccess PDF/UA + BFSG-Shop-Check",
+          "zusammenfassung": "Zweistufige Compliance-App mit Client-Side Audit & Post-Payment Python-pikepdf-Tagger gebaut.",
+          "quelle": "Claude/sessions/ANTIGRAVITY-10-APPS-2026-12-27/00-TOP-10-IDEALE-APPS-MASTERPLAN.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "AUDIT",
+          "titel": "Claude Sonnet 5.6 Human-UX-Audit: 54/100 & GitHub-Push",
+          "zusammenfassung": "Privat gepusht (65 Dateien, 0 Secrets); bereit für Opus+Sonnet-5.6-Fixlauf.",
+          "quelle": "Claude/sessions/ANTIGRAVITY-10-APPS-2026-12-27/08-github-und-cloud-status.md"
+        }
+      ]
+    },
+    {
+      "id": "P016",
+      "nr": 16,
+      "name": "PackFit / Pivot3D Web (packfit-pivot-3d)",
+      "kategorie": "10-Apps Swarm (3D Viral & Logistik)",
+      "status": "AKTIV",
+      "kurzstand": "Interaktive 3D-Lade-/Sofa-Pivot- & Paletten-App (Zero-Domain Viral auf Antigravity Cloud Run). Sonnet-5.6-Audit 53/100; privates Repo live.",
+      "owner_modell": "Antigravity-Swarm + Claude Cloud",
+      "daten_anker": [
+        {
+          "typ": "REPO",
+          "label": "Privates GitHub-Repo",
+          "pfad_oder_url": "https://github.com/TRW123123/app-packfit-pivot-3d",
+          "umfang": "42 Dateien, main @ 2cc9b5c"
+        },
+        {
+          "typ": "ORDNER",
+          "label": "Lokaler App-Ordner",
+          "pfad_oder_url": "C:/Users/User/Projects/antigravity-10-apps/packfit-pivot-3d",
+          "umfang": "Three.js WebGL + AUDIT-SONNET-5-6.md"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-12-27",
+          "typ": "SWARM",
+          "titel": "3D-Pack- & Pivot-Web-App gebaut (100 % Client-Side WebGL)",
+          "zusammenfassung": "Zielt auf US High-CPC Truck/Pallet-Keywords (bis 30,17 € CPC) + 60-FPS-Physik-Shorts.",
+          "quelle": "Claude/sessions/ANTIGRAVITY-10-APPS-2026-12-27/00-TOP-10-IDEALE-APPS-MASTERPLAN.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "AUDIT",
+          "titel": "Claude Sonnet 5.6 Human-UX-Audit: 53/100 & GitHub-Push",
+          "zusammenfassung": "Privat auf TRW123123/app-packfit-pivot-3d gepusht (0 Secrets).",
+          "quelle": "Claude/sessions/ANTIGRAVITY-10-APPS-2026-12-27/08-github-und-cloud-status.md"
+        }
+      ]
+    },
+    {
+      "id": "P017",
+      "nr": 17,
+      "name": "TakeoffFast (takeoff-fast)",
+      "kategorie": "10-Apps Swarm (US B2B Bau)",
+      "status": "AKTIV",
+      "kurzstand": "Browser-basiertes Bau-Aufmaß / Construction Takeoff (US-CPC bis 43,64 €). Sonnet-5.6-Audit 52/100; privates Repo live.",
+      "owner_modell": "Antigravity-Swarm + Claude Cloud",
+      "daten_anker": [
+        {
+          "typ": "REPO",
+          "label": "Privates GitHub-Repo",
+          "pfad_oder_url": "https://github.com/TRW123123/app-takeoff-fast",
+          "umfang": "46 Dateien, main @ 8ed27a8"
+        },
+        {
+          "typ": "ORDNER",
+          "label": "Lokaler App-Ordner",
+          "pfad_oder_url": "C:/Users/User/Projects/antigravity-10-apps/takeoff-fast",
+          "umfang": "inkl. docs/AUDIT-SONNET-5-6.md"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-12-27",
+          "typ": "SWARM",
+          "titel": "US Construction Takeoff Web-App gebaut",
+          "zusammenfassung": "19 EUR 7-Tage-Projektpass / 39 EUR/Mo. Pro für US Estimators (Keyword 1k–10k, CPC 9,92–43,64 €).",
+          "quelle": "Claude/sessions/ANTIGRAVITY-10-APPS-2026-12-27/00-TOP-10-IDEALE-APPS-MASTERPLAN.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "AUDIT",
+          "titel": "Claude Sonnet 5.6 Human-UX-Audit: 52/100 & GitHub-Push",
+          "zusammenfassung": "Privat auf TRW123123/app-takeoff-fast gepusht.",
+          "quelle": "Claude/sessions/ANTIGRAVITY-10-APPS-2026-12-27/08-github-und-cloud-status.md"
+        }
+      ]
+    },
+    {
+      "id": "P018",
+      "nr": 18,
+      "name": "Stair & WoodCut 3D (stair-woodcut-3d)",
+      "kategorie": "10-Apps Swarm (3D Handwerk DE+US)",
+      "status": "AKTIV",
+      "kurzstand": "3D Treppen- & Zuschnitt-Planer (US 3d stair calculator Niedrig Index 5!). Sonnet-5.6-Audit 52/100; privates Repo live.",
+      "owner_modell": "Antigravity-Swarm + Claude Cloud",
+      "daten_anker": [
+        {
+          "typ": "REPO",
+          "label": "Privates GitHub-Repo",
+          "pfad_oder_url": "https://github.com/TRW123123/app-stair-woodcut-3d",
+          "umfang": "53 Dateien, main @ adb4bf7"
+        },
+        {
+          "typ": "ORDNER",
+          "label": "Lokaler App-Ordner",
+          "pfad_oder_url": "C:/Users/User/Projects/antigravity-10-apps/stair-woodcut-3d",
+          "umfang": "Three.js + Zuschnitt-PDF + Audit"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-12-27",
+          "typ": "SWARM",
+          "titel": "3D Treppen- & Holz-Zuschnitt-App gebaut",
+          "zusammenfassung": "29 EUR Bauplan-PDF / 79 EUR/Mo. B2B Schreiner; nutzt Low-Competition US/DE 3D-Keywords.",
+          "quelle": "Claude/sessions/ANTIGRAVITY-10-APPS-2026-12-27/00-TOP-10-IDEALE-APPS-MASTERPLAN.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "AUDIT",
+          "titel": "Claude Sonnet 5.6 Human-UX-Audit: 52/100 & GitHub-Push",
+          "zusammenfassung": "Privat auf TRW123123/app-stair-woodcut-3d gepusht.",
+          "quelle": "Claude/sessions/ANTIGRAVITY-10-APPS-2026-12-27/08-github-und-cloud-status.md"
+        }
+      ]
+    },
+    {
+      "id": "P019",
+      "nr": 19,
+      "name": "E-Rechnung-Werk 2027 (erechnung-werk)",
+      "kategorie": "10-Apps Swarm (DE Pflicht 01.01.2027)",
+      "status": "AKTIV",
+      "kurzstand": "Offline ZUGFeRD 2.3 / XRechnung 3.0.2 Validator, Konverter & Generator (kein Auto-Renewal!). Sonnet-5.6-Audit 50/100; privates Repo live. Sofort-Kasse Welle 1.",
+      "owner_modell": "Antigravity-Swarm + Claude Cloud",
+      "daten_anker": [
+        {
+          "typ": "REPO",
+          "label": "Privates GitHub-Repo",
+          "pfad_oder_url": "https://github.com/TRW123123/app-erechnung-werk",
+          "umfang": "43 Dateien, main @ 9d9b169"
+        },
+        {
+          "typ": "ORDNER",
+          "label": "Lokaler App-Ordner",
+          "pfad_oder_url": "C:/Users/User/Projects/antigravity-10-apps/erechnung-werk",
+          "umfang": "pdf-lib PDF/A-3b + EN-16931 Validator"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-12-27",
+          "typ": "SWARM",
+          "titel": "Red-Team-Verschmelzung & Offline-Validator gebaut (Rang #2, Score 95)",
+          "zusammenfassung": "Vereint E-Rechnung-Werk & ZUGFeRD-Lokal; Stichtag 01.01.2027 + direkter @ki.karte-Vertriebshebel.",
+          "quelle": "Claude/sessions/ANTIGRAVITY-10-APPS-2026-12-27/00-TOP-10-IDEALE-APPS-MASTERPLAN.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "AUDIT",
+          "titel": "Claude Sonnet 5.6 Human-UX-Audit: 50/100 & GitHub-Push",
+          "zusammenfassung": "Privat auf TRW123123/app-erechnung-werk gepusht; bereit für Fix-Sprint >= 80/100.",
+          "quelle": "Claude/sessions/ANTIGRAVITY-10-APPS-2026-12-27/08-github-und-cloud-status.md"
+        }
+      ]
+    },
+    {
+      "id": "P020",
+      "nr": 20,
+      "name": "OutdoorCPQ 3D Web (outdoor-cpq-3d)",
+      "kategorie": "10-Apps Swarm (3D B2B Embed)",
+      "status": "AKTIV",
+      "kurzstand": "3D Terrassendach-, Pergola-, Carport-, Zaun- & Shed-Konfigurator mit B2B-Embed & 9×16 DM-Capture. Sonnet-5.6-Audit 49/100; privates Repo live (Welle 1).",
+      "owner_modell": "Antigravity-Swarm + Claude Cloud",
+      "daten_anker": [
+        {
+          "typ": "REPO",
+          "label": "Privates GitHub-Repo",
+          "pfad_oder_url": "https://github.com/TRW123123/app-outdoor-cpq-3d",
+          "umfang": "47 Dateien, main @ 9329873"
+        },
+        {
+          "typ": "ORDNER",
+          "label": "Lokaler App-Ordner",
+          "pfad_oder_url": "C:/Users/User/Projects/antigravity-10-apps/outdoor-cpq-3d",
+          "umfang": "Three.js r170+ Prozedural + CPQ-PDF"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-12-27",
+          "typ": "SWARM",
+          "titel": "4-Modul-3D-CPQ-Engine gebaut (Rang #3, Score 94)",
+          "zusammenfassung": "Prozedurale 3D-Engine ohne externe GLBs inkl. Sonnen-Zeitraffer & ?capture=9x16 für personalisierte Cold-DMs.",
+          "quelle": "Claude/sessions/ANTIGRAVITY-10-APPS-2026-12-27/00-TOP-10-IDEALE-APPS-MASTERPLAN.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "AUDIT",
+          "titel": "Claude Sonnet 5.6 Human-UX-Audit: 49/100 & GitHub-Push",
+          "zusammenfassung": "Privat auf TRW123123/app-outdoor-cpq-3d gepusht.",
+          "quelle": "Claude/sessions/ANTIGRAVITY-10-APPS-2026-12-27/08-github-und-cloud-status.md"
+        }
+      ]
+    },
+    {
+      "id": "P021",
+      "nr": 21,
+      "name": "USt-IdNr.-Batch & Gelangens-Tresor (ust-id-batch)",
+      "kategorie": "10-Apps Swarm (DE/EU B2B SEO)",
+      "status": "AKTIV",
+      "kurzstand": "VIES/BZSt Batch-Prüfer + GoBD-PDF auf 10k–100k Keyword (Niedrig Index 2!). Sonnet-5.6-Audit 48/100; privates Repo live.",
+      "owner_modell": "Antigravity-Swarm + Claude Cloud",
+      "daten_anker": [
+        {
+          "typ": "REPO",
+          "label": "Privates GitHub-Repo",
+          "pfad_oder_url": "https://github.com/TRW123123/app-ust-id-batch",
+          "umfang": "44 Dateien, main @ 7cc1b32"
+        },
+        {
+          "typ": "ORDNER",
+          "label": "Lokaler App-Ordner",
+          "pfad_oder_url": "C:/Users/User/Projects/antigravity-10-apps/ust-id-batch",
+          "umfang": "CF Pages + Workers VIES-Proxy"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-12-27",
+          "typ": "SWARM",
+          "titel": "USt-IdNr.-Batch-App gebaut (10k–100k Index 2)",
+          "zusammenfassung": "49 EUR Batch-Pass / 39 EUR KMU / 99 EUR Kanzlei für passive DE/EU SEO + Meltem LinkedIn.",
+          "quelle": "Claude/sessions/ANTIGRAVITY-10-APPS-2026-12-27/00-TOP-10-IDEALE-APPS-MASTERPLAN.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "AUDIT",
+          "titel": "Claude Sonnet 5.6 Human-UX-Audit: 48/100 & GitHub-Push",
+          "zusammenfassung": "Privat auf TRW123123/app-ust-id-batch gepusht.",
+          "quelle": "Claude/sessions/ANTIGRAVITY-10-APPS-2026-12-27/08-github-und-cloud-status.md"
+        }
+      ]
+    },
+    {
+      "id": "P022",
+      "nr": 22,
+      "name": "StatementVault (statement-vault)",
+      "kategorie": "10-Apps Swarm (Global FinTech SEO)",
+      "status": "AKTIV",
+      "kurzstand": "100 % Browser-lokaler Bank-PDF → Excel/.QBO/Xero/DATEV Konverter mit Salden-Prüfsiegel (Masterplan Rang #1, Score 96). Sonnet-5.6-Audit 43/100 — höchstes Fix-Potenzial im Sprint!",
+      "owner_modell": "Antigravity-Swarm + Claude Cloud",
+      "daten_anker": [
+        {
+          "typ": "REPO",
+          "label": "Privates GitHub-Repo",
+          "pfad_oder_url": "https://github.com/TRW123123/app-statement-vault",
+          "umfang": "51 Dateien, main @ 2c7c630"
+        },
+        {
+          "typ": "ORDNER",
+          "label": "Lokaler App-Ordner",
+          "pfad_oder_url": "C:/Users/User/Projects/antigravity-10-apps/statement-vault",
+          "umfang": "pdfjs-dist + SheetJS + QBO/DATEV"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-12-27",
+          "typ": "SWARM",
+          "titel": "Masterplan Rang #1 (Score 96/100) & MVP gebaut",
+          "zusammenfassung": "EN-First Global pSEO (csv to qbo CPC bis 17,53 €) mit mathematischer Salden-Reconciliation.",
+          "quelle": "Claude/sessions/ANTIGRAVITY-10-APPS-2026-12-27/00-TOP-10-IDEALE-APPS-MASTERPLAN.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "AUDIT",
+          "titel": "Claude Sonnet 5.6 Human-UX-Audit: 43/100 & GitHub-Push",
+          "zusammenfassung": "Audit identifizierte P0/P1-Lücken für den Fix-Sprint; privat auf TRW123123/app-statement-vault gepusht.",
+          "quelle": "Claude/sessions/ANTIGRAVITY-10-APPS-2026-12-27/08-github-und-cloud-status.md"
+        }
+      ]
+    },
+    {
+      "id": "P023",
+      "nr": 23,
+      "name": "15 Auslands-Shops Welle 1–5 (shops-versand)",
+      "kategorie": "Outreach-Kampagne",
+      "status": "IN_MESSUNG",
+      "kurzstand": "3 DMs/Tag ab 29.12. bis 04.01. auf @ki_automatisieren. Cap-Reserve in dm-cap-reserve.json (inkl. +1 am 04.01. für af-ueberdachung) scharf.",
+      "owner_modell": "Claude (shops-versand)",
+      "daten_anker": [
+        {
+          "typ": "DATEI",
+          "label": "DM Cap Reserve",
+          "pfad_oder_url": "C:/Users/User/.claude/skills/_shared/dm-cap-reserve.json",
+          "umfang": "5 Tage reserviert (04.01. = 4)"
+        },
+        {
+          "typ": "DATEI",
+          "label": "Kollisions- & Lock-Audit",
+          "pfad_oder_url": "C:/Users/User/Claude/sessions/EIN-GEHIRN-SYSTEM-2026-12-27/03-logs-locks-und-kollisionen.md",
+          "umfang": "Abschnitt 2.3 K1"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-12-27",
+          "typ": "AUDIT",
+          "titel": "Cap-Kollision 04.01. entdeckt & behoben",
+          "zusammenfassung": "Reserve für 04.01.2027 auf 4 angehoben (3 shops-versand + 1 af-ueberdachung), damit local-smb das 38er Ceiling nie bricht.",
+          "quelle": "Claude/sessions/EIN-GEHIRN-SYSTEM-2026-12-27/04-ein-gehirn-umsetzung-und-abnahme.md"
+        }
+      ]
+    },
+    {
+      "id": "P024",
+      "nr": 24,
+      "name": "Content Studio (Kundensoftware & Referenz-DB)",
+      "kategorie": "Produkt & Internes System",
+      "status": "IN_MESSUNG",
+      "kurzstand": "Läuft auf GCE-VM + lokalem Postgres (claw-pg); Stripe live; MCP content-studio mit 661+ Referenzen & Kallaway-Wissen. Kein Neubau bis 10.01.",
+      "owner_modell": "System / MCP content-studio",
+      "daten_anker": [
+        {
+          "typ": "ORDNER",
+          "label": "Content Studio Repo",
+          "pfad_oder_url": "C:/Users/User/Projects/content-studio",
+          "umfang": "Web-App, MCP-Server, App-Wrapper"
+        },
+        {
+          "typ": "DB",
+          "label": "Postgres content_studio.*",
+          "pfad_oder_url": "claw-pg:content_studio.*",
+          "umfang": "661+ Referenzen, Kallaway-Buch, Raster"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-10-15",
+          "typ": "RELEASE",
+          "titel": "Content Studio als lesender MCP-Server für alle 3 Modelle",
+          "zusammenfassung": "Referenzvideos, Hooks und Kallaway-Wissen zentral per MCP durchsuchbar.",
+          "quelle": "Projects/safak-dna/JETZT.md"
+        },
+        {
+          "datum": "2026-12-14",
+          "typ": "RELEASE",
+          "titel": "Stripe-Anbindung live & Migration auf claw-pg",
+          "zusammenfassung": "Pilotkundin Yoga by Linda angebunden; Datenbank von Supabase auf GCE-VM Postgres verlagert.",
+          "quelle": "Projects/safak-dna/JETZT.md"
+        }
+      ]
+    },
+    {
+      "id": "P025",
+      "nr": 25,
+      "name": "Quickly System-Cockpit (/m/zahlen & /m/gehirn)",
+      "kategorie": "System & Command Center",
+      "status": "AKTIV",
+      "kurzstand": "Mobile-Command-Center auf n8n-eu-frankfurt (Branch safak-hosting). Neu auf feat/gehirn-und-cash-header: /m/gehirn Modul + 5-Zahlen-Cash-Header auf /m/zahlen + Fix der 3 stillen Revenue-Bugs.",
+      "owner_modell": "Neon + Codex",
+      "daten_anker": [
+        {
+          "typ": "REPO",
+          "label": "Quickly Repository (safak-hosting)",
+          "pfad_oder_url": "https://github.com/TRW123123/quickly",
+          "umfang": "Live: origin/safak-hosting, Dev: wt-gehirn"
+        },
+        {
+          "typ": "ORDNER",
+          "label": "Worktree feat/gehirn-und-cash-header",
+          "pfad_oder_url": "C:/Users/User/quickly-hosting/wt-gehirn",
+          "umfang": "Backend + Frontend + SQL + Tests"
+        },
+        {
+          "typ": "DB",
+          "label": "Postgres Schema cockpit.*",
+          "pfad_oder_url": "claw-pg:quickly/cockpit.*",
+          "umfang": "11 Tabellen inkl. gehirn_projekte & gehirn_timeline"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-12-26",
+          "typ": "RELEASE",
+          "titel": "UI Craft v2 auf /m/zahlen (Commit ef20e4b)",
+          "zusammenfassung": "5 Tabs (Outreach, SEO, Retention, Funnels, CRM), Obsidian Hero Cards, 9:16 Mini-Thumbs, 23 MCP-Tools live.",
+          "quelle": "quickly-hosting/quickly@ef20e4b"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "AUDIT",
+          "titel": "3 stille Revenue-Bugs in /m/zahlen aufgedeckt",
+          "zusammenfassung": "PFAPP orders RLS=0 Zeilen, claw.angebote falscher Spaltenname (amount_net statt netto_eur -> HTTP 400), crm.deals 83 Zombie-Deals.",
+          "quelle": "Claude/sessions/EIN-GEHIRN-SYSTEM-2026-12-27/03-logs-locks-und-kollisionen.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "RELEASE",
+          "titel": "/m/gehirn + 5-Zahlen-Cash-Header + Revenue-Fixes gebaut",
+          "zusammenfassung": "Neues Modul /m/gehirn (Zeiger + Zeitstrahl), CashHeader in /m/zahlen, API-Endpunkte & Bugfixes im isolierten Worktree fertiggestellt.",
+          "quelle": "Claude/sessions/EIN-GEHIRN-SYSTEM-2026-12-27/05-quickly-gehirn-bericht.md"
+        }
+      ]
+    },
+    {
+      "id": "P026",
+      "nr": 26,
+      "name": "Geparkte B2C-Mini-Shops & geschlossene Shops",
+      "kategorie": "B2C Shops (Geparkt/Zu)",
+      "status": "GESPERRT",
+      "kurzstand": "Geparkt (0 Min. bis 10.01.): urzeit., auto., dorf., himmel., haus., voegel. (optional 1× 10-Min.-Post Wintervögel 08.01.). Geschlossen: sinkt., daecher., hauskauf., film.",
+      "owner_modell": "Niemand (gesperrt bis 10.01.)",
+      "daten_anker": [
+        {
+          "typ": "DB",
+          "label": "Zentrale Kasse D1",
+          "pfad_oder_url": "cloudflare-d1:zentrale-kasse",
+          "umfang": "Bezahlte Käufe & Checkout-Sessions"
+        },
+        {
+          "typ": "DATEI",
+          "label": "Sperrmuster in LIVE-SCHALTER.json",
+          "pfad_oder_url": "C:/Users/User/Projects/system/LIVE-SCHALTER.json",
+          "umfang": "gesperrt_muster Guard aktiv"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-12-27",
+          "typ": "DECISION",
+          "titel": "Harter Bau- & Post-Stopp für alle Mini-Shops bis 10.01.",
+          "zusammenfassung": "Alle geparkten und geschlossenen Shops in gesperrt_muster eingetragen; Guard schützt alle 4 Modelle.",
+          "quelle": "Projects/system/FOKUS-KANBAN.md"
+        }
+      ]
+    },
+    {
+      "id": "P027",
+      "nr": 27,
+      "name": "SEO & GEO Kanal (@seo.geo.mit.claude / S9 / seo-geo-dm)",
+      "kategorie": "Social & Outreach",
+      "status": "GESPERRT",
+      "kurzstand": "S9 komplett AUS (konten-s9.json=false, 84 SEO-* Ordner pausiert). Dell-Outreach seo-geo-dm-daily läuft separat auf Profil 9; Cloud-Video-Fabrik aus.",
+      "owner_modell": "Dell (nur seo-geo-dm)",
+      "daten_anker": [
+        {
+          "typ": "DATEI",
+          "label": "S9 Konten-Sperre",
+          "pfad_oder_url": "C:/Users/User/Claude/scripts/s21-bot/konten-s9.json",
+          "umfang": "tiktok=false, instagram=false"
+        },
+        {
+          "typ": "ORDNER",
+          "label": "S9 Eingang (84 SEO-Ordner)",
+          "pfad_oder_url": "C:/Users/User/Projects/bots/s9/eingang",
+          "umfang": "Pausiert bis 10.01."
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-12-26",
+          "typ": "DECISION",
+          "titel": "S9-Konten komplett pausiert",
+          "zusammenfassung": "konten-s9.json auf false gestellt; S9-Einreichen durch claw-guard-fokus blockiert.",
+          "quelle": "Claude/sessions/EIN-GEHIRN-SYSTEM-2026-12-27/03-logs-locks-und-kollisionen.md"
+        }
+      ]
+    },
+    {
+      "id": "P028",
+      "nr": 28,
+      "name": "ki-lebenslauf.de, vorlagenregal.de & gestrichene Linien",
+      "kategorie": "Archiv / Beerdigt",
+      "status": "BEERDIGT",
+      "kurzstand": "ki-lebenslauf.de Neubau beerdigt; vorlagenregal.de pausiert; alte Linien (Messefilme, KI-Notdienst, Zeugnis-Check 14,90 €, Auftragsmappe 790 €, türkischer Markt Neubau) endgültig geschlossen.",
+      "owner_modell": "—",
+      "daten_anker": [
+        {
+          "typ": "ORDNER",
+          "label": "Vorlagen-Shop & Bewerbungsstudio",
+          "pfad_oder_url": "C:/Users/User/Projects/vorlagen-shop",
+          "umfang": "Archiv / Passiv"
+        },
+        {
+          "typ": "DATEI",
+          "label": "BEERDIGT-Liste im Fokus-Kanban",
+          "pfad_oder_url": "C:/Users/User/Projects/system/FOKUS-KANBAN.md",
+          "umfang": "Übernommen aus NIE-WIEDER.md"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-11-29",
+          "typ": "DECISION",
+          "titel": "ki-lebenslauf-taeglich & vorlagenregal-taeglich gestoppt",
+          "zusammenfassung": "Tägliche SEO-Bau-Routinen nach Core-Update und fehlendem Umsatz dauerhaft pausiert.",
+          "quelle": "Projects/safak-dna/JETZT.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "DECISION",
+          "titel": "In BEERDIGT-Spalte des 1-Gehirn-Systems festgeschrieben",
+          "zusammenfassung": "Nie wieder vorlegen ohne ausdrückliches neues Safak-Wort.",
+          "quelle": "Projects/system/FOKUS-KANBAN.md"
+        }
+      ]
+    },
+    {
+      "id": "P099",
+      "nr": 99,
+      "name": "LinkedIn Safak (EN · safak-en)",
+      "kategorie": "LinkedIn & B2B Pipeline",
+      "status": "AKTIV",
+      "kurzstand": "Genehmigte Ausnahme (LinkedIn Audit + Astra). Kompletter Reset am 27.12.: Supabase-Migration LIVE, 16/16 Welle-1-Posts (Latin Square A/B, ab 11.01.) Humanizer-EN PASS. Token aktiv bis 10.02.2027. Offen: 60s-Walkthrough-Video (entblockt Joe Leen & v2-C).",
+      "owner_modell": "Codex (Astra) + Claude",
+      "daten_anker": [
+        {
+          "typ": "DB",
+          "label": "Historische Posts & neue Queue-Tabellen",
+          "pfad_oder_url": "supabase:claw.linkedin_posts + claw.linkedin_slots + claw.linkedin_experiments",
+          "umfang": "310 Posts gesamt + 16 Welle-1-Drafts (LI-EN-2027-W01)"
+        },
+        {
+          "typ": "DATEI",
+          "label": "Kanonischer Verlauf & Entscheidungs-Log",
+          "pfad_oder_url": "C:/Users/User/Projects/meine-projekte/st-beratung/linkedin/system/VERLAUF.md",
+          "umfang": "Lückenlose 2024–2026 Timeline"
+        },
+        {
+          "typ": "ORDNER",
+          "label": "LinkedIn-Werkstatt & Welle 1 (16 EN Posts)",
+          "pfad_oder_url": "C:/Users/User/Projects/meine-projekte/st-beratung/linkedin/system/waves/welle-1-2027-01",
+          "umfang": "LI-EN-2027-001..016 (batch-gate PASS)"
+        },
+        {
+          "typ": "ORDNER",
+          "label": "Tiefen-Audit-Berichte (27.12.2026)",
+          "pfad_oder_url": "C:/Users/User/Claude/sessions/LINKEDIN-AUDIT-2026-12-27",
+          "umfang": "6 Audit- & API-Berichte (inkl. Astra-Zweitmeinung)"
+        },
+        {
+          "typ": "DATEI",
+          "label": "Cold-DM Send-Log (1.144 Einträge)",
+          "pfad_oder_url": "C:/Users/User/.claude/skills/linkedin-pratik-dm/data/send-log.jsonl",
+          "umfang": "30.06.–27.12.2026"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2024-07-01",
+          "typ": "STRATEGIE",
+          "titel": "Manuelle Phase (Safak DE/TR)",
+          "zusammenfassung": "16 Posts in claw.linkedin_posts mit ~330 Median-Impressionen (Peak 1.238 auf persönliche Updates).",
+          "quelle": "st-beratung/linkedin/system/VERLAUF.md"
+        },
+        {
+          "datum": "2026-04-01",
+          "typ": "STRATEGIE",
+          "titel": "TR-Automatik Phase (53 Posts)",
+          "zusammenfassung": "Automatisierte TR-Posts ließen den Median von 130 auf 72 Impressionen abfallen.",
+          "quelle": "st-beratung/linkedin/system/VERLAUF.md"
+        },
+        {
+          "datum": "2026-07-13",
+          "typ": "STRATEGIE",
+          "titel": "EN-Shift & Cold-DM-Aufbau (1.144 Sends)",
+          "zusammenfassung": "Umstellung auf Englisch + Aufbau der täglichen DM-Kette linkedin-pratik-chain.",
+          "quelle": "st-beratung/linkedin/system/VERLAUF.md"
+        },
+        {
+          "datum": "2026-12-08",
+          "typ": "AUDIT",
+          "titel": "Blindflug 3M-Testplan & fehlendes v2-C Walkthrough-Video",
+          "zusammenfassung": "5 Dez-Posts nicht nachgemessen; 62 v2-C Walkthrough-DMs gesendet (warmer Reply Joe Leen am 25.12.), aber 60s-Video fehlte physisch.",
+          "quelle": "Claude/sessions/LINKEDIN-AUDIT-2026-12-27/02-safak-chats-erhart-voss.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "SWARM",
+          "titel": "Tiefen-Audit, Astra-Zweitmeinung, Supabase-Migration & 16/16 Welle-1-Posts PASS",
+          "zusammenfassung": "6 neue claw.linkedin_*-Tabellen live, crm.outreach_attempts um source_category/source_post_id erweitert, 16 EN-Posts (LI-EN-2027-001..016) Humanizer-EN PASS, 15/15 Tests grün, v2-C bis 60s-Video gesperrt.",
+          "quelle": "st-beratung/linkedin/system/VERLAUF.md"
+        }
+      ]
+    },
+    {
+      "id": "P100",
+      "nr": 100,
+      "name": "LinkedIn Meltem (DE · meltem-de)",
+      "kategorie": "LinkedIn & B2B Pipeline",
+      "status": "AKTIV",
+      "kurzstand": "Genehmigte Ausnahme (LinkedIn Audit + Astra). 155 historische Posts, Okt-Peak 20.795 Impr. (Median 450). Am 27.12. 16/16 Welle-1-Posts (LI-DE-2027-001..016, 0 % Wir) Humanizer-DE PASS (88–100/80). Token lokal & Cloud-Vault frisch bis 24.02.2027.",
+      "owner_modell": "Codex (Astra) + Claude",
+      "daten_anker": [
+        {
+          "typ": "DB",
+          "label": "Historische Posts & neue Queue-Tabellen",
+          "pfad_oder_url": "supabase:claw.linkedin_posts + claw.linkedin_slots (LI-DE-2027-W01)",
+          "umfang": "155 Posts + 16 Welle-1-Drafts"
+        },
+        {
+          "typ": "DATEI",
+          "label": "Kanonischer Verlauf & Entscheidungs-Log",
+          "pfad_oder_url": "C:/Users/User/Projects/meine-projekte/st-beratung/linkedin/system/VERLAUF.md",
+          "umfang": "Komplette 2026-Chronologie"
+        },
+        {
+          "typ": "DATEI",
+          "label": "Reaktivierungs-Leitfaden Jan 2027",
+          "pfad_oder_url": "C:/Users/User/Projects/meine-projekte/st-beratung/linkedin/system/reaktivierung-2027-01.md",
+          "umfang": "Max Ritter, Andreas Schulik, Corinna Lettmann"
+        },
+        {
+          "typ": "ORDNER",
+          "label": "Tiefen-Audit Meltem Chats (Erhart/Voss)",
+          "pfad_oder_url": "C:/Users/User/Claude/sessions/LINKEDIN-AUDIT-2026-12-27/03-meltem-chats-erhart-voss.md",
+          "umfang": "439 DMs (19,6 % Reply), Arm B verworfen"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-04-28",
+          "typ": "RELEASE",
+          "titel": "Start Meltem DE LinkedIn-Aufbau",
+          "zusammenfassung": "Regelmäßiger DE-Feed gestartet (155 Posts bis 18.12.2026); 439 Cold-DMs mit 19,6 % Antwortquote (Arm A 17,3 % schlug Arm B 11,6 %).",
+          "quelle": "st-beratung/linkedin/system/VERLAUF.md"
+        },
+        {
+          "datum": "2026-10-27",
+          "typ": "STRATEGIE",
+          "titel": "Oktober-Peak (20.795 Impr.) & Auslagerung in Claude Cloud",
+          "zusammenfassung": "24 Posts erzielten 20.795 Impressionen (Median 450, 62 Profilaufrufe). Feed-Posting auf Cloud-Trigger trig_01Dz7z5RXnKYJyHPUsp1ezCy umgestellt.",
+          "quelle": "st-beratung/linkedin/system/VERLAUF.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "SWARM",
+          "titel": "Tiefen-Audit, Cloud-Token-Sync & 16/16 Welle-1-Posts PASS",
+          "zusammenfassung": "16 DE-Posts (Latin Square 4×4 A/B/C/D, 0 % wir/uns, Scores 88–100/80) in claw.linkedin_slots eingespielt; Cloud-Secret frisch bis 24.02.2027; DM-Kette repariert (Inbox vor Cold-DM, Arm B gestrichen).",
+          "quelle": "st-beratung/linkedin/system/VERLAUF.md"
+        }
+      ]
+    },
+    {
+      "id": "P101",
+      "nr": 101,
+      "name": "1-Gehirn-System (FOKUS-KANBAN + LIVE-SCHALTER + safak-gehirn)",
+      "kategorie": "System & Governance",
+      "status": "AKTIV",
+      "kurzstand": "Einzige Quelle der Wahrheit für alle 4 Modelle (Claude Code, Codex, Antigravity, Grokbot). 17/17 lokale Tests PASS, GitHub-Spiegel TRW123123/safak-gehirn live, gehirn-index.json + gehirn-log.mjs + Quickly /m/gehirn angebunden.",
+      "owner_modell": "Neon + Codex + Claude + Grokbot",
+      "daten_anker": [
+        {
+          "typ": "DATEI",
+          "label": "FOKUS-KANBAN.md & LIVE-SCHALTER.json",
+          "pfad_oder_url": "C:/Users/User/Projects/system/FOKUS-KANBAN.md",
+          "umfang": "Bau-Stopp bis 10.01., 13 Grokbot-Schalter"
+        },
+        {
+          "typ": "DATEI",
+          "label": "Kanonischer Projekt- & Zeitstrahl-Index",
+          "pfad_oder_url": "C:/Users/User/Projects/system/gehirn-index.json",
+          "umfang": "31 Unterprojekte, Zeiger + Zeitstrahl"
+        },
+        {
+          "typ": "REPO",
+          "label": "Remote-Spiegel für Grokbot (24/7)",
+          "pfad_oder_url": "https://github.com/TRW123123/safak-gehirn",
+          "umfang": "main: FOKUS-KANBAN, LIVE-SCHALTER, BOARD, gehirn-index"
+        },
+        {
+          "typ": "DATEI",
+          "label": "Guards, Chrome-Lock & CLI",
+          "pfad_oder_url": "C:/Users/User/Claude/scripts/gehirn-log.mjs",
+          "umfang": "gehirn-log + claw-guard-fokus + claw-chrome-lock + fokus-kanban-sync"
+        }
+      ],
+      "timeline": [
+        {
+          "datum": "2026-12-27",
+          "typ": "AUDIT",
+          "titel": "Punkt-5 Audit-Swarm (Protokolle, Locks, Kollisionen, Grokbot-Karte)",
+          "zusammenfassung": "9 fragmentierte Log-Welten, fehlende Chrome-/IG-Locks und 3 stille Cockpit-Revenue-Bugs vollständig kartiert.",
+          "quelle": "Claude/sessions/EIN-GEHIRN-SYSTEM-2026-12-27/03-logs-locks-und-kollisionen.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "RELEASE",
+          "titel": "1-Gehirn-Kanban, Guards & TRW123123/safak-gehirn LIVE (17/17 PASS)",
+          "zusammenfassung": "FOKUS-KANBAN.md, LIVE-SCHALTER.json, BOARD.html, claw-guard-fokus.mjs, claw-chrome-lock.mjs und Sync-Repo ausgerollt.",
+          "quelle": "Claude/sessions/EIN-GEHIRN-SYSTEM-2026-12-27/04-ein-gehirn-umsetzung-und-abnahme.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "RELEASE",
+          "titel": "gehirn-index.json + gehirn-log.mjs + Quickly /m/gehirn integriert",
+          "zusammenfassung": "Zeiger- & Zeitstrahl-Architektur maschinenlesbar für alle 4 KIs + visuell in Quickly (/m/gehirn & /m/zahlen Cash-Header) bereitgestellt.",
+          "quelle": "Claude/sessions/EIN-GEHIRN-SYSTEM-2026-12-27/05-quickly-gehirn-bericht.md"
+        }
+      ]
+    }
+  ]
+}

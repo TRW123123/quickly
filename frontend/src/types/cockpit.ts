@@ -151,3 +151,119 @@ export interface CockpitQueryParams {
   piece_key?: string;
   segment?: string;
 }
+
+export type CashPeriod = 'yesterday' | '7d' | '14d' | '30d' | '90d' | 'all';
+
+export interface CashSummaryMetric {
+  key: string;
+  label: string;
+  value: number;
+  unit: 'eur' | 'count';
+  sublabel?: string;
+}
+
+export interface CashSpurAmpel {
+  id: string;
+  label: string;
+  tone: 'green' | 'amber' | 'red';
+  summary: string;
+  target: string;
+}
+
+export interface CashSummaryResponse {
+  area: 'cash_summary';
+  period: CashPeriod;
+  date_from: string;
+  date_to: string;
+  updated_at: string;
+  metrics: CashSummaryMetric[];
+  spuren: CashSpurAmpel[];
+  meta?: {
+    zombie_deals_excluded?: number;
+    pf_orders_connected?: boolean;
+    pf_orders_rows?: number;
+  };
+  gaps: CockpitGap[];
+}
+
+export type GehirnStatus = 'AKTIV' | 'IN_MESSUNG' | 'GESPERRT' | 'BEERDIGT';
+
+export type GehirnTimelineTyp =
+  | 'SWARM'
+  | 'MD'
+  | 'STRATEGIE'
+  | 'AUDIT'
+  | 'DECISION'
+  | 'RELEASE';
+
+export interface GehirnDataAnchor {
+  typ: string;
+  label: string;
+  pfad_oder_url: string;
+  umfang?: string;
+}
+
+export interface GehirnTimelineEntry {
+  id?: number | null;
+  datum: string;
+  typ: GehirnTimelineTyp;
+  titel: string;
+  zusammenfassung: string;
+  quelle: string;
+  author_modell?: string;
+}
+
+export interface GehirnProjekt {
+  id: string;
+  nr: number;
+  name: string;
+  kategorie: string;
+  status: GehirnStatus;
+  kurzstand: string;
+  owner_modell: string;
+  daten_anker: GehirnDataAnchor[];
+  timeline: GehirnTimelineEntry[];
+}
+
+export interface GehirnLiveSchalter {
+  bau_stopp: boolean;
+  bau_stopp_bis?: string | null;
+  guard_modus: string;
+  s21_an: string[];
+  s21_an_hinweis?: string | null;
+  s21_s9_gesperrt: string[];
+  cloud_fabriken: string;
+  updated_at?: string | null;
+}
+
+export interface GehirnResponse {
+  area: 'gehirn';
+  updated_at: string;
+  source: string;
+  prinzip: string;
+  live_schalter: GehirnLiveSchalter;
+  counts: {
+    total: number;
+    filtered: number;
+    anchors_total: number;
+    timeline_total: number;
+    by_status: Record<string, number>;
+    by_typ: Record<string, number>;
+  };
+  facets: {
+    statuses: GehirnStatus[];
+    typen: GehirnTimelineTyp[];
+    kategorien: string[];
+  };
+  projekte: GehirnProjekt[];
+}
+
+export interface GehirnTimelineCreatePayload {
+  projekt_id: string;
+  datum?: string;
+  typ: GehirnTimelineTyp;
+  titel: string;
+  zusammenfassung?: string;
+  quelle?: string;
+  author_modell?: string;
+}

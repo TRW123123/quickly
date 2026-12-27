@@ -213,3 +213,60 @@ CREATE TABLE IF NOT EXISTS cockpit.data_gaps (
 
 CREATE INDEX IF NOT EXISTS idx_cockpit_data_gaps_severity
     ON cockpit.data_gaps (severity, detected_at DESC);
+
+-- ----------------------------------------------------------------------------
+-- 6. Qualified Test-Starts Daily (for /m/zahlen 5-Number Cash Header)
+-- ----------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS cockpit.test_starts_daily (
+    product         TEXT NOT NULL,
+    day             DATE NOT NULL,
+    starts          INTEGER NOT NULL DEFAULT 0,
+    source_system   TEXT NOT NULL DEFAULT 'unknown',
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (product, day, source_system)
+);
+
+CREATE INDEX IF NOT EXISTS idx_cockpit_test_starts_daily_day
+    ON cockpit.test_starts_daily (day DESC);
+
+-- ----------------------------------------------------------------------------
+-- 7. 1-Gehirn-System (Zeiger + Zeitstrahl statt Kopien for /m/gehirn)
+-- ----------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS cockpit.gehirn_projekte (
+    id              TEXT PRIMARY KEY,
+    nr              INTEGER NOT NULL,
+    name            TEXT NOT NULL,
+    kategorie       TEXT NOT NULL,
+    status          TEXT NOT NULL CHECK (
+        status IN ('AKTIV', 'IN_MESSUNG', 'GESPERRT', 'BEERDIGT')
+    ),
+    kurzstand       TEXT NOT NULL DEFAULT '',
+    owner_modell    TEXT NOT NULL DEFAULT '',
+    daten_anker     JSONB NOT NULL DEFAULT '[]'::jsonb,
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_cockpit_gehirn_projekte_status_nr
+    ON cockpit.gehirn_projekte (status, nr);
+
+CREATE TABLE IF NOT EXISTS cockpit.gehirn_timeline (
+    id              BIGSERIAL PRIMARY KEY,
+    projekt_id      TEXT NOT NULL
+        REFERENCES cockpit.gehirn_projekte (id) ON DELETE CASCADE,
+    datum           DATE NOT NULL,
+    typ             TEXT NOT NULL CHECK (
+        typ IN ('SWARM', 'MD', 'STRATEGIE', 'AUDIT', 'DECISION', 'RELEASE')
+    ),
+    titel           TEXT NOT NULL,
+    zusammenfassung TEXT NOT NULL DEFAULT '',
+    quelle          TEXT NOT NULL DEFAULT '',
+    author_modell   TEXT NOT NULL DEFAULT 'manual',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_cockpit_gehirn_timeline_projekt_datum
+    ON cockpit.gehirn_timeline (projekt_id, datum DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_cockpit_gehirn_timeline_typ
+    ON cockpit.gehirn_timeline (typ, datum DESC);

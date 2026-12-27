@@ -104,6 +104,29 @@ function IconZahlen({ active }) {
   );
 }
 
+function IconGehirn({ active }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className="h-[21px] w-[21px]"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={active ? 2.1 : 1.65}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="5.5" r="2.25" fill={active ? 'currentColor' : 'none'} fillOpacity={active ? 0.16 : 0} />
+      <circle cx="5.5" cy="17.5" r="2.25" fill={active ? 'currentColor' : 'none'} fillOpacity={active ? 0.16 : 0} />
+      <circle cx="18.5" cy="17.5" r="2.25" fill={active ? 'currentColor' : 'none'} fillOpacity={active ? 0.16 : 0} />
+      <circle cx="12" cy="12.5" r="2.25" fill={active ? 'currentColor' : 'none'} fillOpacity={active ? 0.16 : 0} />
+      <path d="M12 7.75v2.5" />
+      <path d="M10.2 13.8 7.3 16.2" />
+      <path d="M13.8 13.8 16.7 16.2" />
+    </svg>
+  );
+}
+
 export function IconSettings() {
   return (
     <svg
@@ -336,6 +359,16 @@ export default function MobileShell() {
                   active={isActive}
                   icon={<IconZahlen active={isActive} />}
                   label="Zahlen"
+                />
+              )}
+            </NavLink>
+
+            <NavLink to="/m/gehirn" className={navClass}>
+              {({ isActive }) => (
+                <NavTabItem
+                  active={isActive}
+                  icon={<IconGehirn active={isActive} />}
+                  label="Gehirn"
                 />
               )}
             </NavLink>

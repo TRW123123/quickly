@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-27T12:55:00+01:00",
+  "approved_by": "Safak",
+  "bau_stopp": true,
+  "bau_stopp_bis": "2027-01-10",
+  "valid_until": "2027-01-10T23:59:59+01:00",
+  "guard_modus": "warn",
+  "global": {
+    "bau_stopp": true,
+    "bau_stopp_bis": "2027-01-10",
+    "neue_produkte_shops_subdomains_kanaele": false,
+    "merge_und_deploy_grokbot": false,
+    "genehmigte_ausnahmen": [
+      "Antigravity 10-Free-Apps Swarm",
+      "LinkedIn Audit + Astra",
+      "Meta Ads Pre-Flight (2 fertige 5-EUR-Ads ab 04./06.01.)",
+      "Quickly System-Cockpit /m/zahlen Cash-Header & Bugfixes",
+      "1-Gehirn-System Rollout"
+    ]
+  },
+  "grokbot": {
+    "keyword_planner_worker": "AN",
+    "insta_research_worker": "AN",
+    "gsc_submit_worker": "AN",
+    "seo_seitenbau": "PAUSIERT",
+    "seo_draft_prs_erlaubt": false,
+    "seo_profilfoto_ki": "GESPERRT_NUR_PC",
+    "backlink_outreach_j356": "NUR_TIER1_NACH_FREIGABE",
+    "x_poster": "PAUSIERT",
+    "hq_freelance_upwork": "AN_MAX_2_PRO_TAG",
+    "hq_freelance_freelancermap": "GESPERRT_NUR_PC_JOB_APPLY",
+    "hq_quickly": "NUR_BESTAND_KAMPAGNE_5",
+    "hq_etsy": "PAUSIERT",
+    "neue_konten_und_apis": "GESPERRT"
+  },
+  "s21_an": [
+    "ki.karte",
+    "autohaus.video",
+    "autohausvideo"
+  ],
+  "s21_an_hinweis": "autohaus.video (IG+FB) und autohausvideo (TT) ausschliesslich Motor Check 3x10 (1/Tag); ki.karte normal aktiv.",
+  "s21_s9_gesperrt": [
+    "ki_automatisieren",
+    "profilfoto_ki",
+    "profilfoto_ki.de",
+    "seo.geo.mit.claude",
+    "carvideo_ai",
+    "pratikyapayzeka",
+    "profilphoto.ki",
+    "headshots.ai",
+    "s9"
+  ],
+  "cloud_fabriken": "AUS",
+  "cloud_fabriken_pausiert": [
+    "film-mcs-app-taeglich",
+    "slideshow-ahs-taeglich",
+    "slideshow-pfs-taeglich",
+    "seo-geo",
+    "uebersetzung-folge"
+  ],
+  "outreach_routinen_an": [
+    "ki-karte-antworten-daily",
+    "insta-dm-chain-daily",
+    "local-smb-chain-daily",
+    "seo-geo-dm-daily",
+    "linkedin-pratik-chain",
+    "linkedin-meltem-chain",
+    "initiativ-apply-daily",
+    "job-apply-daily",
+    "shops-versand-2026-12-29..2027-01-04"
+  ],
+  "gesperrt_muster": [
+    "AHV-107",
+    "PFS-MIRI",
+    "PFS-S",
+    "SEO-034",
+    "SEO-035",
+    "SEO-036",
+    "SEO-037",
+    "SEO-038",
+    "SEO-039",
+    "SEO-040",
+    "sinkt.",
+    "daecher.",
+    "hauskauf.",
+    "urzeit.",
+    "dorf.",
+    "himmel.",
+    "voegel.",
+    "film.",
+    "vicedex"
+  ],
+  "live_status_2026_12_27": {
+    "motor_check_v210_ios_android": "LIVE",
+    "autohaus_video_weg_b_manage_comments": "LIVE seit 2026-12-27T08:42:00Z",
+    "kia_pfs_s21_gerettet": "93 Ordner (66 KIA + 27 PFS) in pausiert-2026-12-27/",
+    "profilfoto_ki_modus": "PASSIV_KEIN_NEUBAU"
+  },
+  "aktive_spuren_bis_10_01": [
+    "spur-1-bestandskunden-warme-deals-freelance",
+    "spur-2-ki-karte-b2b-trichter-meta-ads-preflight",
+    "spur-3-motorcheck-v210-autopilot-profilfoto-passiv-gsc",
+    "ausnahme-antigravity-10-free-apps-swarm",
+    "ausnahme-linkedin-audit-astra"
+  ]
+}

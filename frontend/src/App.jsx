@@ -33,6 +33,7 @@ const MobileReplies = lazy(() => import('./pages/mobile/MobileReplies'));
 const MobileReplyDetail = lazy(() => import('./pages/mobile/MobileReplyDetail'));
 const MobileCrm = lazy(() => import('./pages/mobile/MobileCrm'));
 const MobileZahlen = lazy(() => import('./pages/mobile/MobileZahlen'));
+const MobileGehirn = lazy(() => import('./pages/mobile/MobileGehirn'));
 const MobileSettings = lazy(() => import('./pages/mobile/MobileSettings'));
 
 function ProtectedRoute({ children }) {
@@ -82,6 +83,7 @@ function AppRoutes() {
           <Route path="replies/:id" element={<MobileReplyDetail />} />
           <Route path="crm" element={<MobileCrm />} />
           <Route path="zahlen" element={<MobileZahlen />} />
+          <Route path="gehirn" element={<MobileGehirn />} />
           <Route path="settings" element={<MobileSettings />} />
           <Route path="*" element={<Navigate to="/m/heute" replace />} />
         </Route>

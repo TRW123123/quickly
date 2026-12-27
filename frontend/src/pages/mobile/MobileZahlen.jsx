@@ -12,6 +12,7 @@ import {
   isRetentionChannelsFresh,
 } from '../../api/cockpit';
 import {
+  CashHeader,
   DrilldownTable,
   GapBanner,
   KpiStrip,
@@ -492,6 +493,7 @@ export default function MobileZahlen() {
   const [globalGaps, setGlobalGaps] = useState(null);
   const [globalGapsLoading, setGlobalGapsLoading] = useState(false);
   const [globalGapsError, setGlobalGapsError] = useState('');
+  const [cashRefreshNonce, setCashRefreshNonce] = useState(0);
 
   const activeKeyRef = useRef(requestKey);
   activeKeyRef.current = requestKey;
@@ -662,6 +664,7 @@ export default function MobileZahlen() {
         }
         onRefresh={() => {
           loadArea({ force: true });
+          setCashRefreshNonce((n) => n + 1);
           if (area === 'retention') {
             loadRetentionChannels({ force: true });
           }
@@ -752,6 +755,9 @@ export default function MobileZahlen() {
       </MobileHeader>
 
       <div className="mx-auto max-w-xl space-y-3.5 px-4 pt-3.5">
+        {/* 5-Number Cash Header (0 Vanity, honest gaps, 3 Spur-Ampeln) */}
+        <CashHeader refreshNonce={cashRefreshNonce} />
+
         {/* Honest Error State + Retry */}
         {error && !data && (
           <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-rose-200/80 bg-white px-4 py-3 text-xs shadow-[0_1px_2px_rgba(15,23,42,0.03)]">

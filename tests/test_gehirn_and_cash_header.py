@@ -1,0 +1,349 @@
+"""Tests for 1-Gehirn-System (`/api/mobile/hub/gehirn`, `/gehirn/timeline`),
+5-Number Cash Header (`/api/mobile/hub/cash-summary`), and Revenue Bugfixes.
+"""
+from __future__ import annotations
+
+from datetime import date, timedelta
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from app.auth import get_current_user
+from app.database import get_db
+from app.main import app
+from app.services import cockpit_service as svc
+from scripts.cockpit_sync.common import SupabaseRestClient, SyncConfig
+from scripts.cockpit_sync.sync_revenue import (
+    collect_revenue,
+    parse_angebote_rows,
+    parse_crm_deals_rows,
+)
+
+USER = SimpleNamespace(id=1, username="safak", role="admin")
+FIXED_TODAY = date(2026, 12, 27)
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
+
+
+@pytest.fixture(autouse=True)
+def _reset_cockpit_state(monkeypatch):
+    svc.clear_cache()
+    svc.clear_gehirn_runtime_store()
+    monkeypatch.setenv("CRM_SUPABASE_URL", "https://crm.example.test")
+    monkeypatch.setenv("CRM_SUPABASE_SERVICE_ROLE_KEY", "test-crm-service-key")
+    monkeypatch.setenv("PFAPP_SUPABASE_URL", "https://pfapp.example.test")
+    monkeypatch.setenv("PFAPP_SUPABASE_SERVICE_ROLE_KEY", "test-pfapp-service-key")
+    monkeypatch.setattr(svc, "_berlin_today", lambda: FIXED_TODAY)
+    yield
+    svc.clear_cache()
+    svc.clear_gehirn_runtime_store()
+    app.dependency_overrides.clear()
+
+
+def _patch_httpx(monkeypatch, handler):
+    transport = httpx.MockTransport(handler)
+
+    def _factory(*args, **kwargs):
+        kwargs["transport"] = transport
+        return _REAL_ASYNC_CLIENT(*args, **kwargs)
+
+    monkeypatch.setattr(svc.httpx, "AsyncClient", _factory)
+
+
+def _mock_cash_handler(*, empty_pf_orders: bool = False):
+    today_s = FIXED_TODAY.isoformat()
+    yesterday_s = (FIXED_TODAY - timedelta(days=1)).isoformat()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.url.host == "pfapp.example.test":
+            if path.endswith("/rest/v1/orders"):
+                if empty_pf_orders:
+                    return httpx.Response(200, json=[], request=request)
+                return httpx.Response(
+                    200,
+                    json=[
+                        {"id": "o1", "amount_cents": 2900, "status": "paid", "created_at": f"{today_s}T09:00:00Z"},
+                        {"id": "o2", "amount_cents": 499, "status": "paid", "created_at": f"{yesterday_s}T11:00:00Z"},
+                        {"id": "o3", "amount_cents": 2900, "status": "pending", "created_at": f"{today_s}T10:00:00Z"},
+                        {"id": "o4", "amount_cents": 2900, "status": "expired", "created_at": f"{yesterday_s}T15:00:00Z"},
+                    ],
+                    request=request,
+                )
+            if path.endswith("/rest/v1/photo_generations"):
+                return httpx.Response(
+                    200,
+                    json=[
+                        {"user_id": "u-1", "created_at": f"{today_s}T08:00:00Z"},
+                        {"user_id": "u-2", "created_at": f"{yesterday_s}T12:00:00Z"},
+                        {"user_id": "u-1", "created_at": f"{today_s}T08:10:00Z"},
+                    ],
+                    request=request,
+                )
+            return httpx.Response(404, json={}, request=request)
+
+        # NanoBanana CRM
+        if path.endswith("/rest/v1/angebote"):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "id": "ang-1",
+                        "doc_type": "angebot",
+                        "title": "Social Media Paket",
+                        "client_name": "Autohaus Test",
+                        "amount_net": 1800,
+                        "status": "neu",
+                        "company": "ki",
+                        "created_at": f"{today_s}T08:30:00Z",
+                    },
+                    {
+                        "id": "rech-1",
+                        "doc_type": "rechnung",
+                        "title": "Monatsbetreuung",
+                        "client_name": "Kunde Aktiv",
+                        "amount_net": 600,
+                        "status": "bezahlt",
+                        "company": "ki",
+                        "created_at": f"{yesterday_s}T09:00:00Z",
+                    },
+                ],
+                request=request,
+            )
+        if path.endswith("/rest/v1/contacts"):
+            return httpx.Response(
+                200,
+                json=[
+                    {"id": "c1", "overall_status": "hot", "updated_at": f"{today_s}T10:00:00Z"},
+                    {"id": "c2", "overall_status": "meeting", "updated_at": f"{yesterday_s}T14:00:00Z"},
+                ],
+                request=request,
+            )
+        if path.endswith("/rest/v1/deals"):
+            return httpx.Response(
+                200,
+                json=[
+                    # June/July 2026 zombie deals (>90 days old)
+                    {"id": "z1", "value": 3500, "status": "open", "created_at": "2026-07-29T10:00:00Z", "updated_at": "2026-07-29T10:00:00Z"},
+                    {"id": "z2", "value": 0, "status": "open", "created_at": "2026-06-15T10:00:00Z", "updated_at": "2026-06-15T10:00:00Z"},
+                ],
+                request=request,
+            )
+        if path.endswith("/rpc/profilfoto_lab_get_kikarte_trichter"):
+            return httpx.Response(
+                200,
+                json=[{"ist_gesamt": True, "gefolgt_pdf": 12, "crm_heiss": 3}],
+                request=request,
+            )
+        return httpx.Response(404, json={}, request=request)
+
+    return handler
+
+
+def _make_client(session):
+    app.dependency_overrides[get_current_user] = lambda: USER
+
+    async def _override_db():
+        yield session
+
+    app.dependency_overrides[get_db] = _override_db
+    return TestClient(app)
+
+
+# ── 1. Auth Protection ───────────────────────────────────────────────────────
+
+
+def test_gehirn_and_cash_endpoints_require_auth():
+    client = TestClient(app)
+    assert client.get("/api/mobile/hub/gehirn").status_code == 401
+    assert client.post(
+        "/api/mobile/hub/gehirn/timeline",
+        json={"projekt_id": "P099", "typ": "DECISION", "titel": "Test"},
+    ).status_code == 401
+    assert client.get("/api/mobile/hub/cash-summary").status_code == 401
+
+
+# ── 2. /api/mobile/hub/gehirn & /timeline ────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_gehirn_index_loads_all_projects_and_filters(session):
+    client = _make_client(session)
+    resp = client.get("/api/mobile/hub/gehirn")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["area"] == "gehirn"
+    assert body["counts"]["total"] >= 28
+    assert body["live_schalter"]["bau_stopp"] is True
+    assert "ki.karte" in body["live_schalter"]["s21_an"]
+
+    ids = {p["id"] for p in body["projekte"]}
+    for required in ("P001", "P003", "P008", "P013", "P022", "P099", "P100", "P101"):
+        assert required in ids
+
+    # Search filter #99
+    r99 = client.get("/api/mobile/hub/gehirn", params={"q": "#99"})
+    assert r99.status_code == 200
+    p99_list = r99.json()["projekte"]
+    assert len(p99_list) == 1
+    assert p99_list[0]["id"] == "P099"
+    assert len(p99_list[0]["timeline"]) >= 4
+    assert any("linkedin_posts" in str(a.get("pfad_oder_url")) for a in p99_list[0]["daten_anker"])
+
+    # Status filter GESPERRT
+    r_locked = client.get("/api/mobile/hub/gehirn", params={"status": "GESPERRT"})
+    assert r_locked.status_code == 200
+    assert all(p["status"] == "GESPERRT" for p in r_locked.json()["projekte"])
+
+    # Typ filter SWARM
+    r_swarm = client.get("/api/mobile/hub/gehirn", params={"typ": "SWARM"})
+    assert r_swarm.status_code == 200
+    assert len(r_swarm.json()["projekte"]) >= 10
+
+
+@pytest.mark.asyncio
+async def test_gehirn_timeline_post_appends_and_validates(session):
+    client = _make_client(session)
+
+    # Append valid milestone
+    post_resp = client.post(
+        "/api/mobile/hub/gehirn/timeline",
+        json={
+            "projekt_id": "P099",
+            "datum": "2026-12-27",
+            "typ": "DECISION",
+            "titel": "Walkthrough-Video Freigabe",
+            "zusammenfassung": "Safak nimmt 60s EN-Walkthrough auf.",
+            "quelle": "test-suite",
+        },
+    )
+    assert post_resp.status_code == 201
+    created = post_resp.json()
+    assert created["ok"] is True
+    assert created["projekt_id"] == "P099"
+    assert created["entry"]["titel"] == "Walkthrough-Video Freigabe"
+
+    # Verify visible in subsequent GET
+    after = client.get("/api/mobile/hub/gehirn", params={"q": "P099"}).json()
+    titles = [t["titel"] for t in after["projekte"][0]["timeline"]]
+    assert "Walkthrough-Video Freigabe" in titles
+
+    # Unknown project -> 404
+    r404 = client.post(
+        "/api/mobile/hub/gehirn/timeline",
+        json={"projekt_id": "P999", "typ": "DECISION", "titel": "Missing"},
+    )
+    assert r404.status_code == 404
+
+    # Secret blocked -> 400
+    r400 = client.post(
+        "/api/mobile/hub/gehirn/timeline",
+        json={
+            "projekt_id": "P099",
+            "typ": "AUDIT",
+            "titel": "Leaked key sk_live_1234567890abcdef",
+        },
+    )
+    assert r400.status_code == 400
+
+
+# ── 3. /api/mobile/hub/cash-summary & Revenue Fixes ─────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_cash_summary_returns_5_numbers_excludes_zombies_and_counts_all_checkouts(
+    monkeypatch, session
+):
+    _patch_httpx(monkeypatch, _mock_cash_handler(empty_pf_orders=False))
+    client = _make_client(session)
+
+    resp = client.get("/api/mobile/hub/cash-summary", params={"period": "14d"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["area"] == "cash_summary"
+    assert body["period"] == "14d"
+
+    metrics = {m["key"]: m["value"] for m in body["metrics"]}
+    assert set(metrics.keys()) == {
+        "paid_revenue_eur",
+        "checkouts_started",
+        "warm_replies",
+        "qualified_test_starts",
+        "appointments_offers",
+    }
+    # 29.00 + 4.99 (profilfoto paid) + 600.00 (paid rechnung) = 633.99 (NO 3500 zombie deal!)
+    assert metrics["paid_revenue_eur"] == pytest.approx(633.99, abs=0.01)
+    # 4 orders total (paid + paid + pending + expired)
+    assert metrics["checkouts_started"] == 4
+    # 1 hot contact (fallback when outreach_daily empty)
+    assert metrics["warm_replies"] == 1
+    # 2 distinct photo_generations users + 12 ki.karte PDFs = 14
+    assert metrics["qualified_test_starts"] == 14
+    # 1 angebot + 1 meeting contact = 2
+    assert metrics["appointments_offers"] == 2
+    assert body["meta"]["zombie_deals_excluded"] == 2
+    assert len(body["spuren"]) == 3
+
+
+@pytest.mark.asyncio
+async def test_cash_summary_surfaces_rls_zero_row_gap(monkeypatch, session):
+    _patch_httpx(monkeypatch, _mock_cash_handler(empty_pf_orders=True))
+    client = _make_client(session)
+
+    resp = client.get("/api/mobile/hub/cash-summary", params={"period": "yesterday"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["period"] == "yesterday"
+    assert any("RLS" in g["metric"] for g in body["gaps"])
+
+
+def test_sync_revenue_bugfixes_amount_net_zombies_and_rls_zero(monkeypatch):
+    # Bug 2: real claw.angebote column names (`amount_net`, `company`, `client_name`, `doc_type`)
+    rows = parse_angebote_rows(
+        [
+            {
+                "id": "a-real",
+                "doc_type": "rechnung",
+                "number": "DE 2026-0086",
+                "title": "Betreuung",
+                "client_name": "Küchen Palast",
+                "amount_net": 600,
+                "status": "neu",
+                "company": "ki",
+                "created_at": "2026-12-07T09:37:43Z",
+            }
+        ]
+    )
+    assert len(rows) == 1
+    assert rows[0]["amount_eur"] == 600.0
+    assert rows[0]["product"] == "rechnung_ki"
+    assert rows[0]["metadata"]["kunde"] == "Küchen Palast"
+
+    # Bug 3: Zombie deal flag (>90 days old open deal)
+    deals = parse_crm_deals_rows(
+        [
+            {"id": "old", "value": 3500, "status": "open", "updated_at": "2026-07-29"},
+            {"id": "fresh", "value": 1200, "status": "open", "updated_at": "2026-12-20"},
+        ],
+        today=date(2026, 12, 27),
+    )
+    by_ext = {d["external_id"]: d for d in deals}
+    assert by_ext["crm_deal:old"]["metadata"]["is_zombie"] is True
+    assert by_ext["crm_deal:fresh"]["metadata"]["is_zombie"] is False
+
+    # Bug 1: Zero-row RLS sanity gap in collect_revenue
+    def _fake_fetch(self, table: str, schema: str = "public", select: str = "*", params=None, limit: int = 5000):
+        if table == "orders":
+            return [], None  # Silent HTTP 200 [] RLS block
+        return [], None
+
+    monkeypatch.setattr(SupabaseRestClient, "fetch_table", _fake_fetch)
+    cfg = SyncConfig(
+        nb_supabase_url="https://nb.example.test",
+        nb_supabase_key="k",
+        pf_supabase_url="https://pf.example.test",
+        pf_supabase_key="k",
+    )
+    res = collect_revenue(cfg)
+    assert any(g.metric == "profilfoto_v2_orders_rls_zero" for g in res.gaps)

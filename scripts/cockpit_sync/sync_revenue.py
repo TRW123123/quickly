@@ -37,41 +37,61 @@ def _normalize_status(raw: Any, default: str = "open") -> str:
 def parse_angebote_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for r in rows:
-        ext_id = str(r.get("id") or r.get("angebotsnummer") or "")
+        ext_id = str(r.get("id") or r.get("number") or r.get("angebotsnummer") or "")
         if not ext_id:
             continue
         d = parse_date(r.get("datum") or r.get("created_at")) or date.today()
-        amount = safe_float(
-            r.get("netto_eur") or r.get("betrag_netto") or r.get("amount_eur") or r.get("summe"),
-            0.0,
-        ) or 0.0
-        marke = str(r.get("marke") or r.get("brand") or "angebot").strip()
+        # Real `claw.angebote` schema uses `amount_net` (and `company`, `client_name`, `doc_type`).
+        # Keep fallbacks (`netto_eur`, `summe_netto`, `betrag_netto`, `amount_eur`, `summe`) for backwards-compat.
+        amount = None
+        for col in ("amount_net", "netto_eur", "summe_netto", "betrag_netto", "amount_eur", "summe"):
+            if r.get(col) is not None:
+                amount = safe_float(r.get(col), 0.0)
+                break
+        amount = amount or 0.0
+        marke = str(r.get("company") or r.get("marke") or r.get("brand") or "angebot").strip()
+        doc_type = str(r.get("doc_type") or "angebot").strip().lower()
         out.append(
             {
                 "source": "angebot",
-                "product": f"angebot_{marke}",
+                "product": f"{doc_type}_{marke}" if doc_type == "rechnung" else f"angebot_{marke}",
                 "day": d,
                 "amount_eur": round(amount, 2),
                 "quantity": 1,
                 "status": _normalize_status(r.get("status"), default="sent"),
                 "utm_source": r.get("utm_source"),
                 "external_id": f"angebot:{ext_id}",
-                "metadata": {"kunde": r.get("kunde"), "marke": marke},
+                "metadata": {
+                    "kunde": r.get("client_name") or r.get("kunde"),
+                    "marke": marke,
+                    "doc_type": doc_type,
+                    "number": r.get("number"),
+                    "title": r.get("title"),
+                    "deal_id": r.get("deal_id"),
+                },
             }
         )
     return out
 
 
-def parse_crm_deals_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def parse_crm_deals_rows(rows: list[dict[str, Any]], *, today: date | None = None) -> list[dict[str, Any]]:
+    ref_today = today or date.today()
     out: list[dict[str, Any]] = []
     for r in rows:
         ext_id = str(r.get("id") or "")
         if not ext_id:
             continue
-        d = parse_date(r.get("closed_at") or r.get("updated_at") or r.get("created_at")) or date.today()
+        parsed_d = parse_date(r.get("closed_at") or r.get("updated_at") or r.get("created_at"))
+        d = parsed_d or ref_today
         amount = safe_float(r.get("value") or r.get("amount") or r.get("amount_eur"), 0.0) or 0.0
         segment = str(r.get("segment") or r.get("pipeline") or "crm_deal").strip()
         source = "kikarte" if "karte" in segment.lower() else "sonstige"
+        norm_status = _normalize_status(r.get("status") or r.get("stage"), default="open")
+        is_zombie = bool(
+            norm_status == "open"
+            and parsed_d is not None
+            and (ref_today - parsed_d).days > 90
+        )
         out.append(
             {
                 "source": source,
@@ -79,10 +99,14 @@ def parse_crm_deals_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "day": d,
                 "amount_eur": round(amount, 2),
                 "quantity": 1,
-                "status": _normalize_status(r.get("status") or r.get("stage"), default="open"),
+                "status": norm_status,
                 "utm_source": r.get("utm_source") or r.get("source"),
                 "external_id": f"crm_deal:{ext_id}",
-                "metadata": {"stage": r.get("stage"), "offer_id": r.get("offer_id")},
+                "metadata": {
+                    "stage": r.get("stage"),
+                    "offer_id": r.get("offer_id"),
+                    "is_zombie": is_zombie,
+                },
             }
         )
     return out
@@ -214,12 +238,19 @@ def collect_revenue(config: SyncConfig) -> SyncResult:
             res.add_gap(
                 metric="profilfoto_v2_orders",
                 reason=f"Abruf profilfoto-v2 public.orders fehlgeschlagen: {err}",
-                action="PFAPP_SUPABASE_KEY / Service-Role-Zugriff auf orders pruefen",
+                action="PFAPP_SUPABASE_SERVICE_ROLE_KEY Zugriff auf orders pruefen",
                 severity="high",
             )
         else:
             _add(parse_profilfoto_orders_rows(ord_rows))
             res.counts["profilfoto_orders_rows"] = len(ord_rows)
+            if len(ord_rows) == 0:
+                res.add_gap(
+                    metric="profilfoto_v2_orders_rls_zero",
+                    reason="profilfoto-v2 public.orders lieferte 0 Zeilen (HTTP 200 []) — wahrscheinliche RLS-Sperre seit Security-Fix 02ec3fb",
+                    action="PFAPP_SUPABASE_SERVICE_ROLE_KEY im VM-Container auf echten service_role-Key stellen",
+                    severity="high",
+                )
 
     res.records["revenue_events"] = list(events_map.values())
     res.counts["revenue_events"] = len(res.records["revenue_events"])

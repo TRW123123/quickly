@@ -5,3 +5,4 @@ export { default as ReelChannelPicker } from './ReelChannelPicker';
 export { default as DrilldownTable } from './DrilldownTable';
 export type { DrilldownColumn } from './DrilldownTable';
 export { default as GapBanner } from './GapBanner';
+export { default as CashHeader } from './CashHeader';

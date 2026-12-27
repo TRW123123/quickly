@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import json
 import logging
 import os
 import re
@@ -2275,7 +2276,7 @@ async def get_crm_revenue_cockpit(
                     "CRM",
                     "angebote",
                     {
-                        "select": "id,marke,status,netto_eur,summe_netto,amount_eur,created_at",
+                        "select": "*",
                         "limit": "500",
                     },
                     schema="claw",
@@ -2294,7 +2295,6 @@ async def get_crm_revenue_cockpit(
                     "orders",
                     {
                         "select": "amount_cents,status,created_at",
-                        "status": "eq.paid",
                         "limit": "1000",
                     },
                     schema="public",
@@ -2332,9 +2332,18 @@ async def get_crm_revenue_cockpit(
 
         if isinstance(pf_orders_res, list):
             pf_orders_list = pf_orders_res
+            if len(pf_orders_list) == 0:
+                gaps.append(
+                    _gap(
+                        "profilfoto-v2 Orders (RLS)",
+                        "public.orders lieferte 0 Zeilen (HTTP 200 []) — wahrscheinliche RLS-Sperre seit Security-Fix 02ec3fb",
+                        "PFAPP_SUPABASE_SERVICE_ROLE_KEY im VM-Container prüfen",
+                    )
+                )
             pf_orders_in_period = [
                 o for o in pf_orders_list
                 if (_iso_date_only(o.get("created_at")) or "") >= date_from_str
+                and str(o.get("status") or "").lower() in ("paid", "bezahlt", "succeeded", "completed")
             ]
             pf_buyers = len(pf_orders_in_period)
             pf_revenue_eur = round(
@@ -2419,10 +2428,14 @@ async def get_crm_revenue_cockpit(
     series_map: dict[str, dict[str, float]] = {}
 
     for a in angebote_list:
-        marke = str(a.get("marke") or "ki").strip().lower()
+        marke = str(a.get("company") or a.get("marke") or "ki").strip().lower()
         if seg_f != "all" and marke != seg_f:
             continue
-        amt = _safe_float(a.get("netto_eur") or a.get("summe_netto") or a.get("amount_eur"))
+        amt = 0.0
+        for col in ("amount_net", "netto_eur", "summe_netto", "amount_eur"):
+            if a.get(col) is not None:
+                amt = _safe_float(a.get(col))
+                break
         angebote_count += 1
         angebote_eur += amt
         b = _seg_bucket(f"angebote_{marke}")
@@ -2498,6 +2511,8 @@ async def get_crm_revenue_cockpit(
                 b["paid_count"] += pf_buyers
                 b["paid_eur"] = round(b["paid_eur"] + pf_revenue_eur, 2)
             for o in pf_orders_list:
+                if str(o.get("status") or "").lower() not in ("paid", "bezahlt", "succeeded", "completed"):
+                    continue
                 d = _iso_date_only(o.get("created_at"))
                 if d and d >= date_from_str:
                     sm = series_map.setdefault(d, {"paid_eur": 0.0, "angebote_eur": 0.0})
@@ -2997,3 +3012,855 @@ async def get_gaps_cockpit(db: Optional[AsyncSession]) -> dict[str, Any]:
     }
     _cache_set(cache_key, result)
     return result
+
+
+# ── 7. 5-ZAHLEN CASH-SUMMARY HEADER (/api/mobile/hub/cash-summary) ───────────
+
+CashPeriod = Literal["yesterday", "7d", "14d", "30d", "90d", "all"]
+
+
+def _resolve_cash_period(period: str = "14d") -> tuple[str, date, date]:
+    base = _berlin_today()
+    p = (period or "14d").strip().lower()
+    if p == "yesterday":
+        y = base - timedelta(days=1)
+        return "yesterday", y, y
+    key, _days, d_from, d_to = _resolve_period(p, today=base)
+    return key, d_from, d_to
+
+
+def _is_deal_zombie(deal: dict[str, Any], today: date) -> bool:
+    """Return True for stale open deals (>90 days old) that distort live cash pipelines."""
+    st = str(deal.get("status") or "open").strip().lower()
+    if st != "open":
+        return False
+    raw_d = _iso_date_only(deal.get("updated_at") or deal.get("created_at"))
+    if not raw_d:
+        return False
+    try:
+        dt = date.fromisoformat(raw_d)
+        return (today - dt).days > 90
+    except ValueError:
+        return False
+
+
+async def get_cash_summary_cockpit(
+    db: Optional[AsyncSession],
+    *,
+    period: str = "14d",
+) -> dict[str, Any]:
+    """5-Number Cash Header for `/m/zahlen` (0 Vanity, honest gaps, 3 Spur-Ampeln).
+
+    Numbers:
+    1. `paid_revenue_eur` — € bezahlt (profilfoto-v2 paid + cockpit.revenue_events paid + paid rechnungen; NO zombie crm.deals!)
+    2. `checkouts_started` — Gestartete Checkouts (ALL statuses on profilfoto-v2 orders + checkout events)
+    3. `warm_replies` — Warme Replies (outreach_daily positive_replies + Quickly positive replies)
+    4. `qualified_test_starts` — Qualifizierte Test-Starts (test_starts_daily + profilfoto photo_generations + ki.karte PDFs)
+    5. `appointments_offers` — Termine / Angebote raus (claw.angebote with fixed `amount_net` + termin events + CRM meetings)
+    """
+    period_key, date_from, date_to = _resolve_cash_period(period)
+    cache_key = f"cash_summary:{period_key}"
+    hit, cached = _cache_get(cache_key, ttl=90.0)
+    if hit:
+        return cached
+
+    today = _berlin_today()
+    date_from_str = date_from.isoformat()
+    date_to_str = date_to.isoformat()
+    gaps: list[dict[str, str]] = []
+
+    def _in_range(val: Any) -> bool:
+        d = _iso_date_only(val)
+        return bool(d and date_from_str <= d <= date_to_str)
+
+    # Local Postgres tables (schema-first)
+    cockpit_rev = await _query_cockpit_table(
+        db,
+        """
+        SELECT source, product, day, amount_eur, quantity, status, external_id, metadata
+        FROM cockpit.revenue_events
+        WHERE day >= :date_from AND day <= :date_to
+        """,
+        {"date_from": date_from, "date_to": date_to},
+    )
+    cockpit_outreach = await _query_cockpit_table(
+        db,
+        """
+        SELECT channel, SUM(positive_replies) AS pos_replies, SUM(replied) AS replies
+        FROM cockpit.outreach_daily
+        WHERE day >= :date_from AND day <= :date_to
+        GROUP BY channel
+        """,
+        {"date_from": date_from, "date_to": date_to},
+    )
+    cockpit_test_starts = await _query_cockpit_table(
+        db,
+        """
+        SELECT product, source_system, SUM(starts) AS total_starts
+        FROM cockpit.test_starts_daily
+        WHERE day >= :date_from AND day <= :date_to
+        GROUP BY product, source_system
+        """,
+        {"date_from": date_from, "date_to": date_to},
+    )
+
+    quickly_live = await _fetch_quickly_outreach_live(db, date_from)
+
+    # Upstream Supabase read-only queries (fail-soft)
+    pf_orders: list[dict[str, Any]] = []
+    pf_orders_ok = False
+    pf_gens: list[dict[str, Any]] = []
+    angebote_rows: list[dict[str, Any]] = []
+    contacts_rows: list[dict[str, Any]] = []
+    deals_rows: list[dict[str, Any]] = []
+    kk_gesamt: dict[str, Any] = {}
+
+    try:
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
+            (
+                pf_orders_res,
+                pf_gens_res,
+                ang_res,
+                contacts_res,
+                deals_res,
+                kk_res,
+            ) = await asyncio.gather(
+                _sb_get(
+                    client,
+                    "PFAPP",
+                    "orders",
+                    {"select": "id,amount_cents,status,created_at", "limit": "1000"},
+                    schema="public",
+                ),
+                _sb_get(
+                    client,
+                    "PFAPP",
+                    "photo_generations",
+                    {"select": "user_id,created_at", "limit": "5000"},
+                    schema="public",
+                ),
+                _sb_get(
+                    client,
+                    "CRM",
+                    "angebote",
+                    {"select": "*", "limit": "500"},
+                    schema="claw",
+                ),
+                _sb_get(
+                    client,
+                    "CRM",
+                    "contacts",
+                    {"select": "id,overall_status,updated_at,created_at", "limit": "1000"},
+                    schema="crm",
+                ),
+                _sb_get(
+                    client,
+                    "CRM",
+                    "deals",
+                    {"select": "id,value,status,created_at,updated_at", "limit": "500"},
+                    schema="crm",
+                ),
+                _sb_rpc(
+                    client,
+                    "CRM",
+                    "profilfoto_lab_get_kikarte_trichter",
+                    {"p_von": date_from_str, "p_bis": date_to_str},
+                ),
+                return_exceptions=True,
+            )
+
+        if isinstance(pf_orders_res, list):
+            pf_orders = pf_orders_res
+            pf_orders_ok = True
+            if len(pf_orders) == 0:
+                gaps.append(
+                    _gap(
+                        "profilfoto-v2 Orders (RLS)",
+                        "public.orders lieferte 0 Zeilen — Service-Role-Key im Container prüfen (Fix 02ec3fb)",
+                        "PFAPP_SUPABASE_SERVICE_ROLE_KEY setzen",
+                    )
+                )
+        elif isinstance(pf_orders_res, BaseException):
+            gaps.append(
+                _gap(
+                    "profilfoto-v2 Orders",
+                    f"Nicht erreichbar ({_sanitize_error(pf_orders_res)})",
+                    "PFAPP_SUPABASE_URL / PFAPP_SUPABASE_SERVICE_ROLE_KEY prüfen",
+                )
+            )
+
+        if isinstance(pf_gens_res, list):
+            pf_gens = pf_gens_res
+
+        if isinstance(ang_res, list):
+            angebote_rows = ang_res
+        elif isinstance(ang_res, BaseException):
+            gaps.append(
+                _gap(
+                    "Angebote (claw.angebote)",
+                    f"Nicht erreichbar ({_sanitize_error(ang_res)})",
+                    "CRM_SUPABASE_SERVICE_ROLE_KEY prüfen",
+                )
+            )
+
+        if isinstance(contacts_res, list):
+            contacts_rows = contacts_res
+        if isinstance(deals_res, list):
+            deals_rows = deals_res
+        if isinstance(kk_res, list) and kk_res:
+            kk_gesamt = next((r for r in kk_res if r.get("ist_gesamt")), None) or kk_res[0]
+    except Exception as exc:
+        gaps.append(
+            _gap(
+                "Cash-Header Quellen",
+                f"Upstream-Abruf fehlgeschlagen ({_sanitize_error(exc)})",
+                "Supabase-Verbindung prüfen",
+            )
+        )
+
+    # 1. € bezahlt & 2. Checkouts gestartet
+    paid_eur = 0.0
+    paid_count = 0
+    checkouts_started = 0
+    pf_paid_eur = 0.0
+    pf_29_plus_count = 0
+    app_revenue_eur = 0.0
+    has_d1_kasse = False
+    has_termin_d1 = False
+
+    pf_orders_period = [o for o in pf_orders if _in_range(o.get("created_at"))]
+    if pf_orders_period:
+        checkouts_started += len(pf_orders_period)
+        for o in pf_orders_period:
+            st = str(o.get("status") or "").lower()
+            if st in ("paid", "bezahlt", "succeeded", "completed"):
+                eur = _safe_float(o.get("amount_cents")) / 100.0
+                pf_paid_eur += eur
+                paid_eur += eur
+                paid_count += 1
+                if eur >= 28.5:
+                    pf_29_plus_count += 1
+
+    if cockpit_rev:
+        for ev in cockpit_rev:
+            src = str(ev.get("source") or "").lower()
+            ext = str(ev.get("external_id") or "")
+            st = str(ev.get("status") or "").lower()
+            amt = _safe_float(ev.get("amount_eur"))
+            meta = ev.get("metadata") if isinstance(ev.get("metadata"), dict) else {}
+
+            if "zentrale_kasse" in ext or "kasse" in str(ev.get("product") or "").lower():
+                has_d1_kasse = True
+                checkouts_started += 1
+            if "termin" in ext or "termin" in str(ev.get("product") or "").lower():
+                has_termin_d1 = True
+
+            if src == "profilfoto_v2" and pf_orders_period:
+                continue  # Already counted live without double-counting
+            if ext.startswith("crm_deal:") and meta.get("is_zombie"):
+                continue  # Never count zombie deals
+            if src == "appstore" and st == "paid":
+                app_revenue_eur += amt
+            if st == "paid" and amt > 0:
+                paid_eur += amt
+                paid_count += 1
+                if src == "profilfoto_v2":
+                    pf_paid_eur += amt
+                    checkouts_started += 1
+                    if amt >= 28.5:
+                        pf_29_plus_count += 1
+
+    # Also count paid Rechnungen in claw.angebote within period
+    rechnungen_paid_eur = 0.0
+    angebote_sent_count = 0
+    angebote_sent_eur = 0.0
+    for a in angebote_rows:
+        if not _in_range(a.get("created_at")):
+            continue
+        doc_type = str(a.get("doc_type") or "angebot").strip().lower()
+        st = str(a.get("status") or "").strip().lower()
+        amt = 0.0
+        for col in ("amount_net", "netto_eur", "summe_netto", "amount_eur"):
+            if a.get(col) is not None:
+                amt = _safe_float(a.get(col))
+                break
+        if doc_type == "rechnung" and st in ("paid", "bezahlt", "won"):
+            rechnungen_paid_eur += amt
+            paid_eur += amt
+            paid_count += 1
+        elif doc_type == "angebot":
+            angebote_sent_count += 1
+            angebote_sent_eur += amt
+
+    # Zombie deals awareness (explicitly excluded from Cash Header!)
+    zombie_deals_count = sum(1 for d in deals_rows if _is_deal_zombie(d, today))
+
+    # 3. Warme Replies
+    warm_replies = 0
+    has_quickly_in_outreach_table = False
+    if cockpit_outreach:
+        for row in cockpit_outreach:
+            ch = str(row.get("channel") or "").lower()
+            if ch == "quickly":
+                has_quickly_in_outreach_table = True
+            warm_replies += _safe_int(row.get("pos_replies"))
+    if not has_quickly_in_outreach_table:
+        warm_replies += _safe_int(quickly_live.get("totals", {}).get("positive"))
+
+    crm_warm_period = 0
+    crm_meetings_period = 0
+    for c in contacts_rows:
+        st = str(c.get("overall_status") or "").lower()
+        if _in_range(c.get("updated_at") or c.get("created_at")):
+            if st in ("warm", "hot"):
+                crm_warm_period += 1
+            elif st == "meeting":
+                crm_meetings_period += 1
+    if warm_replies == 0 and crm_warm_period > 0:
+        warm_replies = crm_warm_period
+
+    # 4. Qualifizierte Test-Starts
+    test_starts_from_table = (
+        sum(_safe_int(r.get("total_starts")) for r in cockpit_test_starts)
+        if cockpit_test_starts
+        else 0
+    )
+    pf_gens_period_users = {
+        str(r.get("user_id"))
+        for r in pf_gens
+        if r.get("user_id") is not None and _in_range(r.get("created_at"))
+    }
+    kk_pdfs = _safe_int(kk_gesamt.get("gefolgt_pdf"))
+    kk_hot = _safe_int(kk_gesamt.get("crm_heiss"))
+    qualified_test_starts = test_starts_from_table + len(pf_gens_period_users) + kk_pdfs
+
+    # 5. Termine / Angebote raus
+    termin_events_count = 0
+    if cockpit_rev:
+        termin_events_count = sum(
+            _safe_int(ev.get("quantity"), 1)
+            for ev in cockpit_rev
+            if "termin" in str(ev.get("external_id") or "").lower()
+            or "termin" in str(ev.get("product") or "").lower()
+        )
+    appointments_offers = angebote_sent_count + termin_events_count + crm_meetings_period
+
+    # Honest gaps for not-yet-connected D1 sources
+    if not has_d1_kasse:
+        gaps.append(
+            _gap(
+                "Cloudflare D1 zentrale-kasse",
+                "Shop-Checkouts & bezahlte Shop-Käufe noch nicht im Cockpit-Sync",
+                "D1 zentrale-kasse über cockpit-desktop-export.py anbinden",
+            )
+        )
+    if not has_termin_d1:
+        gaps.append(
+            _gap(
+                "Cloudflare D1 termin-booking",
+                "Gebuchte Termine (termin.ki-automatisieren.de) fehlen noch im Cockpit-Sync",
+                "D1 termin-booking über cockpit-desktop-export.py anbinden",
+            )
+        )
+    if not cockpit_test_starts:
+        gaps.append(
+            _gap(
+                "D1 Test-Starts (kunden./musikcheck./buero.)",
+                "cockpit.test_starts_daily enthält im Zeitraum noch keine D1-Scans/Demos",
+                "cockpit-desktop-export.py um D1-Test-Starts erweitern",
+            )
+        )
+
+    paid_eur = round(paid_eur, 2)
+    pf_paid_eur = round(pf_paid_eur, 2)
+    angebote_sent_eur = round(angebote_sent_eur, 2)
+
+    # 3 Spur-Ampeln aus FOKUS-KANBAN.md (Tor 10.01.2027)
+    spur1_val = round(rechnungen_paid_eur + angebote_sent_eur, 2)
+    spur1_tone = "green" if spur1_val >= 2500 else ("amber" if (spur1_val > 0 or warm_replies >= 3) else "red")
+    spur2_tone = "green" if (qualified_test_starts >= 15 and (appointments_offers >= 2 or kk_hot >= 3)) else ("amber" if (kk_pdfs > 0 or qualified_test_starts > 0) else "red")
+    spur3_tone = "green" if (pf_paid_eur >= 200 and pf_29_plus_count >= 3 and app_revenue_eur > 7.98) else ("amber" if (pf_paid_eur > 0 or len(pf_gens_period_users) > 0) else "red")
+
+    spuren = [
+        {
+            "id": "spur_1",
+            "label": "Spur 1 · Bestand & Freelance",
+            "tone": spur1_tone,
+            "summary": f"{angebote_sent_count} Angebote ({int(round(angebote_sent_eur))} €) · {warm_replies} warme Replies",
+            "target": "Tor 10.01.: ≥ 2.500 € oder ≥ 2 Einsätze",
+        },
+        {
+            "id": "spur_2",
+            "label": "Spur 2 · @ki.karte & Demos",
+            "tone": spur2_tone,
+            "summary": f"{qualified_test_starts} Test-Starts · {kk_hot} Heiß/CRM · {appointments_offers} Termine/Ang.",
+            "target": "Tor 10.01.: ≥ 15 Test-Starts & ≥ 3 Käufe / ≥ 2 Termine",
+        },
+        {
+            "id": "spur_3",
+            "label": "Spur 3 · Motor Check & Profilfoto",
+            "tone": spur3_tone,
+            "summary": f"Profilfoto {pf_paid_eur:.2f} € ({pf_29_plus_count}× 29€+) · App {app_revenue_eur:.2f} €",
+            "target": "Tor 10.01.: ≥ 200 € Profilfoto & > 7,98 € Motor Check",
+        },
+    ]
+
+    result = {
+        "area": "cash_summary",
+        "period": period_key,
+        "date_from": date_from_str,
+        "date_to": date_to_str,
+        "updated_at": _now_iso(),
+        "metrics": [
+            {
+                "key": "paid_revenue_eur",
+                "label": "€ bezahlt",
+                "value": paid_eur,
+                "unit": "eur",
+                "sublabel": f"{paid_count} Zahlungen",
+            },
+            {
+                "key": "checkouts_started",
+                "label": "Checkouts",
+                "value": checkouts_started,
+                "unit": "count",
+                "sublabel": "gestartet (alle Status)",
+            },
+            {
+                "key": "warm_replies",
+                "label": "Warme Replies",
+                "value": warm_replies,
+                "unit": "count",
+                "sublabel": "Outreach & Inbox",
+            },
+            {
+                "key": "qualified_test_starts",
+                "label": "Test-Starts",
+                "value": qualified_test_starts,
+                "unit": "count",
+                "sublabel": "Generierungen & PDFs",
+            },
+            {
+                "key": "appointments_offers",
+                "label": "Termine / Ang.",
+                "value": appointments_offers,
+                "unit": "count",
+                "sublabel": f"{angebote_sent_count} Ang. · {termin_events_count + crm_meetings_period} Term.",
+            },
+        ],
+        "spuren": spuren,
+        "meta": {
+            "zombie_deals_excluded": zombie_deals_count,
+            "pf_orders_connected": pf_orders_ok,
+            "pf_orders_rows": len(pf_orders),
+        },
+        "gaps": gaps,
+    }
+    _cache_set(cache_key, result)
+    return result
+
+
+# ── 8. 1-GEHIRN-SYSTEM (/api/mobile/hub/gehirn & /timeline) ──────────────────
+
+GEHIRN_VALID_STATUSES = ("AKTIV", "IN_MESSUNG", "GESPERRT", "BEERDIGT")
+GEHIRN_VALID_TYPEN = ("SWARM", "MD", "STRATEGIE", "AUDIT", "DECISION", "RELEASE")
+
+_GEHIRN_SECRET_PATTERNS = (
+    re.compile(
+        r"\b(?:sk-|sk_live_|sk_test_|ghp_|gho_|github_pat_|xoxb-|xoxp-|AIza[0-9A-Za-z_-]{30,}|eyJ[A-Za-z0-9_-]{20,}\.eyJ)"
+    ),
+    re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
+)
+
+# Runtime fallback store when Postgres `cockpit.gehirn_timeline` is unavailable (e.g. SQLite tests)
+_gehirn_runtime_timeline: dict[str, list[dict[str, Any]]] = {}
+
+
+def clear_gehirn_runtime_store() -> None:
+    """Reset in-memory fallback timeline entries (used by unit tests)."""
+    _gehirn_runtime_timeline.clear()
+
+
+def _invalidate_gehirn_cache() -> None:
+    for k in [key for key in _cockpit_cache.keys() if key.startswith("gehirn:")]:
+        _cockpit_cache.pop(k, None)
+
+
+def _contains_secret(value: str) -> bool:
+    for pat in _GEHIRN_SECRET_PATTERNS:
+        if pat.search(value):
+            return True
+    return False
+
+
+def _resolve_gehirn_seed_path() -> Optional[Path]:
+    candidates: list[Path] = []
+    env_p = os.getenv("GEHIRN_INDEX_PATH", "").strip()
+    if env_p:
+        candidates.append(Path(env_p))
+    candidates.append(Path("C:/Users/User/Projects/system/gehirn-index.json"))
+    candidates.append(Path(__file__).resolve().parent.parent / "data" / "gehirn-index.json")
+    for p in candidates:
+        if p.is_file():
+            return p
+    return None
+
+
+def _resolve_live_schalter_path() -> Optional[Path]:
+    candidates: list[Path] = []
+    env_p = os.getenv("LIVE_SCHALTER_PATH", "").strip()
+    if env_p:
+        candidates.append(Path(env_p))
+    candidates.append(Path("C:/Users/User/Projects/system/LIVE-SCHALTER.json"))
+    candidates.append(Path(__file__).resolve().parent.parent / "data" / "live-schalter.json")
+    for p in candidates:
+        if p.is_file():
+            return p
+    return None
+
+
+def _load_json_file_safe(path: Optional[Path]) -> Optional[dict[str, Any]]:
+    if path is None:
+        return None
+    try:
+        raw = path.read_text(encoding="utf-8-sig")
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else None
+    except Exception as exc:
+        log.warning("Could not load JSON from %s: %s", path, exc)
+        return None
+
+
+def _load_live_schalter() -> dict[str, Any]:
+    raw = _load_json_file_safe(_resolve_live_schalter_path())
+    if not raw:
+        return {
+            "bau_stopp": True,
+            "bau_stopp_bis": "2027-01-10",
+            "guard_modus": "warn",
+            "s21_an": ["ki.karte", "autohaus.video", "autohausvideo"],
+            "s21_s9_gesperrt": [],
+            "cloud_fabriken": "AUS",
+            "updated_at": None,
+        }
+    return {
+        "bau_stopp": bool(raw.get("bau_stopp", True)),
+        "bau_stopp_bis": raw.get("bau_stopp_bis"),
+        "guard_modus": str(raw.get("guard_modus") or "warn"),
+        "s21_an": list(raw.get("s21_an") or []),
+        "s21_an_hinweis": raw.get("s21_an_hinweis"),
+        "s21_s9_gesperrt": list(raw.get("s21_s9_gesperrt") or []),
+        "cloud_fabriken": str(raw.get("cloud_fabriken") or "AUS"),
+        "outreach_routinen_an": list(raw.get("outreach_routinen_an") or []),
+        "grokbot": raw.get("grokbot") if isinstance(raw.get("grokbot"), dict) else {},
+        "updated_at": raw.get("updated_at"),
+    }
+
+
+def _normalize_gehirn_project(raw: dict[str, Any]) -> dict[str, Any]:
+    anchors = raw.get("daten_anker")
+    if isinstance(anchors, str):
+        try:
+            anchors = json.loads(anchors)
+        except Exception:
+            anchors = []
+    if not isinstance(anchors, list):
+        anchors = []
+    timeline = raw.get("timeline")
+    if not isinstance(timeline, list):
+        timeline = []
+    norm_timeline: list[dict[str, Any]] = []
+    for t in timeline:
+        if not isinstance(t, dict):
+            continue
+        d_str = _iso_date_only(t.get("datum")) or str(t.get("datum") or "")
+        norm_timeline.append(
+            {
+                "id": t.get("id"),
+                "datum": d_str,
+                "typ": str(t.get("typ") or "MD").upper(),
+                "titel": str(t.get("titel") or ""),
+                "zusammenfassung": str(t.get("zusammenfassung") or ""),
+                "quelle": str(t.get("quelle") or ""),
+                "author_modell": str(t.get("author_modell") or "system"),
+            }
+        )
+    norm_timeline.sort(key=lambda x: (x["datum"], x.get("id") or 0), reverse=True)
+    return {
+        "id": str(raw.get("id") or ""),
+        "nr": _safe_int(raw.get("nr")),
+        "name": str(raw.get("name") or ""),
+        "kategorie": str(raw.get("kategorie") or "Allgemein"),
+        "status": str(raw.get("status") or "AKTIV").upper(),
+        "kurzstand": str(raw.get("kurzstand") or ""),
+        "owner_modell": str(raw.get("owner_modell") or ""),
+        "daten_anker": anchors,
+        "timeline": norm_timeline,
+    }
+
+
+async def _load_all_gehirn_projects(
+    db: Optional[AsyncSession],
+) -> tuple[list[dict[str, Any]], str]:
+    """Load projects from Postgres `cockpit.gehirn_*`, falling back to `gehirn-index.json`."""
+    pg_projects = await _query_cockpit_table(
+        db,
+        """
+        SELECT id, nr, name, kategorie, status, kurzstand, owner_modell, daten_anker
+        FROM cockpit.gehirn_projekte
+        ORDER BY nr ASC
+        """,
+    )
+    pg_timeline = await _query_cockpit_table(
+        db,
+        """
+        SELECT id, projekt_id, datum, typ, titel, zusammenfassung, quelle, author_modell
+        FROM cockpit.gehirn_timeline
+        ORDER BY datum DESC, id DESC
+        """,
+    )
+
+    tl_by_pid: dict[str, list[dict[str, Any]]] = {}
+    if pg_timeline:
+        for row in pg_timeline:
+            pid = str(row.get("projekt_id") or "")
+            tl_by_pid.setdefault(pid, []).append(row)
+
+    if pg_projects:
+        projects: list[dict[str, Any]] = []
+        for row in pg_projects:
+            pid = str(row.get("id") or "")
+            merged_tl = list(tl_by_pid.get(pid, [])) + list(_gehirn_runtime_timeline.get(pid, []))
+            projects.append(_normalize_gehirn_project({**row, "timeline": merged_tl}))
+        return projects, "postgres"
+
+    seed = _load_json_file_safe(_resolve_gehirn_seed_path())
+    raw_list = (seed or {}).get("projekte") or []
+    projects = []
+    for item in raw_list:
+        if not isinstance(item, dict):
+            continue
+        pid = str(item.get("id") or "")
+        combined_tl = (
+            list(item.get("timeline") or [])
+            + list(tl_by_pid.get(pid, []))
+            + list(_gehirn_runtime_timeline.get(pid, []))
+        )
+        projects.append(_normalize_gehirn_project({**item, "timeline": combined_tl}))
+    projects.sort(key=lambda p: p["nr"])
+    return projects, "seed_json"
+
+
+async def get_gehirn_cockpit(
+    db: Optional[AsyncSession],
+    *,
+    status: str = "all",
+    typ: str = "all",
+    q: Optional[str] = None,
+) -> dict[str, Any]:
+    """Return 1-Gehirn-System project index, Live-Schalter banner, facets & filtered results."""
+    st_f = (status or "all").strip().upper()
+    if st_f == "ALL":
+        st_f = "all"
+    typ_f = (typ or "all").strip().upper()
+    if typ_f == "ALL":
+        typ_f = "all"
+    q_clean = (q or "").strip()
+    cache_key = f"gehirn:{st_f}:{typ_f}:{q_clean.lower()}"
+    hit, cached = _cache_get(cache_key, ttl=60.0)
+    if hit:
+        return cached
+
+    all_projects, source = await _load_all_gehirn_projects(db)
+    live_schalter = _load_live_schalter()
+
+    # Global facets (always across all projects so UI filter badges show totals)
+    by_status: dict[str, int] = {s: 0 for s in GEHIRN_VALID_STATUSES}
+    by_typ: dict[str, int] = {t: 0 for t in GEHIRN_VALID_TYPEN}
+    kategorien_set: set[str] = set()
+    timeline_total = 0
+    anchors_total = 0
+
+    for p in all_projects:
+        if p["status"] in by_status:
+            by_status[p["status"]] += 1
+        kategorien_set.add(p["kategorie"])
+        anchors_total += len(p["daten_anker"])
+        for t in p["timeline"]:
+            timeline_total += 1
+            if t["typ"] in by_typ:
+                by_typ[t["typ"]] += 1
+
+    # Filter projects
+    q_low = q_clean.lower()
+    filtered: list[dict[str, Any]] = []
+    for p in all_projects:
+        if st_f != "all" and p["status"] != st_f:
+            continue
+        if typ_f != "all":
+            if not any(t["typ"] == typ_f for t in p["timeline"]):
+                continue
+        if q_low:
+            hay_parts = [
+                p["id"],
+                f"#{p['nr']}",
+                f"#{p['nr']:02d}",
+                p["name"],
+                p["kategorie"],
+                p["kurzstand"],
+                p["owner_modell"],
+            ]
+            for a in p["daten_anker"]:
+                hay_parts.append(str(a.get("label") or ""))
+                hay_parts.append(str(a.get("pfad_oder_url") or ""))
+            for t in p["timeline"]:
+                hay_parts.append(t["titel"])
+                hay_parts.append(t["zusammenfassung"])
+            if q_low not in " ".join(hay_parts).lower():
+                continue
+        filtered.append(p)
+
+    result = {
+        "area": "gehirn",
+        "updated_at": _now_iso(),
+        "source": source,
+        "prinzip": "Zeiger + Zeitstrahl statt Kopien",
+        "live_schalter": live_schalter,
+        "counts": {
+            "total": len(all_projects),
+            "filtered": len(filtered),
+            "anchors_total": anchors_total,
+            "timeline_total": timeline_total,
+            "by_status": by_status,
+            "by_typ": by_typ,
+        },
+        "facets": {
+            "statuses": list(GEHIRN_VALID_STATUSES),
+            "typen": list(GEHIRN_VALID_TYPEN),
+            "kategorien": sorted(kategorien_set),
+        },
+        "projekte": filtered,
+    }
+    _cache_set(cache_key, result)
+    return result
+
+
+async def add_gehirn_timeline_entry(
+    db: Optional[AsyncSession],
+    *,
+    projekt_id: str,
+    typ: str,
+    titel: str,
+    zusammenfassung: str = "",
+    quelle: str = "",
+    datum: Optional[str] = None,
+    author_modell: str = "safak",
+) -> dict[str, Any]:
+    """Append a validated timeline milestone to a project in Postgres or fallback store."""
+    pid_in = (projekt_id or "").strip()
+    typ_clean = (typ or "").strip().upper()
+    titel_clean = (titel or "").strip()
+    zusammenfassung_clean = (zusammenfassung or "").strip()
+    quelle_clean = (quelle or "").strip() or "quickly:/m/gehirn"
+    author_clean = (author_modell or "safak").strip()[:64]
+    datum_clean = (datum or "").strip() or _berlin_today().isoformat()
+
+    if typ_clean not in GEHIRN_VALID_TYPEN:
+        raise ValueError(f"Ungültiger Typ '{typ}'. Erlaubt: {', '.join(GEHIRN_VALID_TYPEN)}")
+    if len(titel_clean) < 2:
+        raise ValueError("Titel muss mindestens 2 Zeichen lang sein.")
+    try:
+        datum_date = date.fromisoformat(datum_clean)
+    except ValueError as exc:
+        raise ValueError("Datum muss im Format YYYY-MM-DD sein.") from exc
+
+    combined_text = f"{titel_clean}\n{zusammenfassung_clean}\n{quelle_clean}"
+    if _contains_secret(combined_text):
+        raise ValueError("Potenzielles Secret erkannt — Eintrag wurde blockiert.")
+
+    all_projects, _source = await _load_all_gehirn_projects(db)
+    target = next((p for p in all_projects if p["id"].lower() == pid_in.lower()), None)
+    if target is None:
+        num_str = pid_in.lstrip("#")
+        if num_str.isdigit():
+            target = next((p for p in all_projects if p["nr"] == int(num_str)), None)
+    if target is None:
+        raise LookupError(f"Projekt '{projekt_id}' nicht gefunden.")
+
+    canonical_pid = target["id"]
+    entry = {
+        "id": None,
+        "datum": datum_date.isoformat(),
+        "typ": typ_clean,
+        "titel": titel_clean,
+        "zusammenfassung": zusammenfassung_clean,
+        "quelle": quelle_clean,
+        "author_modell": author_clean,
+    }
+
+    persisted_to = "memory_fallback"
+    if db is not None:
+        async with _get_db_lock(db):
+            try:
+                async with db.begin_nested():
+                    # Ensure parent project exists in Postgres if the table is freshly created
+                    await db.execute(
+                        text(
+                            """
+                            INSERT INTO cockpit.gehirn_projekte
+                                (id, nr, name, kategorie, status, kurzstand, owner_modell, daten_anker)
+                            VALUES
+                                (:id, :nr, :name, :kategorie, :status, :kurzstand, :owner_modell, CAST(:daten_anker AS jsonb))
+                            ON CONFLICT (id) DO NOTHING
+                            """
+                        ),
+                        {
+                            "id": target["id"],
+                            "nr": target["nr"],
+                            "name": target["name"],
+                            "kategorie": target["kategorie"],
+                            "status": target["status"],
+                            "kurzstand": target["kurzstand"],
+                            "owner_modell": target["owner_modell"],
+                            "daten_anker": json.dumps(target["daten_anker"], ensure_ascii=False),
+                        },
+                    )
+                    ins = await db.execute(
+                        text(
+                            """
+                            INSERT INTO cockpit.gehirn_timeline
+                                (projekt_id, datum, typ, titel, zusammenfassung, quelle, author_modell)
+                            VALUES
+                                (:projekt_id, :datum, :typ, :titel, :zusammenfassung, :quelle, :author_modell)
+                            RETURNING id
+                            """
+                        ),
+                        {
+                            "projekt_id": canonical_pid,
+                            "datum": datum_date,
+                            "typ": typ_clean,
+                            "titel": titel_clean,
+                            "zusammenfassung": zusammenfassung_clean,
+                            "quelle": quelle_clean,
+                            "author_modell": author_clean,
+                        },
+                    )
+                    new_id = ins.scalar_one_or_none()
+                    entry["id"] = new_id
+                await db.commit()
+                persisted_to = "postgres"
+            except Exception:
+                # Fallback cleanly when Postgres `cockpit.gehirn_*` tables aren't present (e.g. SQLite tests)
+                persisted_to = "memory_fallback"
+
+    if persisted_to != "postgres":
+        entry["id"] = int(time.time() * 1000) % 1_000_000_000
+        _gehirn_runtime_timeline.setdefault(canonical_pid, []).append(entry)
+
+    _invalidate_gehirn_cache()
+    return {
+        "ok": True,
+        "persisted_to": persisted_to,
+        "projekt_id": canonical_pid,
+        "entry": entry,
+    }
