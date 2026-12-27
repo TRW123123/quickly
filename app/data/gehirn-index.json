@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-27T13:15:00+01:00",
+  "updated_at": "2026-12-27T13:26:57.672Z",
   "prinzip": "Zeiger + Zeitstrahl statt Kopien",
   "source_of_truth": "C:/Users/User/Projects/system/gehirn-index.json",
   "remote_mirror": "TRW123123/safak-gehirn (main)",
@@ -564,6 +564,13 @@
           "titel": "0-€-Hosting-Zweischienen-Check für 10-Apps-Swarm",
           "zusammenfassung": "8 Apps auf Cloudflare Pages (Custom Domains + Client-Side Compute), 2 Apps auf Antigravity Cloud Run (Python pikepdf / Zero-Domain Viral).",
           "quelle": "Claude/sessions/ANTIGRAVITY-10-APPS-2026-12-27/00-TOP-10-IDEALE-APPS-MASTERPLAN.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "DECISION",
+          "titel": "Grokbot Welle A+B komplett: Credits & Rabatte beantragt/aktiv",
+          "zusammenfassung": "Grokbot Welle A+B komplett: Apple 15% + Cloudflare () + fal.ai (+) + Cartesia Scale beantragt; Play 15% + Google Startups + Google Dev Credits aktiv!",
+          "quelle": "agent-log-2026-12-27.md"
         }
       ]
     },
@@ -1189,7 +1196,7 @@
       "name": "LinkedIn Safak (EN · safak-en)",
       "kategorie": "LinkedIn & B2B Pipeline",
       "status": "AKTIV",
-      "kurzstand": "Genehmigte Ausnahme (LinkedIn Audit + Astra). Kompletter Reset am 27.12.: Supabase-Migration LIVE, 16/16 Welle-1-Posts (Latin Square A/B, ab 11.01.) Humanizer-EN PASS. Token aktiv bis 10.02.2027. Offen: 60s-Walkthrough-Video (entblockt Joe Leen & v2-C).",
+      "kurzstand": "Go-Live Freeze 27.12.: 16/16 Welle-1-Posts (G7 PASS, 0 Warn) ab 11.01.2027 in claw.linkedin_slots scheduled, linkedin-daily Mo-Do 14:00 aktiv, 0 Posts am 27.12., v2-C bis 60s-Video gesperrt.",
       "owner_modell": "Codex (Astra) + Claude",
       "daten_anker": [
         {
@@ -1258,6 +1265,13 @@
           "titel": "Tiefen-Audit, Astra-Zweitmeinung, Supabase-Migration & 16/16 Welle-1-Posts PASS",
           "zusammenfassung": "6 neue claw.linkedin_*-Tabellen live, crm.outreach_attempts um source_category/source_post_id erweitert, 16 EN-Posts (LI-EN-2027-001..016) Humanizer-EN PASS, 15/15 Tests grün, v2-C bis 60s-Video gesperrt.",
           "quelle": "st-beratung/linkedin/system/VERLAUF.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "RELEASE",
+          "titel": "32/32 Welle-1-Posts (G7 PASS) ab 11.01.2027 eingeplant + Attribution-DB live",
+          "zusammenfassung": "16/16 Safak EN Posts wiki-review G7 PASS (2 Schaerfungen), batch-gate 0 Errors/0 Warnings, approved_sha256 frozen, claw.linkedin_slots scheduled (due_now=0 ab 2027-01-11), linkedin-daily Mo-Do 14:00 aktiv, v2-C weiter blockiert.",
+          "quelle": "st-beratung/linkedin/system/VERLAUF.md"
         }
       ]
     },
@@ -1267,7 +1281,7 @@
       "name": "LinkedIn Meltem (DE · meltem-de)",
       "kategorie": "LinkedIn & B2B Pipeline",
       "status": "AKTIV",
-      "kurzstand": "Genehmigte Ausnahme (LinkedIn Audit + Astra). 155 historische Posts, Okt-Peak 20.795 Impr. (Median 450). Am 27.12. 16/16 Welle-1-Posts (LI-DE-2027-001..016, 0 % Wir) Humanizer-DE PASS (88–100/80). Token lokal & Cloud-Vault frisch bis 24.02.2027.",
+      "kurzstand": "Go-Live Freeze 27.12.: 16/16 Welle-1-Posts (G7 PASS, 0% wir, 88-100/80) ab 11.01.2027 scheduled, linkedin-meltem Mo-Do 07:30 + weekly Sa 20:00 aktiv, Max Ritter ignoriert, 0 Posts/DMs am 27.12.",
       "owner_modell": "Codex (Astra) + Claude",
       "daten_anker": [
         {
@@ -1315,6 +1329,13 @@
           "typ": "SWARM",
           "titel": "Tiefen-Audit, Cloud-Token-Sync & 16/16 Welle-1-Posts PASS",
           "zusammenfassung": "16 DE-Posts (Latin Square 4×4 A/B/C/D, 0 % wir/uns, Scores 88–100/80) in claw.linkedin_slots eingespielt; Cloud-Secret frisch bis 24.02.2027; DM-Kette repariert (Inbox vor Cold-DM, Arm B gestrichen).",
+          "quelle": "st-beratung/linkedin/system/VERLAUF.md"
+        },
+        {
+          "datum": "2026-12-27",
+          "typ": "RELEASE",
+          "titel": "32/32 Welle-1-Posts (G7 PASS) ab 11.01.2027 eingeplant + Attribution-DB live",
+          "zusammenfassung": "16/16 Meltem DE Posts wiki-review G7 PASS (4 Schaerfungen, 0% wir), batch-gate 0 Errors/0 Warnings (Scores 88-100/80), approved_sha256 frozen, claw.linkedin_slots scheduled (due_now=0 ab 2027-01-11), linkedin-meltem Mo-Do 07:30 + weekly Sa 20:00 aktiv, Max Ritter ignoriert.",
           "quelle": "st-beratung/linkedin/system/VERLAUF.md"
         }
       ]

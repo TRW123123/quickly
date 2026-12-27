@@ -21,6 +21,7 @@ from app.database import get_db
 from app.services.cockpit_service import (
     CashPeriod,
     CockpitPeriod,
+    GehirnPersistenceError,
     add_gehirn_timeline_entry,
     get_cash_summary_cockpit,
     get_crm_revenue_cockpit,
@@ -175,6 +176,8 @@ async def hub_gehirn_timeline_add(
             quelle=body.quelle,
             author_modell=body.author_modell,
         )
+    except GehirnPersistenceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:

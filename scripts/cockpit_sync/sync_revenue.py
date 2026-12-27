@@ -48,7 +48,7 @@ def parse_angebote_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if r.get(col) is not None:
                 amount = safe_float(r.get(col), 0.0)
                 break
-        amount = amount or 0.0
+        amount = amount if amount is not None else 0.0
         marke = str(r.get("company") or r.get("marke") or r.get("brand") or "angebot").strip()
         doc_type = str(r.get("doc_type") or "angebot").strip().lower()
         out.append(
@@ -83,7 +83,11 @@ def parse_crm_deals_rows(rows: list[dict[str, Any]], *, today: date | None = Non
             continue
         parsed_d = parse_date(r.get("closed_at") or r.get("updated_at") or r.get("created_at"))
         d = parsed_d or ref_today
-        amount = safe_float(r.get("value") or r.get("amount") or r.get("amount_eur"), 0.0) or 0.0
+        amount = 0.0
+        for col in ("value", "amount", "amount_eur"):
+            if r.get(col) is not None:
+                amount = safe_float(r.get(col), 0.0) or 0.0
+                break
         segment = str(r.get("segment") or r.get("pipeline") or "crm_deal").strip()
         source = "kikarte" if "karte" in segment.lower() else "sonstige"
         norm_status = _normalize_status(r.get("status") or r.get("stage"), default="open")
@@ -119,14 +123,22 @@ def parse_profilfoto_orders_rows(rows: list[dict[str, Any]]) -> list[dict[str, A
         if not ext_id:
             continue
         d = parse_date(r.get("paid_at") or r.get("created_at")) or date.today()
-        # Handle cents vs euros cleanly
-        amount_eur = safe_float(r.get("amount_eur"))
-        if amount_eur is None:
-            cents = safe_float(r.get("amount_cents") or r.get("amount"))
-            if cents is not None:
-                amount_eur = cents / 100.0 if cents > 200 else cents
-            else:
-                amount_eur = 0.0
+        # Q-05: Strict unit-based conversion (never use magic `> 200` heuristics!)
+        # - `amount_eur`: already in EUR (e.g. 299 -> 299.00)
+        # - `amount_cents`: always in cents (e.g. 199 -> 1.99, 200 -> 2.00, 990 -> 9.90, -199 -> -1.99)
+        # - `amount`: treated as EUR unless explicit unit column says cents
+        amount_eur: float
+        if r.get("amount_eur") is not None:
+            amount_eur = safe_float(r.get("amount_eur"), 0.0) or 0.0
+        elif r.get("amount_cents") is not None:
+            cents_val = safe_float(r.get("amount_cents"), 0.0) or 0.0
+            amount_eur = cents_val / 100.0
+        elif r.get("amount") is not None:
+            raw_amount = safe_float(r.get("amount"), 0.0) or 0.0
+            unit = str(r.get("amount_unit") or "").strip().lower()
+            amount_eur = raw_amount / 100.0 if unit in ("cent", "cents", "eur_cents") else raw_amount
+        else:
+            amount_eur = 0.0
         out.append(
             {
                 "source": "profilfoto_v2",
@@ -187,6 +199,10 @@ def collect_revenue(config: SyncConfig) -> SyncResult:
             severity="medium",
         )
     else:
+        parsed_angebote: list[dict[str, Any]] = []
+        paid_rechnung_deal_ids: set[str] = set()
+        paid_rechnung_ids: set[str] = set()
+
         ang_rows, err = nb.fetch_table("angebote", schema="claw", limit=2000)
         if err or ang_rows is None:
             res.add_gap(
@@ -196,7 +212,15 @@ def collect_revenue(config: SyncConfig) -> SyncResult:
                 severity="high",
             )
         else:
-            _add(parse_angebote_rows(ang_rows))
+            parsed_angebote = parse_angebote_rows(ang_rows)
+            for ev in parsed_angebote:
+                meta = ev.get("metadata") if isinstance(ev.get("metadata"), dict) else {}
+                if ev.get("status") == "paid" and meta.get("doc_type") == "rechnung":
+                    raw_aid = ev["external_id"].removeprefix("angebot:")
+                    paid_rechnung_ids.add(raw_aid)
+                    if meta.get("deal_id") is not None:
+                        paid_rechnung_deal_ids.add(str(meta["deal_id"]))
+            _add(parsed_angebote)
             res.counts["angebote_rows"] = len(ang_rows)
 
         deal_rows, err = nb.fetch_table("deals", schema="crm", limit=2000)
@@ -208,8 +232,19 @@ def collect_revenue(config: SyncConfig) -> SyncResult:
                 severity="medium",
             )
         else:
-            _add(parse_crm_deals_rows(deal_rows))
+            parsed_deals = parse_crm_deals_rows(deal_rows)
+            deduped_deals = 0
+            for ev in parsed_deals:
+                meta = ev.setdefault("metadata", {})
+                deal_id = ev["external_id"].removeprefix("crm_deal:")
+                offer_id = str(meta.get("offer_id")) if meta.get("offer_id") is not None else ""
+                if deal_id in paid_rechnung_deal_ids or (offer_id and offer_id in paid_rechnung_ids):
+                    # Q-01: Mark deal as superseded by its paid invoice so paid_eur is never double-counted
+                    meta["superseded_by_angebot"] = True
+                    deduped_deals += 1
+            _add(parsed_deals)
             res.counts["crm_deals_rows"] = len(deal_rows)
+            res.counts["crm_deals_superseded_by_rechnung"] = deduped_deals
 
         app_rows, err = nb.fetch_table("app_downloads_daily", schema="public", limit=5000)
         if err or app_rows is None:

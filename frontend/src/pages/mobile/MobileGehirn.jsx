@@ -206,7 +206,7 @@ function ProjectDetailView({ projekt, onBack, onTimelineAdded }) {
     setSubmitError('');
     setSubmitSuccess('');
     try {
-      await addGehirnTimelineEntry({
+      const res = await addGehirnTimelineEntry({
         projekt_id: projekt.id,
         datum,
         typ,
@@ -215,6 +215,11 @@ function ProjectDetailView({ projekt, onBack, onTimelineAdded }) {
         quelle: quelle.trim() || 'quickly:/m/gehirn',
         author_modell: 'safak',
       });
+      if (!res || res.ok !== true || res.persisted_to !== 'postgres') {
+        throw new Error(
+          'Meilenstein wurde nicht dauerhaft in Postgres gespeichert. Bitte erneut versuchen.'
+        );
+      }
       setTitel('');
       setZusammenfassung('');
       setQuelle('');

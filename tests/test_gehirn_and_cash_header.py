@@ -19,6 +19,7 @@ from scripts.cockpit_sync.sync_revenue import (
     collect_revenue,
     parse_angebote_rows,
     parse_crm_deals_rows,
+    parse_profilfoto_orders_rows,
 )
 
 USER = SimpleNamespace(id=1, username="safak", role="admin")
@@ -347,3 +348,191 @@ def test_sync_revenue_bugfixes_amount_net_zombies_and_rls_zero(monkeypatch):
     )
     res = collect_revenue(cfg)
     assert any(g.metric == "profilfoto_v2_orders_rls_zero" for g in res.gaps)
+
+
+# ── 4. Regression Tests for Brutal-Audit Q-01, Q-02, Q-03, Q-05, Q-19 ───────
+
+
+def test_q05_parse_profilfoto_orders_strict_unit_conversion():
+    rows = parse_profilfoto_orders_rows(
+        [
+            {"id": "c1", "amount_cents": 199, "status": "paid", "created_at": "2026-12-27"},
+            {"id": "c2", "amount_cents": 200, "status": "paid", "created_at": "2026-12-27"},
+            {"id": "c3", "amount_cents": 990, "status": "paid", "created_at": "2026-12-27"},
+            {"id": "c4", "amount_cents": 0, "status": "paid", "created_at": "2026-12-27"},
+            {"id": "c5", "amount_cents": -199, "status": "refunded", "created_at": "2026-12-27"},
+            {"id": "e1", "amount_eur": 299, "status": "paid", "created_at": "2026-12-27"},
+            {"id": "e2", "amount": 299, "status": "paid", "created_at": "2026-12-27"},
+            {"id": "e3", "amount": 2990, "amount_unit": "cents", "status": "paid", "created_at": "2026-12-27"},
+        ]
+    )
+    by_id = {r["external_id"]: r["amount_eur"] for r in rows}
+    assert by_id["pf_order:c1"] == pytest.approx(1.99, abs=0.001)
+    assert by_id["pf_order:c2"] == pytest.approx(2.00, abs=0.001)
+    assert by_id["pf_order:c3"] == pytest.approx(9.90, abs=0.001)
+    assert by_id["pf_order:c4"] == pytest.approx(0.00, abs=0.001)
+    assert by_id["pf_order:c5"] == pytest.approx(-1.99, abs=0.001)
+    assert by_id["pf_order:e1"] == pytest.approx(299.00, abs=0.001)
+    assert by_id["pf_order:e2"] == pytest.approx(299.00, abs=0.001)
+    assert by_id["pf_order:e3"] == pytest.approx(29.90, abs=0.001)
+
+
+@pytest.mark.asyncio
+async def test_q01_cash_summary_deduplicates_rechnung_and_linked_crm_deal(monkeypatch, session):
+    _patch_httpx(monkeypatch, _mock_cash_handler(empty_pf_orders=False))
+
+    # Simulate cockpit.revenue_events ALSO containing the same paid Rechnung (rech-1, 600 EUR)
+    # AND a linked won CRM deal (deal-1, offer_id='rech-1', 600 EUR)
+    # AND the same profilfoto orders (o1 29 EUR, o2 4.99 EUR).
+    fake_rev_rows = [
+        {
+            "source": "angebot",
+            "product": "rechnung_ki",
+            "day": FIXED_TODAY - timedelta(days=1),
+            "amount_eur": 600.0,
+            "quantity": 1,
+            "status": "paid",
+            "external_id": "angebot:rech-1",
+            "metadata": {"doc_type": "rechnung", "number": "DE 2026-0099"},
+        },
+        {
+            "source": "sonstige",
+            "product": "Monatsbetreuung",
+            "day": FIXED_TODAY - timedelta(days=1),
+            "amount_eur": 600.0,
+            "quantity": 1,
+            "status": "paid",
+            "external_id": "crm_deal:deal-1",
+            "metadata": {"offer_id": "rech-1", "is_zombie": False},
+        },
+        {
+            "source": "profilfoto_v2",
+            "product": "Pro",
+            "day": FIXED_TODAY,
+            "amount_eur": 29.0,
+            "quantity": 1,
+            "status": "paid",
+            "external_id": "pf_order:o1",
+            "metadata": {},
+        },
+    ]
+
+    async def _fake_query(db, sql, params=None):
+        if "cockpit.revenue_events" in sql:
+            return fake_rev_rows
+        return None
+
+    monkeypatch.setattr(svc, "_query_cockpit_table", _fake_query)
+    client = _make_client(session)
+
+    resp = client.get("/api/mobile/hub/cash-summary", params={"period": "14d"})
+    assert resp.status_code == 200
+    body = resp.json()
+    metrics = {m["key"]: m["value"] for m in body["metrics"]}
+    # MUST be 29.00 + 4.99 + 600.00 = 633.99 (NOT 1233.99 and NOT 1833.99!)
+    assert metrics["paid_revenue_eur"] == pytest.approx(633.99, abs=0.01)
+    assert body["meta"]["paid_dedup_skipped"] == 3
+
+
+@pytest.mark.asyncio
+async def test_q02_gehirn_timeline_returns_503_on_postgres_error_no_ram_fallback(monkeypatch, session):
+    # Simulate Postgres dialect where memory fallback MUST be forbidden
+    monkeypatch.setattr(svc, "_is_gehirn_memory_fallback_allowed", lambda db: False)
+
+    class _FailingPostgresSession:
+        def __init__(self):
+            self.info = {}
+
+        def get_bind(self):
+            return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+        async def execute(self, *args, **kwargs):
+            raise RuntimeError("simulated postgres connection refused")
+
+        async def commit(self):
+            pass
+
+        async def rollback(self):
+            pass
+
+    app.dependency_overrides[get_current_user] = lambda: USER
+
+    async def _override_failing_db():
+        yield _FailingPostgresSession()
+
+    app.dependency_overrides[get_db] = _override_failing_db
+
+    # Ensure GET still reads seed JSON even when query returns None
+    async def _fake_query(db, sql, params=None):
+        return None
+
+    monkeypatch.setattr(svc, "_query_cockpit_table", _fake_query)
+    client = TestClient(app)
+
+    resp = client.post(
+        "/api/mobile/hub/gehirn/timeline",
+        json={
+            "projekt_id": "P099",
+            "datum": "2026-12-27",
+            "typ": "DECISION",
+            "titel": "Darf nicht im RAM landen",
+        },
+    )
+    assert resp.status_code == 503
+    assert "Datenbank" in resp.json()["detail"]
+
+    # Confirm nothing leaked into runtime RAM fallback store
+    assert svc._gehirn_runtime_timeline == {}
+
+
+@pytest.mark.asyncio
+async def test_q03_and_q19_gehirn_merges_single_pg_row_with_all_31_seed_projects(monkeypatch, session):
+    async def _fake_query(db, sql, params=None):
+        if "FROM cockpit.gehirn_projekte" in sql:
+            return [
+                {
+                    "id": "P099",
+                    "nr": 99,
+                    "name": "LinkedIn Safak (EN · safak-en)",
+                    "kategorie": "LinkedIn & B2B Pipeline",
+                    "status": "AKTIV",
+                    "kurzstand": "Postgres Override Stand",
+                    "owner_modell": "Codex (Astra) + Claude",
+                    "daten_anker": [],
+                }
+            ]
+        if "FROM cockpit.gehirn_timeline" in sql:
+            return [
+                {
+                    "id": 42,
+                    "projekt_id": "P099",
+                    "datum": FIXED_TODAY,
+                    "typ": "DECISION",
+                    "titel": "Neuer Postgres Meilenstein",
+                    "zusammenfassung": "Bleibt neben historischen JSON-Einträgen sichtbar.",
+                    "quelle": "pg-test",
+                    "author_modell": "safak",
+                }
+            ]
+        return None
+
+    monkeypatch.setattr(svc, "_query_cockpit_table", _fake_query)
+    client = _make_client(session)
+
+    resp = client.get("/api/mobile/hub/gehirn")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["source"] == "postgres_merged"
+    # All 31 projects MUST stay visible even though Postgres only has 1 row!
+    assert body["counts"]["total"] == 31
+    # Historical 72 entries + 1 new Postgres entry = 73!
+    assert body["counts"]["timeline_total"] >= 73
+
+    p99 = next(p for p in body["projekte"] if p["id"] == "P099")
+    assert p99["kurzstand"] == "Postgres Override Stand"
+    # Seed daten_anker preserved when Postgres row had []
+    assert len(p99["daten_anker"]) > 0
+    titles = [t["titel"] for t in p99["timeline"]]
+    assert "Neuer Postgres Meilenstein" in titles
+    # Historical JSON timeline entries for P099 MUST still be present!
+    assert len(p99["timeline"]) >= 5

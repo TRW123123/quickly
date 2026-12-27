@@ -2426,6 +2426,8 @@ async def get_crm_revenue_cockpit(
     angebote_count = 0
     angebote_eur = 0.0
     series_map: dict[str, dict[str, float]] = {}
+    paid_rechnung_ids: set[str] = set()
+    paid_rechnung_deal_ids: set[str] = set()
 
     for a in angebote_list:
         marke = str(a.get("company") or a.get("marke") or "ki").strip().lower()
@@ -2436,6 +2438,13 @@ async def get_crm_revenue_cockpit(
             if a.get(col) is not None:
                 amt = _safe_float(a.get(col))
                 break
+        doc_type = str(a.get("doc_type") or "angebot").strip().lower()
+        st_a = str(a.get("status") or "").strip().lower()
+        if doc_type == "rechnung" and st_a in ("paid", "bezahlt", "succeeded", "completed"):
+            if a.get("id") is not None:
+                paid_rechnung_ids.add(str(a.get("id")))
+            if a.get("deal_id") is not None:
+                paid_rechnung_deal_ids.add(str(a.get("deal_id")))
         angebote_count += 1
         angebote_eur += amt
         b = _seg_bucket(f"angebote_{marke}")
@@ -2452,6 +2461,7 @@ async def get_crm_revenue_cockpit(
     won_deals_count = 0
     won_deals_eur = 0.0
     deals_with_offer = 0
+    counted_won_deal_ids: set[str] = set()
 
     for d_row in deals_list:
         acc = d_row.get("account") or {}
@@ -2462,10 +2472,17 @@ async def get_crm_revenue_cockpit(
             continue
         val = _safe_float(d_row.get("value"))
         st = str(d_row.get("status") or "open").lower()
-        if d_row.get("offer_id"):
+        deal_id = str(d_row.get("id") or "")
+        offer_id = str(d_row.get("offer_id") or "")
+        if offer_id:
             deals_with_offer += 1
         b = _seg_bucket(seg_name)
         if st == "won":
+            # Q-01: Do not double-count a won deal if its paid invoice already exists in claw.angebote
+            if deal_id in paid_rechnung_deal_ids or (offer_id and offer_id in paid_rechnung_ids):
+                continue
+            if deal_id:
+                counted_won_deal_ids.add(deal_id)
             won_deals_count += 1
             won_deals_eur += val
             b["paid_count"] += 1
@@ -2484,16 +2501,35 @@ async def get_crm_revenue_cockpit(
     # Revenue events from `cockpit.revenue_events` or `profilfoto-v2`
     paid_count = won_deals_count
     paid_eur = won_deals_eur
+    counted_rev_ext_ids: set[str] = set()
 
     if cockpit_rev:
         for ev in cockpit_rev:
-            prod = str(ev.get("product") or ev.get("source") or "sonstige").lower()
+            src = str(ev.get("source") or "").lower()
+            ext = str(ev.get("external_id") or "")
+            meta = ev.get("metadata") if isinstance(ev.get("metadata"), dict) else {}
+            prod = str(ev.get("product") or src or "sonstige").lower()
             if seg_f != "all" and prod != seg_f:
                 continue
+            # Q-01: Deduplicate crm_deal:* against live won deals & paid invoices
+            if ext and ext in counted_rev_ext_ids:
+                continue
+            if ext.startswith("crm_deal:"):
+                raw_did = ext.removeprefix("crm_deal:")
+                if (
+                    meta.get("is_zombie")
+                    or meta.get("superseded_by_angebot")
+                    or raw_did in counted_won_deal_ids
+                    or raw_did in paid_rechnung_deal_ids
+                    or (meta.get("offer_id") is not None and str(meta.get("offer_id")) in paid_rechnung_ids)
+                ):
+                    continue
             amt = _safe_float(ev.get("amount_eur"))
             st = str(ev.get("status") or "").lower()
             d = _iso_date_only(ev.get("day"))
             if st == "paid":
+                if ext:
+                    counted_rev_ext_ids.add(ext)
                 paid_count += 1
                 paid_eur += amt
                 b = _seg_bucket(prod)
@@ -3157,7 +3193,7 @@ async def get_cash_summary_cockpit(
                     client,
                     "CRM",
                     "deals",
-                    {"select": "id,value,status,created_at,updated_at", "limit": "500"},
+                    {"select": "id,value,status,offer_id,created_at,updated_at", "limit": "500"},
                     schema="crm",
                 ),
                 _sb_rpc(
@@ -3218,20 +3254,29 @@ async def get_cash_summary_cockpit(
             )
         )
 
-    # 1. € bezahlt & 2. Checkouts gestartet
+    # 1. € bezahlt & 2. Checkouts gestartet (Q-01: canonical single-counting with dedup sets!)
     paid_eur = 0.0
     paid_count = 0
+    paid_dedup_skipped = 0
     checkouts_started = 0
     pf_paid_eur = 0.0
     pf_29_plus_count = 0
     app_revenue_eur = 0.0
     has_d1_kasse = False
     has_termin_d1 = False
+    counted_paid_ext_ids: set[str] = set()
+    paid_rechnung_ids: set[str] = set()
+    paid_rechnung_numbers: set[str] = set()
+    linked_paid_deal_ids: set[str] = set()
 
+    # 1a. Live profilfoto-v2 orders (authoritative when available in period)
     pf_orders_period = [o for o in pf_orders if _in_range(o.get("created_at"))]
     if pf_orders_period:
         checkouts_started += len(pf_orders_period)
         for o in pf_orders_period:
+            oid = str(o.get("id") or "")
+            if oid:
+                counted_paid_ext_ids.add(f"pf_order:{oid}")
             st = str(o.get("status") or "").lower()
             if st in ("paid", "bezahlt", "succeeded", "completed"):
                 eur = _safe_float(o.get("amount_cents")) / 100.0
@@ -3241,7 +3286,69 @@ async def get_cash_summary_cockpit(
                 if eur >= 28.5:
                     pf_29_plus_count += 1
 
+    # 1b. Live claw.angebote (authoritative for paid Rechnungen & sent Angebote in period)
+    rechnungen_paid_eur = 0.0
+    angebote_sent_count = 0
+    angebote_sent_eur = 0.0
+    for a in angebote_rows:
+        aid = str(a.get("id") or a.get("number") or "").strip()
+        doc_type = str(a.get("doc_type") or "angebot").strip().lower()
+        st = str(a.get("status") or "").strip().lower()
+        number = str(a.get("number") or "").strip()
+        deal_id = str(a.get("deal_id") or "").strip()
+        # Collect ALL paid invoice cross-references (even if created earlier) to prevent deal triple-count
+        if doc_type == "rechnung" and st in ("paid", "bezahlt", "succeeded", "completed", "won"):
+            if aid:
+                paid_rechnung_ids.add(aid)
+            if number:
+                paid_rechnung_numbers.add(number)
+            if deal_id:
+                linked_paid_deal_ids.add(deal_id)
+        if not _in_range(a.get("created_at")):
+            continue
+        amt = 0.0
+        for col in ("amount_net", "netto_eur", "summe_netto", "amount_eur"):
+            if a.get(col) is not None:
+                amt = _safe_float(a.get(col))
+                break
+        if doc_type == "rechnung" and st in ("paid", "bezahlt", "succeeded", "completed", "won"):
+            ext_key = f"angebot:{aid}" if aid else ""
+            if ext_key and ext_key in counted_paid_ext_ids:
+                paid_dedup_skipped += 1
+                continue
+            if ext_key:
+                counted_paid_ext_ids.add(ext_key)
+            rechnungen_paid_eur += amt
+            paid_eur += amt
+            paid_count += 1
+        elif doc_type == "angebot":
+            angebote_sent_count += 1
+            angebote_sent_eur += amt
+
+    # Collect live deal->offer links so synced crm_deal:* rows matching a paid Rechnung are skipped
+    for d in deals_rows:
+        d_offer = str(d.get("offer_id") or "").strip()
+        d_id = str(d.get("id") or "").strip()
+        if d_id and d_offer and d_offer in paid_rechnung_ids:
+            linked_paid_deal_ids.add(d_id)
+
+    # 1c. Synced cockpit.revenue_events (strict dedup against live orders, live Rechnungen & linked deals!)
     if cockpit_rev:
+        # First pass: collect invoice metadata links inside cockpit_rev itself (in case live angebote wasn't loaded)
+        for ev in cockpit_rev:
+            src = str(ev.get("source") or "").lower()
+            ext = str(ev.get("external_id") or "")
+            st = str(ev.get("status") or "").lower()
+            meta = ev.get("metadata") if isinstance(ev.get("metadata"), dict) else {}
+            if src == "angebot" and st == "paid" and str(meta.get("doc_type") or "").lower() == "rechnung":
+                raw_aid = ext.removeprefix("angebot:")
+                if raw_aid:
+                    paid_rechnung_ids.add(raw_aid)
+                if meta.get("number"):
+                    paid_rechnung_numbers.add(str(meta["number"]).strip())
+                if meta.get("deal_id") is not None:
+                    linked_paid_deal_ids.add(str(meta["deal_id"]).strip())
+
         for ev in cockpit_rev:
             src = str(ev.get("source") or "").lower()
             ext = str(ev.get("external_id") or "")
@@ -3256,12 +3363,37 @@ async def get_cash_summary_cockpit(
                 has_termin_d1 = True
 
             if src == "profilfoto_v2" and pf_orders_period:
+                if st == "paid" and amt > 0:
+                    paid_dedup_skipped += 1
                 continue  # Already counted live without double-counting
-            if ext.startswith("crm_deal:") and meta.get("is_zombie"):
-                continue  # Never count zombie deals
-            if src == "appstore" and st == "paid":
-                app_revenue_eur += amt
+            if ext and ext in counted_paid_ext_ids:
+                if st == "paid" and amt > 0:
+                    paid_dedup_skipped += 1
+                continue  # Q-01: Already counted from live source (e.g. claw.angebote)
+            if src == "angebot" and meta.get("number") and str(meta["number"]).strip() in paid_rechnung_numbers:
+                if st == "paid" and amt > 0:
+                    paid_dedup_skipped += 1
+                continue  # Q-01: Same invoice number already counted live
+            if ext.startswith("crm_deal:"):
+                raw_deal_id = ext.removeprefix("crm_deal:").strip()
+                offer_ref = str(meta.get("offer_id") or "").strip()
+                if (
+                    meta.get("is_zombie")
+                    or meta.get("superseded_by_angebot")
+                    or (raw_deal_id and raw_deal_id in linked_paid_deal_ids)
+                    or (offer_ref and offer_ref in paid_rechnung_ids)
+                ):
+                    if st == "paid" and amt > 0:
+                        paid_dedup_skipped += 1
+                    continue  # Never count zombie or invoice-superseded deals twice/thrice
+
             if st == "paid" and amt > 0:
+                if ext:
+                    counted_paid_ext_ids.add(ext)
+                if src == "appstore":
+                    app_revenue_eur += amt
+                elif src == "angebot" and str(meta.get("doc_type") or "").lower() == "rechnung":
+                    rechnungen_paid_eur += amt
                 paid_eur += amt
                 paid_count += 1
                 if src == "profilfoto_v2":
@@ -3269,28 +3401,6 @@ async def get_cash_summary_cockpit(
                     checkouts_started += 1
                     if amt >= 28.5:
                         pf_29_plus_count += 1
-
-    # Also count paid Rechnungen in claw.angebote within period
-    rechnungen_paid_eur = 0.0
-    angebote_sent_count = 0
-    angebote_sent_eur = 0.0
-    for a in angebote_rows:
-        if not _in_range(a.get("created_at")):
-            continue
-        doc_type = str(a.get("doc_type") or "angebot").strip().lower()
-        st = str(a.get("status") or "").strip().lower()
-        amt = 0.0
-        for col in ("amount_net", "netto_eur", "summe_netto", "amount_eur"):
-            if a.get(col) is not None:
-                amt = _safe_float(a.get(col))
-                break
-        if doc_type == "rechnung" and st in ("paid", "bezahlt", "won"):
-            rechnungen_paid_eur += amt
-            paid_eur += amt
-            paid_count += 1
-        elif doc_type == "angebot":
-            angebote_sent_count += 1
-            angebote_sent_eur += amt
 
     # Zombie deals awareness (explicitly excluded from Cash Header!)
     zombie_deals_count = sum(1 for d in deals_rows if _is_deal_zombie(d, today))
@@ -3451,6 +3561,7 @@ async def get_cash_summary_cockpit(
         "spuren": spuren,
         "meta": {
             "zombie_deals_excluded": zombie_deals_count,
+            "paid_dedup_skipped": paid_dedup_skipped,
             "pf_orders_connected": pf_orders_ok,
             "pf_orders_rows": len(pf_orders),
         },
@@ -3472,8 +3583,26 @@ _GEHIRN_SECRET_PATTERNS = (
     re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
 )
 
-# Runtime fallback store when Postgres `cockpit.gehirn_timeline` is unavailable (e.g. SQLite tests)
+# Runtime fallback store ONLY for SQLite/unit tests when Postgres `cockpit.gehirn_timeline` cannot exist
 _gehirn_runtime_timeline: dict[str, list[dict[str, Any]]] = {}
+
+
+class GehirnPersistenceError(RuntimeError):
+    """Raised when persisting a 1-Gehirn timeline entry to Postgres fails (Q-02)."""
+
+
+def _is_gehirn_memory_fallback_allowed(db: Optional[AsyncSession]) -> bool:
+    """Allow RAM fallback ONLY for unit tests (SQLite / db=None / explicit env override)."""
+    if os.getenv("GEHIRN_ALLOW_MEMORY_FALLBACK") == "1":
+        return True
+    if db is None:
+        return True
+    try:
+        bind = db.get_bind()
+        dialect_name = getattr(getattr(bind, "dialect", None), "name", "")
+        return dialect_name == "sqlite"
+    except Exception:
+        return False
 
 
 def clear_gehirn_runtime_store() -> None:
@@ -3599,10 +3728,38 @@ def _normalize_gehirn_project(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _merge_gehirn_timelines(*sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Merge timeline entries across seed JSON, Postgres, and test RAM store without duplicates."""
+    merged: list[dict[str, Any]] = []
+    index_by_sig: dict[tuple[str, str, str, str], int] = {}
+    for entries in sources:
+        for t in entries:
+            if not isinstance(t, dict):
+                continue
+            d_str = _iso_date_only(t.get("datum")) or str(t.get("datum") or "")
+            typ_str = str(t.get("typ") or "MD").upper()
+            titel_str = str(t.get("titel") or "").strip().lower()
+            quelle_str = str(t.get("quelle") or "").strip().lower()
+            sig = (d_str, typ_str, titel_str, quelle_str)
+            if sig in index_by_sig:
+                existing = merged[index_by_sig[sig]]
+                # Prefer entries with a real DB id over seed entries without id
+                if existing.get("id") is None and t.get("id") is not None:
+                    merged[index_by_sig[sig]] = t
+                continue
+            index_by_sig[sig] = len(merged)
+            merged.append(t)
+    return merged
+
+
 async def _load_all_gehirn_projects(
     db: Optional[AsyncSession],
 ) -> tuple[list[dict[str, Any]], str]:
-    """Load projects from Postgres `cockpit.gehirn_*`, falling back to `gehirn-index.json`."""
+    """Load projects by ALWAYS merging Postgres `cockpit.gehirn_*` onto `gehirn-index.json` (Q-03).
+
+    Guarantees that adding a single row to Postgres NEVER hides the remaining 30 JSON projects
+    or discards existing historical JSON timeline entries.
+    """
     pg_projects = await _query_cockpit_table(
         db,
         """
@@ -3626,29 +3783,52 @@ async def _load_all_gehirn_projects(
             pid = str(row.get("projekt_id") or "")
             tl_by_pid.setdefault(pid, []).append(row)
 
+    seed = _load_json_file_safe(_resolve_gehirn_seed_path())
+    seed_list = [item for item in ((seed or {}).get("projekte") or []) if isinstance(item, dict)]
+    by_id: dict[str, dict[str, Any]] = {}
+    seed_ids: set[str] = set()
+
+    for item in seed_list:
+        pid = str(item.get("id") or "")
+        if not pid:
+            continue
+        seed_ids.add(pid)
+        by_id[pid] = dict(item)
+
+    pg_ids: set[str] = set()
     if pg_projects:
-        projects: list[dict[str, Any]] = []
         for row in pg_projects:
             pid = str(row.get("id") or "")
-            merged_tl = list(tl_by_pid.get(pid, [])) + list(_gehirn_runtime_timeline.get(pid, []))
-            projects.append(_normalize_gehirn_project({**row, "timeline": merged_tl}))
-        return projects, "postgres"
+            if not pid:
+                continue
+            pg_ids.add(pid)
+            base = by_id.get(pid, {})
+            merged_row = {**base, **row}
+            # Keep seed daten_anker if Postgres row has empty list
+            if not merged_row.get("daten_anker") and base.get("daten_anker"):
+                merged_row["daten_anker"] = base["daten_anker"]
+            # Preserve seed timeline so merging adds Postgres entries on top
+            if base.get("timeline"):
+                merged_row["timeline"] = base["timeline"]
+            by_id[pid] = merged_row
 
-    seed = _load_json_file_safe(_resolve_gehirn_seed_path())
-    raw_list = (seed or {}).get("projekte") or []
-    projects = []
-    for item in raw_list:
-        if not isinstance(item, dict):
-            continue
-        pid = str(item.get("id") or "")
-        combined_tl = (
-            list(item.get("timeline") or [])
-            + list(tl_by_pid.get(pid, []))
-            + list(_gehirn_runtime_timeline.get(pid, []))
+    projects: list[dict[str, Any]] = []
+    for pid, item in by_id.items():
+        combined_tl = _merge_gehirn_timelines(
+            list(item.get("timeline") or []),
+            list(tl_by_pid.get(pid, [])),
+            list(_gehirn_runtime_timeline.get(pid, [])),
         )
         projects.append(_normalize_gehirn_project({**item, "timeline": combined_tl}))
+
     projects.sort(key=lambda p: p["nr"])
-    return projects, "seed_json"
+    if pg_ids and seed_ids and seed_ids.issubset(pg_ids):
+        source = "postgres"
+    elif pg_ids:
+        source = "postgres_merged"
+    else:
+        source = "seed_json"
+    return projects, source
 
 
 async def get_gehirn_cockpit(
@@ -3798,12 +3978,74 @@ async def add_gehirn_timeline_entry(
         "author_modell": author_clean,
     }
 
+    allow_memory_fallback = _is_gehirn_memory_fallback_allowed(db)
     persisted_to = "memory_fallback"
-    if db is not None:
+    if db is not None and not allow_memory_fallback:
+        async with _get_db_lock(db):
+            try:
+                # Q-03: Ensure parent project exists in Postgres (and read merge guarantees all 31 stay visible)
+                await db.execute(
+                    text(
+                        """
+                        INSERT INTO cockpit.gehirn_projekte
+                            (id, nr, name, kategorie, status, kurzstand, owner_modell, daten_anker)
+                        VALUES
+                            (:id, :nr, :name, :kategorie, :status, :kurzstand, :owner_modell, CAST(:daten_anker AS jsonb))
+                        ON CONFLICT (id) DO NOTHING
+                        """
+                    ),
+                    {
+                        "id": target["id"],
+                        "nr": target["nr"],
+                        "name": target["name"],
+                        "kategorie": target["kategorie"],
+                        "status": target["status"],
+                        "kurzstand": target["kurzstand"],
+                        "owner_modell": target["owner_modell"],
+                        "daten_anker": json.dumps(target["daten_anker"], ensure_ascii=False),
+                    },
+                )
+                ins = await db.execute(
+                    text(
+                        """
+                        INSERT INTO cockpit.gehirn_timeline
+                            (projekt_id, datum, typ, titel, zusammenfassung, quelle, author_modell)
+                        VALUES
+                            (:projekt_id, :datum, :typ, :titel, :zusammenfassung, :quelle, :author_modell)
+                        RETURNING id
+                        """
+                    ),
+                    {
+                        "projekt_id": canonical_pid,
+                        "datum": datum_date,
+                        "typ": typ_clean,
+                        "titel": titel_clean,
+                        "zusammenfassung": zusammenfassung_clean,
+                        "quelle": quelle_clean,
+                        "author_modell": author_clean,
+                    },
+                )
+                new_id = ins.scalar_one_or_none()
+                entry["id"] = new_id
+                await db.commit()
+                persisted_to = "postgres"
+            except Exception as exc:
+                log.exception(
+                    "Failed to persist gehirn timeline entry for project %s", canonical_pid
+                )
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+                # Q-02: NEVER return fake HTTP 201 + RAM fallback on real DB errors!
+                raise GehirnPersistenceError(
+                    "Meilenstein konnte nicht dauerhaft in der Datenbank gespeichert werden."
+                ) from exc
+    elif db is not None:
+        # Unit-test / SQLite branch: attempt Postgres query only if tables exist, else test store
         async with _get_db_lock(db):
             try:
                 async with db.begin_nested():
-                    # Ensure parent project exists in Postgres if the table is freshly created
                     await db.execute(
                         text(
                             """
@@ -3850,7 +4092,6 @@ async def add_gehirn_timeline_entry(
                 await db.commit()
                 persisted_to = "postgres"
             except Exception:
-                # Fallback cleanly when Postgres `cockpit.gehirn_*` tables aren't present (e.g. SQLite tests)
                 persisted_to = "memory_fallback"
 
     if persisted_to != "postgres":
