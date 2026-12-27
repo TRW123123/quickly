@@ -72,79 +72,88 @@ def run_sync(
     unique_gaps = list(gap_map.values())
 
     written: dict[str, int] = {}
+    errors: list[str] = []
     if not dry_run:
         if not config.pg_dsn:
+            err_msg = "COCKPIT_DATABASE_URL / DATABASE_URL nicht gesetzt — Schreibvorgang fehlgeschlagen"
+            log.error(err_msg)
+            errors.append(err_msg)
             unique_gaps.append(
                 GapRecord(
                     area="system",
                     metric="cockpit_pg_dsn",
-                    reason="COCKPIT_DATABASE_URL / DATABASE_URL nicht gesetzt — Schreibvorgang uebersprungen",
+                    reason=err_msg,
                     action="Postgres-DSN fuer claw-pg setzen oder --dry-run nutzen",
                     severity="high",
                 )
             )
         else:
-            writer = CockpitPostgresWriter(config.pg_dsn)
-            if apply_schema:
-                writer.apply_schema()
-            if only != "gaps":
-                if "retention" in results:
-                    p_cnt, s_cnt = writer.upsert_content_pieces_and_snapshots(
-                        results["retention"].records.get("content_pieces", []),
-                        results["retention"].records.get("content_snapshots", []),
-                    )
-                    written["content_pieces"] = p_cnt
-                    written["content_snapshots"] = s_cnt
-                    ret_gap_metrics = {g.metric for g in results["retention"].gaps}
-                    resolved_ret = [
-                        ("retention", m)
-                        for m in (
-                            "claw_yt_video_stats",
-                            "claw_reel_posts",
-                            "claw_autohaus_reels",
-                            "claw_kiauto_reels",
-                            "claw_kikarte_reels",
-                            "claw_pratik_reels",
-                            "claw_seo_geo_reel_stats",
+            try:
+                writer = CockpitPostgresWriter(config.pg_dsn)
+                if apply_schema:
+                    writer.apply_schema()
+                if only != "gaps":
+                    if "retention" in results:
+                        p_cnt, s_cnt = writer.upsert_content_pieces_and_snapshots(
+                            results["retention"].records.get("content_pieces", []),
+                            results["retention"].records.get("content_snapshots", []),
                         )
-                        if m not in ret_gap_metrics
-                    ]
-                    if resolved_ret:
-                        writer.delete_data_gaps(resolved_ret)
-                if "seo" in results:
-                    written["seo_daily"] = writer.upsert_seo_daily(
-                        results["seo"].records.get("seo_daily", [])
-                    )
-                    written["seo_keywords"] = writer.upsert_seo_keywords(
-                        results["seo"].records.get("seo_keywords", [])
-                    )
-                    written["seo_pages"] = writer.upsert_seo_pages(
-                        results["seo"].records.get("seo_pages", [])
-                    )
-                    seo_gap_metrics = {g.metric for g in results["seo"].gaps}
-                    resolved_seo = [
-                        ("seo", m)
-                        for m in (
-                            "gsc_daily_summary",
-                            "gsc_url_index_status",
-                            "bing_geo_citations",
+                        written["content_pieces"] = p_cnt
+                        written["content_snapshots"] = s_cnt
+                        ret_gap_metrics = {g.metric for g in results["retention"].gaps}
+                        resolved_ret = [
+                            ("retention", m)
+                            for m in (
+                                "claw_yt_video_stats",
+                                "claw_reel_posts",
+                                "claw_autohaus_reels",
+                                "claw_kiauto_reels",
+                                "claw_kikarte_reels",
+                                "claw_pratik_reels",
+                                "claw_seo_geo_reel_stats",
+                            )
+                            if m not in ret_gap_metrics
+                        ]
+                        if resolved_ret:
+                            writer.delete_data_gaps(resolved_ret)
+                    if "seo" in results:
+                        written["seo_daily"] = writer.upsert_seo_daily(
+                            results["seo"].records.get("seo_daily", [])
                         )
-                        if m not in seo_gap_metrics
-                    ]
-                    if resolved_seo:
-                        writer.delete_data_gaps(resolved_seo)
-                if "outreach" in results:
-                    written["outreach_daily"] = writer.upsert_outreach_daily(
-                        results["outreach"].records.get("outreach_daily", [])
-                    )
-                    outreach_gap_metrics = {g.metric for g in results["outreach"].gaps}
-                    if "quickly_pg_outreach" not in outreach_gap_metrics:
-                        writer.delete_data_gaps([("outreach", "quickly_pg_outreach")])
-                if "revenue" in results:
-                    written["revenue_events"] = writer.upsert_revenue_events(
-                        results["revenue"].records.get("revenue_events", [])
-                    )
-            written["data_gaps"] = writer.upsert_data_gaps(unique_gaps)
+                        written["seo_keywords"] = writer.upsert_seo_keywords(
+                            results["seo"].records.get("seo_keywords", [])
+                        )
+                        written["seo_pages"] = writer.upsert_seo_pages(
+                            results["seo"].records.get("seo_pages", [])
+                        )
+                        seo_gap_metrics = {g.metric for g in results["seo"].gaps}
+                        resolved_seo = [
+                            ("seo", m)
+                            for m in (
+                                "gsc_daily_summary",
+                                "gsc_url_index_status",
+                                "bing_geo_citations",
+                            )
+                            if m not in seo_gap_metrics
+                        ]
+                        if resolved_seo:
+                            writer.delete_data_gaps(resolved_seo)
+                    if "outreach" in results:
+                        written["outreach_daily"] = writer.upsert_outreach_daily(
+                            results["outreach"].records.get("outreach_daily", [])
+                        )
+                        outreach_gap_metrics = {g.metric for g in results["outreach"].gaps}
+                        if "quickly_pg_outreach" not in outreach_gap_metrics:
+                            writer.delete_data_gaps([("outreach", "quickly_pg_outreach")])
+                    if "revenue" in results:
+                        written["revenue_events"] = writer.upsert_revenue_events(
+                            results["revenue"].records.get("revenue_events", [])
+                        )
+                written["data_gaps"] = writer.upsert_data_gaps(unique_gaps)
+            except Exception as exc:
+                err_msg = f"Postgres-Schreib-/Verbindungsfehler: {type(exc).__name__}: {exc}"
+                log.exception(err_msg)
+                errors.append(err_msg)
 
     summary = {
         "dry_run": dry_run,
@@ -162,6 +171,7 @@ def run_sync(
             for g in unique_gaps
         ],
         "written": written,
+        "errors": errors,
     }
     return summary
 
@@ -219,7 +229,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if summary["written"]:
             w_parts = ", ".join(f"{k}={v}" for k, v in summary["written"].items())
             print(f"  [written] {w_parts}")
-    return 0
+        if summary.get("errors"):
+            for err in summary["errors"]:
+                print(f"  [ERROR] {err}", file=sys.stderr)
+    return 1 if summary.get("errors") else 0
 
 
 if __name__ == "__main__":

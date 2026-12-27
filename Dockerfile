@@ -35,6 +35,8 @@ COPY app/ ./app/
 COPY smoke_test/ ./smoke_test/
 # maintenance scripts (e.g. encrypt_secret.py for headless credential updates)
 COPY scripts/ ./scripts/
+# cockpit schema SQL required by `sync_all.py --apply-schema`
+COPY sql/ ./sql/
 COPY README.md ./
 # copy anything else the application might need (templates, etc.).
 # the `static` folder is optional; we create an empty directory in the repo

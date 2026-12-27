@@ -394,7 +394,7 @@ if (BASE_DIR / "static").exists():
 
 @app.get("/health")
 async def health(request: Request):
-    """Unauthenticated liveness probe: app up + database reachable."""
+    """Unauthenticated liveness probe: app up + database reachable + slot_scan job active."""
     from sqlalchemy import text as _text
     from app.database import AsyncSessionLocal
 
@@ -406,12 +406,20 @@ async def health(request: Request):
         logging.getLogger("quickly").warning("health: database check failed", exc_info=True)
         db_ok = False
     schedule = getattr(request.app.state, "schedule", None)
+    sched_expected = scheduler_enabled()
+    sched_running = bool(schedule is not None and schedule.running)
+    slot_scan_job = schedule.get_job("slot_scan") if sched_running else None
+    sched_ok = (sched_running and slot_scan_job is not None) if sched_expected else True
+    overall_ok = db_ok and sched_ok
     body = {
-        "status": "ok" if db_ok else "degraded",
+        "status": "ok" if overall_ok else "degraded",
         "database": db_ok,
-        "scheduler": bool(schedule is not None and schedule.running),
+        "scheduler": bool(sched_running and slot_scan_job is not None),
+        "scheduler_expected": sched_expected,
+        "scheduler_job": "slot_scan",
+        "scheduler_job_present": slot_scan_job is not None,
     }
-    return JSONResponse(body, status_code=200 if db_ok else 503)
+    return JSONResponse(body, status_code=200 if overall_ok else 503)
 
 
 @app.get("/api/status")
@@ -419,10 +427,11 @@ async def api_status(request: Request, user=Depends(_auth_dep)):
     """Schedule and send-job status so you can verify the worker is running."""
     import os
     schedule = getattr(request.app.state, "schedule", None)
-    job = schedule.get_job("send_queue") if (schedule and schedule.running) else None
+    job = schedule.get_job("slot_scan") if (schedule and schedule.running) else None
     next_run = job.next_run_time.isoformat() if (job and getattr(job, "next_run_time", None)) else None
     return {
-        "schedule_running": schedule is not None and schedule.running,
+        "schedule_running": schedule is not None and schedule.running and job is not None,
+        "scheduler_job": "slot_scan",
         "queue_check_interval_minutes": settings.queue_check_interval_minutes,
         "last_send_job_run": (last_send_job_run.isoformat() + "Z") if last_send_job_run else None,
         "last_send_job_sent_count": last_send_job_sent_count,
