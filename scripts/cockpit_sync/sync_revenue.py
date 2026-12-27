@@ -68,6 +68,7 @@ def parse_angebote_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "number": r.get("number"),
                     "title": r.get("title"),
                     "deal_id": r.get("deal_id"),
+                    "offer_id": r.get("offer_id") or r.get("angebot_id") or r.get("source_offer_id"),
                 },
             }
         )
@@ -164,6 +165,7 @@ def parse_app_downloads_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]
             continue
         downloads = safe_int(r.get("downloads") or r.get("units") or r.get("count"), 0) or 0
         revenue = safe_float(r.get("revenue_eur") or r.get("proceeds_eur"), 0.0) or 0.0
+        platform = str(r.get("platform") or "ios").strip().lower() or "ios"
         out.append(
             {
                 "source": "appstore",
@@ -173,8 +175,8 @@ def parse_app_downloads_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]
                 "quantity": downloads,
                 "status": "paid",
                 "utm_source": "appstore",
-                "external_id": f"appstore:{app_name}:{d.isoformat()}",
-                "metadata": {"platform": r.get("platform", "ios")},
+                "external_id": f"appstore:{platform}:{app_name}:{d.isoformat()}",
+                "metadata": {"platform": platform},
             }
         )
     return out
@@ -202,6 +204,9 @@ def collect_revenue(config: SyncConfig) -> SyncResult:
         parsed_angebote: list[dict[str, Any]] = []
         paid_rechnung_deal_ids: set[str] = set()
         paid_rechnung_ids: set[str] = set()
+        paid_rechnung_offer_ids: set[str] = set()
+        angebot_deal_by_id: dict[str, str] = {}
+        angebote_ok = False
 
         ang_rows, err = nb.fetch_table("angebote", schema="claw", limit=2000)
         if err or ang_rows is None:
@@ -212,14 +217,22 @@ def collect_revenue(config: SyncConfig) -> SyncResult:
                 severity="high",
             )
         else:
+            angebote_ok = True
             parsed_angebote = parse_angebote_rows(ang_rows)
             for ev in parsed_angebote:
                 meta = ev.get("metadata") if isinstance(ev.get("metadata"), dict) else {}
+                raw_aid = ev["external_id"].removeprefix("angebot:")
+                if meta.get("doc_type") == "angebot" and meta.get("deal_id") is not None:
+                    angebot_deal_by_id[raw_aid] = str(meta["deal_id"])
                 if ev.get("status") == "paid" and meta.get("doc_type") == "rechnung":
-                    raw_aid = ev["external_id"].removeprefix("angebot:")
                     paid_rechnung_ids.add(raw_aid)
                     if meta.get("deal_id") is not None:
                         paid_rechnung_deal_ids.add(str(meta["deal_id"]))
+                    if meta.get("offer_id") is not None and str(meta["offer_id"]).strip():
+                        paid_rechnung_offer_ids.add(str(meta["offer_id"]).strip())
+            for offer_ref in paid_rechnung_offer_ids:
+                if offer_ref in angebot_deal_by_id:
+                    paid_rechnung_deal_ids.add(angebot_deal_by_id[offer_ref])
             _add(parsed_angebote)
             res.counts["angebote_rows"] = len(ang_rows)
 
@@ -231,6 +244,15 @@ def collect_revenue(config: SyncConfig) -> SyncResult:
                 action="NanoBanana Zugriff auf crm.deals pruefen",
                 severity="medium",
             )
+        elif not angebote_ok:
+            # Fail-closed: never emit un-deduplicated crm_deal rows when claw.angebote fetch failed
+            res.add_gap(
+                metric="crm_deals_skipped_angebote_unavailable",
+                reason="crm.deals uebersprungen, weil claw.angebote nicht geladen werden konnte (Doppelzaehlungs-Schutz)",
+                action="claw.angebote Zugriff wiederherstellen und Sync erneut starten",
+                severity="high",
+            )
+            res.counts["crm_deals_skipped_angebote_unavailable"] = len(deal_rows)
         else:
             parsed_deals = parse_crm_deals_rows(deal_rows)
             deduped_deals = 0
@@ -238,7 +260,10 @@ def collect_revenue(config: SyncConfig) -> SyncResult:
                 meta = ev.setdefault("metadata", {})
                 deal_id = ev["external_id"].removeprefix("crm_deal:")
                 offer_id = str(meta.get("offer_id")) if meta.get("offer_id") is not None else ""
-                if deal_id in paid_rechnung_deal_ids or (offer_id and offer_id in paid_rechnung_ids):
+                if (
+                    deal_id in paid_rechnung_deal_ids
+                    or (offer_id and (offer_id in paid_rechnung_ids or offer_id in paid_rechnung_offer_ids))
+                ):
                     # Q-01: Mark deal as superseded by its paid invoice so paid_eur is never double-counted
                     meta["superseded_by_angebot"] = True
                     deduped_deals += 1

@@ -18,6 +18,7 @@ from scripts.cockpit_sync.common import SupabaseRestClient, SyncConfig
 from scripts.cockpit_sync.sync_revenue import (
     collect_revenue,
     parse_angebote_rows,
+    parse_app_downloads_rows,
     parse_crm_deals_rows,
     parse_profilfoto_orders_rows,
 )
@@ -536,3 +537,119 @@ async def test_q03_and_q19_gehirn_merges_single_pg_row_with_all_31_seed_projects
     assert "Neuer Postgres Meilenstein" in titles
     # Historical JSON timeline entries for P099 MUST still be present!
     assert len(p99["timeline"]) >= 5
+
+
+# ── 5. Regression Tests for Final Opus Re-Audit P0 Fixes ────────────────────
+
+
+def test_appstore_platform_key_prevents_ios_android_collision():
+    rows = parse_app_downloads_rows(
+        [
+            {"app_name": "Motor Check", "platform": "ios", "day": "2026-12-27", "downloads": 12, "revenue_eur": 49.99},
+            {"app_name": "Motor Check", "platform": "android", "day": "2026-12-27", "downloads": 8, "revenue_eur": 29.99},
+        ]
+    )
+    by_ext = {r["external_id"]: r for r in rows}
+    assert "appstore:ios:Motor Check:2026-12-27" in by_ext
+    assert "appstore:android:Motor Check:2026-12-27" in by_ext
+    assert len(by_ext) == 2
+    assert by_ext["appstore:ios:Motor Check:2026-12-27"]["amount_eur"] == pytest.approx(49.99)
+    assert by_ext["appstore:android:Motor Check:2026-12-27"]["amount_eur"] == pytest.approx(29.99)
+
+
+def test_collect_revenue_skips_crm_deals_when_angebote_fetch_fails(monkeypatch):
+    def _fake_fetch(self, table: str, schema: str = "public", select: str = "*", params=None, limit: int = 5000):
+        if table == "angebote":
+            return None, "HTTP 500"
+        if table == "deals":
+            return [{"id": "d-100", "value": 999, "status": "won", "updated_at": "2026-12-27"}], None
+        return [], None
+
+    monkeypatch.setattr(SupabaseRestClient, "fetch_table", _fake_fetch)
+    cfg = SyncConfig(
+        nb_supabase_url="https://nb.example.test",
+        nb_supabase_key="k",
+        pf_supabase_url="https://pf.example.test",
+        pf_supabase_key="k",
+    )
+    res = collect_revenue(cfg)
+    assert all(not r["external_id"].startswith("crm_deal:") for r in res.records["revenue_events"])
+    assert any(g.metric == "crm_deals_skipped_angebote_unavailable" for g in res.gaps)
+    assert res.counts["crm_deals_skipped_angebote_unavailable"] == 1
+
+
+@pytest.mark.asyncio
+async def test_q01_cash_summary_deduplicates_deal_via_deal_id_and_offer_bridge(monkeypatch, session):
+    today_s = FIXED_TODAY.isoformat()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.url.host == "pfapp.example.test":
+            return httpx.Response(200, json=[], request=request)
+        if path.endswith("/rest/v1/angebote"):
+            return httpx.Response(
+                200,
+                json=[
+                    # Offer row linked to deal-77
+                    {"id": "off-77", "doc_type": "angebot", "deal_id": "deal-77", "amount_net": 1200, "status": "gesendet", "created_at": f"{today_s}T08:00:00Z"},
+                    # Paid invoice with NO deal_id, linked to off-77 via offer_id
+                    {"id": "inv-77", "doc_type": "rechnung", "number": "DE 2026-077", "offer_id": "off-77", "amount_net": 1200, "status": "paid", "created_at": f"{today_s}T09:00:00Z"},
+                ],
+                request=request,
+            )
+        if path.endswith("/rest/v1/deals"):
+            return httpx.Response(
+                200,
+                json=[
+                    {"id": "deal-77", "value": 1200, "status": "won", "offer_id": "off-77", "created_at": f"{today_s}T08:00:00Z", "updated_at": f"{today_s}T09:00:00Z"},
+                ],
+                request=request,
+            )
+        if path.endswith("/rest/v1/contacts"):
+            return httpx.Response(200, json=[], request=request)
+        if path.endswith("/rpc/profilfoto_lab_get_kikarte_trichter"):
+            return httpx.Response(200, json=[], request=request)
+        return httpx.Response(404, json={}, request=request)
+
+    _patch_httpx(monkeypatch, handler)
+
+    async def _fake_query(db, sql, params=None):
+        if "cockpit.revenue_events" in sql:
+            return [
+                {
+                    "source": "sonstige",
+                    "product": "CRM Deal 77",
+                    "day": FIXED_TODAY,
+                    "amount_eur": 1200.0,
+                    "quantity": 1,
+                    "status": "paid",
+                    "external_id": "crm_deal:deal-77",
+                    "metadata": {"offer_id": "off-77", "is_zombie": False},
+                }
+            ]
+        return None
+
+    monkeypatch.setattr(svc, "_query_cockpit_table", _fake_query)
+    client = _make_client(session)
+    resp = client.get("/api/mobile/hub/cash-summary", params={"period": "14d"})
+    assert resp.status_code == 200
+    metrics = {m["key"]: m["value"] for m in resp.json()["metrics"]}
+    # MUST be 1200.00 (NOT 2400.00!)
+    assert metrics["paid_revenue_eur"] == pytest.approx(1200.0, abs=0.01)
+
+
+def test_gehirn_memory_fallback_hard_blocked_in_prod_and_postgres(monkeypatch):
+    monkeypatch.setenv("GEHIRN_ALLOW_MEMORY_FALLBACK", "1")
+    # Postgres session MUST never allow memory fallback even with env var = 1
+    pg_session = SimpleNamespace(get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql")))
+    assert svc._is_gehirn_memory_fallback_allowed(pg_session) is False
+
+    # APP_ENV=production MUST never allow memory fallback even with db=None
+    monkeypatch.setenv("APP_ENV", "production")
+    assert svc._is_gehirn_memory_fallback_allowed(None) is False
+    sqlite_session = SimpleNamespace(get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="sqlite")))
+    assert svc._is_gehirn_memory_fallback_allowed(sqlite_session) is False
+
+    # SQLite in non-prod test env is allowed
+    monkeypatch.setenv("APP_ENV", "test")
+    assert svc._is_gehirn_memory_fallback_allowed(sqlite_session) is True

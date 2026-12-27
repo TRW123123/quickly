@@ -2428,6 +2428,7 @@ async def get_crm_revenue_cockpit(
     series_map: dict[str, dict[str, float]] = {}
     paid_rechnung_ids: set[str] = set()
     paid_rechnung_deal_ids: set[str] = set()
+    paid_rechnung_offer_ids: set[str] = set()
 
     for a in angebote_list:
         marke = str(a.get("company") or a.get("marke") or "ki").strip().lower()
@@ -2445,6 +2446,9 @@ async def get_crm_revenue_cockpit(
                 paid_rechnung_ids.add(str(a.get("id")))
             if a.get("deal_id") is not None:
                 paid_rechnung_deal_ids.add(str(a.get("deal_id")))
+            for ocol in ("offer_id", "angebot_id", "source_offer_id"):
+                if a.get(ocol) is not None and str(a.get(ocol)).strip():
+                    paid_rechnung_offer_ids.add(str(a.get(ocol)).strip())
         angebote_count += 1
         angebote_eur += amt
         b = _seg_bucket(f"angebote_{marke}")
@@ -2478,8 +2482,12 @@ async def get_crm_revenue_cockpit(
             deals_with_offer += 1
         b = _seg_bucket(seg_name)
         if st == "won":
-            # Q-01: Do not double-count a won deal if its paid invoice already exists in claw.angebote
-            if deal_id in paid_rechnung_deal_ids or (offer_id and offer_id in paid_rechnung_ids):
+            # Q-01: Match deal<->paid invoice via canonical deal_id (rechnung.deal_id == deal.id),
+            # plus explicit offer bridge (rechnung.offer_id/angebot_id == deal.offer_id) and legacy direct id.
+            if (
+                deal_id in paid_rechnung_deal_ids
+                or (offer_id and (offer_id in paid_rechnung_ids or offer_id in paid_rechnung_offer_ids))
+            ):
                 continue
             if deal_id:
                 counted_won_deal_ids.add(deal_id)
@@ -2516,12 +2524,13 @@ async def get_crm_revenue_cockpit(
                 continue
             if ext.startswith("crm_deal:"):
                 raw_did = ext.removeprefix("crm_deal:")
+                ev_offer_id = str(meta.get("offer_id") or "").strip()
                 if (
                     meta.get("is_zombie")
                     or meta.get("superseded_by_angebot")
                     or raw_did in counted_won_deal_ids
                     or raw_did in paid_rechnung_deal_ids
-                    or (meta.get("offer_id") is not None and str(meta.get("offer_id")) in paid_rechnung_ids)
+                    or (ev_offer_id and (ev_offer_id in paid_rechnung_ids or ev_offer_id in paid_rechnung_offer_ids))
                 ):
                     continue
             amt = _safe_float(ev.get("amount_eur"))
@@ -3267,7 +3276,10 @@ async def get_cash_summary_cockpit(
     counted_paid_ext_ids: set[str] = set()
     paid_rechnung_ids: set[str] = set()
     paid_rechnung_numbers: set[str] = set()
+    paid_rechnung_offer_ids: set[str] = set()
     linked_paid_deal_ids: set[str] = set()
+    angebot_deal_by_id: dict[str, str] = {}
+    angebot_by_deal_id: dict[str, set[str]] = {}
 
     # 1a. Live profilfoto-v2 orders (authoritative when available in period)
     pf_orders_period = [o for o in pf_orders if _in_range(o.get("created_at"))]
@@ -3296,6 +3308,10 @@ async def get_cash_summary_cockpit(
         st = str(a.get("status") or "").strip().lower()
         number = str(a.get("number") or "").strip()
         deal_id = str(a.get("deal_id") or "").strip()
+        offer_ref = str(a.get("offer_id") or a.get("angebot_id") or a.get("source_offer_id") or "").strip()
+        if doc_type == "angebot" and aid and deal_id:
+            angebot_deal_by_id[aid] = deal_id
+            angebot_by_deal_id.setdefault(deal_id, set()).add(aid)
         # Collect ALL paid invoice cross-references (even if created earlier) to prevent deal triple-count
         if doc_type == "rechnung" and st in ("paid", "bezahlt", "succeeded", "completed", "won"):
             if aid:
@@ -3304,6 +3320,10 @@ async def get_cash_summary_cockpit(
                 paid_rechnung_numbers.add(number)
             if deal_id:
                 linked_paid_deal_ids.add(deal_id)
+            if offer_ref:
+                paid_rechnung_offer_ids.add(offer_ref)
+                if offer_ref in angebot_deal_by_id:
+                    linked_paid_deal_ids.add(angebot_deal_by_id[offer_ref])
         if not _in_range(a.get("created_at")):
             continue
         amt = 0.0
@@ -3325,11 +3345,21 @@ async def get_cash_summary_cockpit(
             angebote_sent_count += 1
             angebote_sent_eur += amt
 
-    # Collect live deal->offer links so synced crm_deal:* rows matching a paid Rechnung are skipped
+    # Resolve reverse angebot->deal links (in case a paid rechnung appeared before its parent angebot row)
+    for offer_ref in paid_rechnung_offer_ids:
+        if offer_ref in angebot_deal_by_id:
+            linked_paid_deal_ids.add(angebot_deal_by_id[offer_ref])
+
+    # Collect live deal<->rechnung links via deal_id (canonical) and offer_id bridge (never assume offer_id == rechnung.id alone)
     for d in deals_rows:
         d_offer = str(d.get("offer_id") or "").strip()
         d_id = str(d.get("id") or "").strip()
-        if d_id and d_offer and d_offer in paid_rechnung_ids:
+        if not d_id:
+            continue
+        if (
+            d_id in linked_paid_deal_ids
+            or (d_offer and (d_offer in paid_rechnung_ids or d_offer in paid_rechnung_offer_ids))
+        ):
             linked_paid_deal_ids.add(d_id)
 
     # 1c. Synced cockpit.revenue_events (strict dedup against live orders, live Rechnungen & linked deals!)
@@ -3348,6 +3378,13 @@ async def get_cash_summary_cockpit(
                     paid_rechnung_numbers.add(str(meta["number"]).strip())
                 if meta.get("deal_id") is not None:
                     linked_paid_deal_ids.add(str(meta["deal_id"]).strip())
+                for okey in ("offer_id", "angebot_id", "source_offer_id"):
+                    if meta.get(okey) is not None and str(meta[okey]).strip():
+                        paid_rechnung_offer_ids.add(str(meta[okey]).strip())
+
+        for offer_ref in paid_rechnung_offer_ids:
+            if offer_ref in angebot_deal_by_id:
+                linked_paid_deal_ids.add(angebot_deal_by_id[offer_ref])
 
         for ev in cockpit_rev:
             src = str(ev.get("source") or "").lower()
@@ -3381,7 +3418,7 @@ async def get_cash_summary_cockpit(
                     meta.get("is_zombie")
                     or meta.get("superseded_by_angebot")
                     or (raw_deal_id and raw_deal_id in linked_paid_deal_ids)
-                    or (offer_ref and offer_ref in paid_rechnung_ids)
+                    or (offer_ref and (offer_ref in paid_rechnung_ids or offer_ref in paid_rechnung_offer_ids))
                 ):
                     if st == "paid" and amt > 0:
                         paid_dedup_skipped += 1
@@ -3592,17 +3629,22 @@ class GehirnPersistenceError(RuntimeError):
 
 
 def _is_gehirn_memory_fallback_allowed(db: Optional[AsyncSession]) -> bool:
-    """Allow RAM fallback ONLY for unit tests (SQLite / db=None / explicit env override)."""
-    if os.getenv("GEHIRN_ALLOW_MEMORY_FALLBACK") == "1":
-        return True
-    if db is None:
-        return True
-    try:
-        bind = db.get_bind()
-        dialect_name = getattr(getattr(bind, "dialect", None), "name", "")
-        return dialect_name == "sqlite"
-    except Exception:
+    """Allow RAM fallback ONLY for SQLite/unit tests. Hard-blocked in production / Postgres."""
+    env_name = (
+        os.getenv("APP_ENV") or os.getenv("ENV") or os.getenv("ENVIRONMENT") or ""
+    ).strip().lower()
+    if env_name in ("prod", "production"):
         return False
+    if db is not None:
+        try:
+            bind = db.get_bind()
+            dialect_name = getattr(getattr(bind, "dialect", None), "name", "")
+            # Hard-block memory fallback for any real non-SQLite database (e.g. Postgres),
+            # even if GEHIRN_ALLOW_MEMORY_FALLBACK=1 is accidentally set in prod env.
+            return dialect_name == "sqlite"
+        except Exception:
+            return False
+    return os.getenv("GEHIRN_ALLOW_MEMORY_FALLBACK") == "1"
 
 
 def clear_gehirn_runtime_store() -> None:
