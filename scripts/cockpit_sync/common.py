@@ -32,6 +32,8 @@ class SyncConfig:
     nb_supabase_key: Optional[str] = None
     pf_supabase_url: Optional[str] = None
     pf_supabase_key: Optional[str] = None
+    stripe_secret_key: Optional[str] = None
+    stripe_api_base: str = "https://api.stripe.com"
     claude_dir: Path = DEFAULT_CLAUDE_DIR
     projects_dir: Path = DEFAULT_PROJECTS_DIR
     skills_dir: Path = DEFAULT_SKILLS_DIR
@@ -73,12 +75,20 @@ class SyncConfig:
             or os.getenv("NEXT_PUBLIC_PFAPP_SUPABASE_ANON_KEY")
             or None
         )
+        stripe_key = (
+            os.getenv("STRIPE_READONLY_KEY")
+            or os.getenv("STRIPE_SECRET_KEY")
+            or os.getenv("STRIPE_API_KEY")
+            or None
+        )
         return cls(
             pg_dsn=pg_dsn,
             nb_supabase_url=nb_url.rstrip("/") if nb_url else None,
             nb_supabase_key=nb_key,
             pf_supabase_url=pf_url.rstrip("/") if pf_url else None,
             pf_supabase_key=pf_key,
+            stripe_secret_key=stripe_key,
+            stripe_api_base=os.getenv("STRIPE_API_BASE", "https://api.stripe.com").rstrip("/"),
             claude_dir=Path(os.getenv("COCKPIT_CLAUDE_DIR", str(DEFAULT_CLAUDE_DIR))),
             projects_dir=Path(
                 os.getenv("COCKPIT_PROJECTS_DIR", str(DEFAULT_PROJECTS_DIR))

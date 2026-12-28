@@ -36,6 +36,7 @@ from scripts.cockpit_sync.sync_revenue import (
     parse_app_downloads_rows,
     parse_crm_deals_rows,
     parse_profilfoto_orders_rows,
+    parse_stripe_charges_rows,
 )
 from scripts.cockpit_sync.sync_seo import (
     infer_domain_from_filename,
@@ -555,6 +556,88 @@ def test_revenue_parsers():
     apps = parse_app_downloads_rows([{"app_name": "ViceDex", "day": "2026-12-23", "downloads": 12}])
     assert apps[0]["source"] == "appstore"
     assert apps[0]["quantity"] == 12
+
+
+def test_parse_stripe_charges_deduplicates_profilfoto_and_converts_currency():
+    sessions = [
+        {
+            "id": "cs_pf_1",
+            "payment_intent": "pi_pf_1",
+            "success_url": "https://app.profilfoto-ki.de/app/photos?payment=success",
+            "metadata": {"tier": "professional"},
+        },
+        {
+            "id": "cs_ah_1",
+            "payment_intent": "pi_ah_1",
+            "success_url": "https://app.autohaus-video.de/done",
+            "metadata": {"app": "autohaus"},
+        },
+        {
+            "id": "cs_lov_1",
+            "payment_intent": "pi_lov_1",
+            "success_url": "https://nanobanana-logo-viz.lovable.app/ok",
+            "metadata": {"plan": "starter"},
+        },
+        {
+            "id": "cs_pf_id_match",
+            "payment_intent": "pi_pf_id_match",
+            "success_url": "https://unknown-domain.example/ok",
+            "metadata": {},
+        },
+    ]
+    charges = [
+        # Must be SKIPPED (profilfoto via URL)
+        {"id": "ch_pf", "paid": True, "status": "succeeded", "amount": 2900, "amount_refunded": 0, "currency": "eur", "created": 1798475160, "payment_intent": "pi_pf_1"},
+        # Must be SKIPPED (explicit pf_order_ids guard)
+        {"id": "ch_pf_id", "paid": True, "status": "succeeded", "amount": 499, "amount_refunded": 0, "currency": "eur", "created": 1798475160, "payment_intent": "pi_pf_id_match"},
+        # Must be SKIPPED (failed)
+        {"id": "ch_fail", "paid": False, "status": "failed", "amount": 4900, "amount_refunded": 0, "currency": "eur", "created": 1798475160, "payment_intent": "pi_ah_1"},
+        # Must be SKIPPED (fully refunded)
+        {"id": "ch_ref", "paid": True, "status": "succeeded", "amount": 4900, "amount_refunded": 4900, "currency": "eur", "created": 1798475160, "payment_intent": "pi_ah_1"},
+        # Must be INCLUDED (autohaus 49 EUR)
+        {"id": "ch_ah", "paid": True, "status": "succeeded", "amount": 4900, "amount_refunded": 0, "currency": "eur", "created": 1786527768, "payment_intent": "pi_ah_1"},
+        # Must be INCLUDED (lovable 250 TRY -> EUR converted cleanly)
+        {"id": "ch_lov", "paid": True, "status": "succeeded", "amount": 25000, "amount_refunded": 0, "currency": "try", "created": 1760530000, "payment_intent": "pi_lov_1"},
+        # Must be INCLUDED (partial refund -> net amount)
+        {"id": "ch_part", "paid": True, "status": "succeeded", "amount": 10000, "amount_refunded": 2500, "currency": "eur", "created": 1786527768, "payment_intent": "pi_ah_1"},
+    ]
+    rows, stats = parse_stripe_charges_rows(
+        charges,
+        sessions=sessions,
+        pf_order_ids={"pi_pf_id_match"},
+        fx_to_eur={"EUR": 1.0, "TRY": 0.026},
+    )
+    assert stats["included"] == 3
+    assert stats["skipped_profilfoto"] == 2
+    assert stats["skipped_unpaid_or_refunded"] == 2
+
+    by_id = {r["external_id"]: r for r in rows}
+    assert by_id["stripe:ch_ah"]["source"] == "stripe"
+    assert by_id["stripe:ch_ah"]["product"] == "stripe_autohaus"
+    assert by_id["stripe:ch_ah"]["amount_eur"] == 49.0
+    assert by_id["stripe:ch_ah"]["status"] == "paid"
+
+    assert by_id["stripe:ch_lov"]["product"] == "stripe_lovable"
+    assert by_id["stripe:ch_lov"]["amount_eur"] == pytest.approx(6.5, abs=0.01)
+    assert by_id["stripe:ch_lov"]["metadata"]["original_currency"] == "TRY"
+    assert by_id["stripe:ch_lov"]["metadata"]["original_amount"] == 250.0
+
+    assert by_id["stripe:ch_part"]["amount_eur"] == 75.0
+
+
+def test_collect_revenue_stripe_fail_closed_without_sessions(monkeypatch: pytest.MonkeyPatch):
+    from scripts.cockpit_sync import sync_revenue
+
+    def _fake_stripe(api_key, path, **kwargs):
+        if path == "/v1/charges":
+            return [{"id": "ch_1", "paid": True, "status": "succeeded", "amount": 2900, "currency": "eur", "created": 1798475160}], None
+        return None, "Stripe HTTP 403 fuer /v1/checkout/sessions"
+
+    monkeypatch.setattr(sync_revenue, "fetch_stripe_list", _fake_stripe)
+    cfg = SyncConfig(stripe_secret_key="rk_test_dummy")
+    res = sync_revenue.collect_revenue(cfg)
+    assert res.records["revenue_events"] == []
+    assert any(g.metric == "stripe_sessions_unavailable" for g in res.gaps)
 
 
 # ── 4. Fail-Soft Orchestrator & CLI Dry-Run ──────────────────────────────────

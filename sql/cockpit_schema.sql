@@ -173,7 +173,7 @@ CREATE INDEX IF NOT EXISTS idx_cockpit_outreach_daily_channel_day
 CREATE TABLE IF NOT EXISTS cockpit.revenue_events (
     id              BIGSERIAL PRIMARY KEY,
     source          TEXT NOT NULL CHECK (
-        source IN ('profilfoto_v2', 'angebot', 'appstore', 'kikarte', 'sonstige')
+        source IN ('profilfoto_v2', 'angebot', 'appstore', 'kikarte', 'stripe', 'sonstige')
     ),
     product         TEXT NOT NULL,
     day             DATE NOT NULL,

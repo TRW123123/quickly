@@ -1,15 +1,20 @@
-"""Sync CRM Deals, Offers, Product Orders & App Downloads into `cockpit.revenue_events`.
+"""Sync CRM Deals, Offers, Product Orders, Stripe Charges & App Downloads into `cockpit.revenue_events`.
 
 Sources:
 1. Supabase NanoBanana `claw.angebote` (`source='angebot'`)
 2. Supabase NanoBanana `crm.deals` (`source='sonstige'` / `'kikarte'`)
 3. Supabase NanoBanana `public.app_downloads_daily` (`source='appstore'`)
 4. Supabase `profilfoto-v2` `public.orders` (`source='profilfoto_v2'`)
+5. Stripe read-only `GET /v1/charges` + `checkout/sessions` (`source='stripe'`, non-profilfoto only)
 """
 from __future__ import annotations
 
-from datetime import date
-from typing import Any
+import json
+import os
+from datetime import date, datetime, timezone
+from typing import Any, Optional
+
+import httpx
 
 from .common import (
     SupabaseRestClient,
@@ -19,6 +24,15 @@ from .common import (
     safe_float,
     safe_int,
 )
+
+# Conservative fallback FX rates to EUR (overridable via STRIPE_FX_TO_EUR_JSON / fx_to_eur).
+_DEFAULT_FX_TO_EUR: dict[str, float] = {
+    "EUR": 1.0,
+    "USD": 0.92,
+    "GBP": 1.18,
+    "CHF": 1.06,
+    "TRY": 0.026,
+}
 
 
 def _normalize_status(raw: Any, default: str = "open") -> str:
@@ -182,10 +196,201 @@ def parse_app_downloads_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]
     return out
 
 
+def _load_fx_rates(override: Optional[dict[str, float]] = None) -> dict[str, float]:
+    rates = dict(_DEFAULT_FX_TO_EUR)
+    env_raw = os.getenv("STRIPE_FX_TO_EUR_JSON", "").strip()
+    if env_raw:
+        try:
+            parsed = json.loads(env_raw)
+            if isinstance(parsed, dict):
+                for k, v in parsed.items():
+                    fv = safe_float(v)
+                    if fv and fv > 0:
+                        rates[str(k).upper()] = fv
+        except ValueError:
+            pass
+    if override:
+        for k, v in override.items():
+            fv = safe_float(v)
+            if fv and fv > 0:
+                rates[str(k).upper()] = fv
+    return rates
+
+
+def _infer_stripe_brand(charge: dict[str, Any], session: Optional[dict[str, Any]]) -> str:
+    parts = [
+        str((session or {}).get("success_url") or ""),
+        str((session or {}).get("cancel_url") or ""),
+        json.dumps((session or {}).get("metadata") or {}, ensure_ascii=False),
+        str(charge.get("description") or ""),
+        str(charge.get("calculated_statement_descriptor") or ""),
+        str(charge.get("statement_descriptor") or ""),
+        json.dumps(charge.get("metadata") or {}, ensure_ascii=False),
+    ]
+    hay = " ".join(parts).lower()
+    if "profilfoto" in hay:
+        return "profilfoto"
+    if "autohaus-video" in hay or "autohaus" in hay:
+        return "autohaus"
+    if "aicarvideo" in hay:
+        return "aicarvideo"
+    if "buero.ki-automatisieren" in hay or "buero_helfer" in hay or "bh_" in hay:
+        return "buero"
+    if "vorlagenregal" in hay:
+        return "vorlagenregal"
+    if "ki-lebenslauf" in hay:
+        return "ki_lebenslauf"
+    if "erinnerungenretten" in hay:
+        return "erinnerungenretten"
+    if "film.ki-automatisieren" in hay:
+        return "geschenkfilm"
+    if "kasse.ki-automatisieren" in hay or "zentralkasse" in hay:
+        return "zentralkasse"
+    if "lovable.app" in hay or "nanobanana-logo-viz" in hay:
+        return "lovable"
+    return "sonstige"
+
+
+def fetch_stripe_list(
+    api_key: str,
+    path: str,
+    *,
+    api_base: str = "https://api.stripe.com",
+    timeout_s: float = 15.0,
+    max_pages: int = 10,
+) -> tuple[Optional[list[dict[str, Any]]], Optional[str]]:
+    """Read-only paginated GET against Stripe API (never raises, never leaks key)."""
+    if not api_key:
+        return None, "Stripe API-Key fehlt"
+    collected: list[dict[str, Any]] = []
+    starting_after: Optional[str] = None
+    headers = {"Authorization": f"Bearer {api_key}"}
+    try:
+        with httpx.Client(timeout=timeout_s) as client:
+            for _ in range(max_pages):
+                params: dict[str, Any] = {"limit": 100}
+                if starting_after:
+                    params["starting_after"] = starting_after
+                resp = client.get(f"{api_base.rstrip('/')}{path}", headers=headers, params=params)
+                if resp.status_code >= 400:
+                    return None, f"Stripe HTTP {resp.status_code} fuer {path}"
+                payload = resp.json()
+                batch = payload.get("data")
+                if not isinstance(batch, list):
+                    return None, f"Unerwartetes Stripe-Antwortformat fuer {path}"
+                collected.extend(batch)
+                if not payload.get("has_more") or not batch:
+                    break
+                starting_after = str(batch[-1].get("id") or "")
+                if not starting_after:
+                    break
+        return collected, None
+    except Exception as exc:  # noqa: BLE001
+        return None, f"Stripe Netzwerk-/Clientfehler fuer {path}: {type(exc).__name__}"
+
+
+def parse_stripe_charges_rows(
+    charges: list[dict[str, Any]],
+    *,
+    sessions: Optional[list[dict[str, Any]]] = None,
+    pf_order_ids: Optional[set[str]] = None,
+    fx_to_eur: Optional[dict[str, float]] = None,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Normalize paid non-Profilfoto Stripe charges into `cockpit.revenue_events`.
+
+    Deduplication guarantees:
+    - Any charge matched to `profilfoto` via Checkout Session URL/metadata/descriptor is skipped
+      (already represented by `pf_order:*` from `profilfoto-v2 public.orders`).
+    - Any charge whose `id`, `payment_intent`, or matched `session.id` appears in `pf_order_ids`
+      is also skipped as an explicit ID-level guard.
+    - Unpaid, failed, or fully refunded charges are skipped.
+    """
+    rates = _load_fx_rates(fx_to_eur)
+    known_pf = {str(x).strip() for x in (pf_order_ids or set()) if str(x).strip()}
+    sess_by_pi: dict[str, dict[str, Any]] = {}
+    for s in sessions or []:
+        pi = s.get("payment_intent")
+        if pi:
+            sess_by_pi[str(pi)] = s
+
+    out: list[dict[str, Any]] = []
+    stats = {
+        "total": len(charges),
+        "included": 0,
+        "skipped_profilfoto": 0,
+        "skipped_unpaid_or_refunded": 0,
+        "skipped_unknown_currency": 0,
+    }
+    for c in charges:
+        cid = str(c.get("id") or "").strip()
+        if not cid:
+            continue
+        is_paid = bool(c.get("paid")) and str(c.get("status") or "").lower() == "succeeded"
+        raw_amount = safe_int(c.get("amount"), 0) or 0
+        raw_refunded = safe_int(c.get("amount_refunded"), 0) or 0
+        net_cents = raw_amount - raw_refunded
+        if not is_paid or net_cents <= 0:
+            stats["skipped_unpaid_or_refunded"] += 1
+            continue
+
+        pi = str(c.get("payment_intent") or "").strip()
+        session = sess_by_pi.get(pi) if pi else None
+        sid = str((session or {}).get("id") or "").strip()
+        brand = _infer_stripe_brand(c, session)
+
+        if (
+            brand == "profilfoto"
+            or cid in known_pf
+            or (pi and pi in known_pf)
+            or (sid and sid in known_pf)
+        ):
+            stats["skipped_profilfoto"] += 1
+            continue
+
+        currency = str(c.get("currency") or "eur").strip().upper()
+        fx_rate = rates.get(currency)
+        if fx_rate is None:
+            stats["skipped_unknown_currency"] += 1
+            continue
+
+        orig_amount = round(net_cents / 100.0, 2)
+        amount_eur = round(orig_amount * fx_rate, 2)
+
+        created_ts = safe_int(c.get("created"), 0) or 0
+        if created_ts > 0:
+            d = datetime.fromtimestamp(created_ts, tz=timezone.utc).date()
+        else:
+            d = parse_date(c.get("created_at")) or date.today()
+
+        out.append(
+            {
+                "source": "stripe",
+                "product": f"stripe_{brand}",
+                "day": d,
+                "amount_eur": amount_eur,
+                "quantity": 1,
+                "status": "paid",
+                "utm_source": "stripe",
+                "external_id": f"stripe:{cid}",
+                "metadata": {
+                    "brand": brand,
+                    "original_currency": currency,
+                    "original_amount": orig_amount,
+                    "fx_rate_to_eur": fx_rate,
+                    "payment_intent": pi or None,
+                    "session_id": sid or None,
+                },
+            }
+        )
+        stats["included"] += 1
+    return out, stats
+
+
 def collect_revenue(config: SyncConfig) -> SyncResult:
-    """Collect all revenue, offer, deal, and app-download events (fail-soft)."""
+    """Collect all revenue, offer, deal, Stripe charge, and app-download events (fail-soft)."""
     res = SyncResult(area="revenue")
     events_map: dict[tuple[str, str], dict[str, Any]] = {}
+    pf_order_ids: set[str] = set()
 
     def _add(rows: list[dict[str, Any]]) -> None:
         for r in rows:
@@ -302,6 +507,11 @@ def collect_revenue(config: SyncConfig) -> SyncResult:
                 severity="high",
             )
         else:
+            for row in ord_rows:
+                for col in ("id", "stripe_session_id", "stripe_payment_intent_id", "payment_intent"):
+                    val = row.get(col)
+                    if val is not None and str(val).strip():
+                        pf_order_ids.add(str(val).strip())
             _add(parse_profilfoto_orders_rows(ord_rows))
             res.counts["profilfoto_orders_rows"] = len(ord_rows)
             if len(ord_rows) == 0:
@@ -311,6 +521,53 @@ def collect_revenue(config: SyncConfig) -> SyncResult:
                     action="PFAPP_SUPABASE_SERVICE_ROLE_KEY im VM-Container auf echten service_role-Key stellen",
                     severity="high",
                 )
+
+    # 3. Stripe read-only charges (deduplicated against profilfoto-v2)
+    if not config.stripe_secret_key:
+        res.add_gap(
+            metric="stripe_charges_sync",
+            reason="STRIPE_READONLY_KEY / STRIPE_SECRET_KEY nicht gesetzt (direkter Stripe-Sync uebersprungen)",
+            action="Read-only Key fuer acct_1SGIE9Ky4s6vTpaE als STRIPE_READONLY_KEY setzen",
+            severity="low",
+        )
+    else:
+        charges, ch_err = fetch_stripe_list(
+            config.stripe_secret_key,
+            "/v1/charges",
+            api_base=config.stripe_api_base,
+            timeout_s=config.http_timeout_s,
+        )
+        sessions, sess_err = fetch_stripe_list(
+            config.stripe_secret_key,
+            "/v1/checkout/sessions",
+            api_base=config.stripe_api_base,
+            timeout_s=config.http_timeout_s,
+        )
+        if ch_err or charges is None:
+            res.add_gap(
+                metric="stripe_charges_sync",
+                reason=f"Stripe Charges-Abruf fehlgeschlagen: {ch_err}",
+                action="STRIPE_READONLY_KEY Berechtigung charge_read pruefen",
+                severity="medium",
+            )
+        elif sess_err or sessions is None:
+            # Fail-closed against double-counting profilfoto orders when session URLs aren't available
+            res.add_gap(
+                metric="stripe_sessions_unavailable",
+                reason=f"Stripe Checkout-Sessions nicht geladen ({sess_err}) — Stripe-Sync uebersprungen (Doppelzaehlungs-Schutz)",
+                action="STRIPE_READONLY_KEY Berechtigung checkout_session_read pruefen",
+                severity="medium",
+            )
+        else:
+            stripe_events, stripe_stats = parse_stripe_charges_rows(
+                charges,
+                sessions=sessions,
+                pf_order_ids=pf_order_ids,
+            )
+            _add(stripe_events)
+            res.counts["stripe_charges_total"] = stripe_stats["total"]
+            res.counts["stripe_charges_included"] = stripe_stats["included"]
+            res.counts["stripe_charges_skipped_profilfoto"] = stripe_stats["skipped_profilfoto"]
 
     res.records["revenue_events"] = list(events_map.values())
     res.counts["revenue_events"] = len(res.records["revenue_events"])
