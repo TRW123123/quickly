@@ -164,13 +164,13 @@ export function IconRefresh({ spinning }) {
 }
 
 /** Shared sticky top header for mobile tabs with frosted glass, hairline border, refresh and settings. */
-export function MobileHeader({ title, subtitle, onRefresh, refreshing = false, children }) {
+export function MobileHeader({ title, subtitle, onRefresh, refreshing = false, wide = false, children }) {
   return (
     <header
       className="mobile-glass-header sticky top-0 z-20"
       style={{ paddingTop: 'max(0.5rem, env(safe-area-inset-top))' }}
     >
-      <div className="mx-auto flex max-w-xl items-center justify-between gap-2 px-4 py-2.5">
+      <div className={`mx-auto flex ${wide ? 'max-w-6xl' : 'max-w-xl'} items-center justify-between gap-2 px-4 py-2.5`}>
         <div className="min-w-0">
           <h1 className="truncate text-[21px] font-semibold leading-tight tracking-[-0.02em] text-slate-950">
             {title}

@@ -8,16 +8,23 @@ import {
   getCachedRetentionChannels,
   getCockpitArea,
   getCockpitGaps,
+  getCrmRevenueCockpit,
   isCockpitAreaFresh,
   isRetentionChannelsFresh,
 } from '../../api/cockpit';
 import {
+  BiKpiRibbon,
+  CashBiPanels,
   CashHeader,
+  CrmBiPanels,
   DrilldownTable,
+  FunnelsBiPanels,
   GapBanner,
-  KpiStrip,
+  OutreachBiPanels,
   ReelChannelPicker,
+  RetentionBiPanels,
   RetentionCurveChart,
+  SeoBiPanels,
   VisualFunnelCard,
 } from '../../components/cockpit';
 import { formatKpiValue } from '../../components/cockpit/KpiStrip';
@@ -132,7 +139,7 @@ function RetentionPlatformMultiBar({
   return (
     <div className="relative border-t border-slate-900/[0.05]">
       <div
-        className="no-scrollbar flex items-center gap-1.5 overflow-x-auto px-4 py-1.5 pr-8"
+        className="no-scrollbar mx-auto flex max-w-6xl items-center gap-1.5 overflow-x-auto px-4 py-1.5 pr-8"
         role="group"
         aria-label="Plattformen übereinander anwählen"
       >
@@ -239,7 +246,7 @@ function FilterPillRow({ label, options, value, onChange }) {
   return (
     <div className="relative border-t border-slate-900/[0.05]">
       <div
-        className="no-scrollbar flex items-center gap-1.5 overflow-x-auto px-4 py-1.5 pr-8"
+        className="no-scrollbar mx-auto flex max-w-6xl items-center gap-1.5 overflow-x-auto px-4 py-1.5 pr-8"
         role="group"
         aria-label={label}
       >
@@ -585,11 +592,33 @@ export default function MobileZahlen() {
   const [retentionChannelsLoading, setRetentionChannelsLoading] = useState(false);
   const [cachedRetentionReels, setCachedRetentionReels] = useState([]);
 
-  // Optional system-wide gaps loader
+  // Optional system-wide gaps loader + background CRM trend for Cash BI charts
   const [globalGaps, setGlobalGaps] = useState(null);
   const [globalGapsLoading, setGlobalGapsLoading] = useState(false);
   const [globalGapsError, setGlobalGapsError] = useState('');
   const [cashRefreshNonce, setCashRefreshNonce] = useState(0);
+  const [cashCrmData, setCashCrmData] = useState(
+    () => getCachedCockpitArea('crm_revenue', { period: '30d', segment: 'all' }) ?? null
+  );
+  const [cashCrmLoading, setCashCrmLoading] = useState(false);
+
+  const loadCashCrm = useCallback(async (force = false) => {
+    setCashCrmLoading(true);
+    try {
+      const res = await getCrmRevenueCockpit({ period: '30d', segment: 'all' }, { force });
+      setCashCrmData(res);
+    } catch {
+      // CashHeader stays usable even if CRM series is temporarily offline
+    } finally {
+      setCashCrmLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (area === 'cash') {
+      loadCashCrm(cashRefreshNonce > 0);
+    }
+  }, [area, cashRefreshNonce, loadCashCrm]);
 
   const activeKeyRef = useRef(requestKey);
   activeKeyRef.current = requestKey;
@@ -785,14 +814,69 @@ export default function MobileZahlen() {
 
   const areaGaps = Array.isArray(data?.gaps) ? data.gaps : [];
 
-  const gridKpis = useMemo(() => {
+  const ribbonKpis = useMemo(() => {
     const all = Array.isArray(data?.kpis) ? data.kpis : [];
-    const layout = HERO_LAYOUT[area];
-    if (!layout || all.length === 0) return all;
+    const ser = Array.isArray(data?.series) ? data.series : [];
+    const spark = (field) =>
+      ser
+        .map((row) => Number(row?.[field]))
+        .filter((n) => Number.isFinite(n));
+
+    const sparkMap = {
+      outreach: {
+        sent: { field: 'sent', color: '#2563EB' },
+        reply_rate: { field: 'replied', color: '#059669' },
+        positive_replies: { color: '#7C3AED' },
+        bounce_rate: { field: 'bounced', color: '#E11D48' },
+      },
+      seo: {
+        clicks: { field: 'clicks', color: '#059669' },
+        impressions: { field: 'impressions', color: '#2563EB' },
+        ctr: { color: '#0891B2' },
+        avg_position: { field: 'avg_position', color: '#D97706' },
+        geo_citations: { field: 'geo_citations', color: '#7C3AED' },
+      },
+      retention: {
+        views: { color: '#7C3AED' },
+        ret_3s_pct: { color: '#059669' },
+        ret_50_pct: { color: '#2563EB' },
+        completion_rate: { color: '#0891B2' },
+        avg_watch_s: { color: '#D97706' },
+      },
+      funnels: {
+        kikarte_views: { color: '#0284C7' },
+        kikarte_pdfs: { color: '#4F46E5' },
+        kikarte_hot: { color: '#E11D48' },
+        pf_buyers: { color: '#059669' },
+        utm_clicks_total: { field: 'total', color: '#D97706' },
+      },
+      crm_revenue: {
+        paid_revenue_eur: { field: 'paid_eur', color: '#059669' },
+        angebote_eur: { field: 'angebote_eur', color: '#4F46E5' },
+        open_deals_eur: { color: '#2563EB' },
+        warm_hot_contacts: { color: '#D97706' },
+        due_followups: { color: '#E11D48' },
+      },
+    };
+
+    const areaCfg = sparkMap[area] || {};
+    const orderedKeys = Object.keys(areaCfg);
     const byKey = new Map(all.map((k) => [k.key, k]));
-    const picked = layout.gridKeys.map((k) => byKey.get(k)).filter(Boolean);
-    return picked.length > 0 ? picked : all.slice(1);
-  }, [area, data?.kpis]);
+    const picked = orderedKeys
+      .map((key) => {
+        const found = byKey.get(key);
+        if (!found) return null;
+        const cfg = areaCfg[key];
+        return {
+          ...found,
+          accentColor: cfg.color,
+          sparkline: cfg.field ? spark(cfg.field) : undefined,
+        };
+      })
+      .filter(Boolean);
+
+    return picked.length > 0 ? picked : all.slice(0, 4);
+  }, [area, data?.kpis, data?.series]);
 
   const retentionBackgroundCurves = useMemo(() => {
     const rows = Array.isArray(data?.breakdown) ? data.breakdown : [];
@@ -810,12 +894,13 @@ export default function MobileZahlen() {
   const comparedIds = useMemo(() => comparedReels.map((c) => c.id), [comparedReels]);
 
   return (
-    <div className="pb-8">
+    <div className="pb-10">
       <MobileHeader
         title="Cockpit"
+        wide
         subtitle={
           area === 'cash'
-            ? 'Cash · 5 Zahlen · 0 Vanity'
+            ? 'Cash · 5 Zahlen · BI-Übersicht'
             : updatedTime
               ? `${areaMeta.label} · ${periodMeta.label} · ${updatedTime}`
               : `${areaMeta.label} · ${periodMeta.label}`
@@ -833,7 +918,7 @@ export default function MobileZahlen() {
         refreshing={loading}
       >
         {/* Row 1: Compact Area Bar with soft right fade + compact Period Select */}
-        <div className="mx-auto flex max-w-xl items-center gap-2 px-4 pb-2">
+        <div className="mx-auto flex max-w-6xl items-center gap-2 px-4 pb-2">
           <div className="relative min-w-0 flex-1">
             <div
               className="no-scrollbar flex items-center gap-1 overflow-x-auto rounded-xl border border-slate-200/70 bg-slate-100/85 p-0.5 pr-6"
@@ -917,9 +1002,21 @@ export default function MobileZahlen() {
         )}
       </MobileHeader>
 
-      <div className="mx-auto max-w-xl space-y-3.5 px-4 pt-3.5">
-        {/* Dedicated Cash Tab: 5-Number Cash Header (not glued above other tabs) */}
-        {area === 'cash' && <CashHeader refreshNonce={cashRefreshNonce} />}
+      <div className="mx-auto max-w-6xl space-y-3.5 px-4 pt-3.5">
+        {/* Dedicated Cash Tab: 5-Number Cash Header + Power BI Cash Trend & Pipeline Mix */}
+        {area === 'cash' && (
+          <>
+            <CashHeader refreshNonce={cashRefreshNonce} />
+            <CashBiPanels
+              crmData={cashCrmData}
+              loading={cashCrmLoading && !cashCrmData}
+              onJumpToCrmSegment={(seg) => {
+                setSegment(seg);
+                handleSelectArea('crm_revenue');
+              }}
+            />
+          </>
+        )}
 
         {/* Honest Error State + Retry */}
         {area !== 'cash' && error && !data && (
@@ -938,36 +1035,74 @@ export default function MobileZahlen() {
           </div>
         )}
 
-        {/* Obsidian Hero Summary Card (hidden on Cash tab & during single-reel inspection) */}
+        {/* Power BI KPI Ribbon with inline Sparklines (replaces tall Hero + duplicate KPI Strip) */}
         {area !== 'cash' && !(area === 'retention' && pieceKey) && (
-          <CockpitHeroCard
-            area={area}
-            areaMeta={areaMeta}
-            periodShort={periodMeta.short}
-            kpis={data?.kpis || []}
+          <BiKpiRibbon items={ribbonKpis} loading={loading && !data} />
+        )}
+
+        {/* Area-Specific Power BI Interactive Chart Grids */}
+        {area === 'outreach' && (
+          <OutreachBiPanels
+            data={data}
             loading={loading && !data}
+            selectedChannel={channel}
+            onSelectChannel={setChannel}
           />
         )}
 
-        {/* Retention: Overlaid Multi-Platform Retention Curves right above the fold */}
-        {area === 'retention' && !pieceKey && (
-          <RetentionCurveChart
-            series={
-              Array.isArray(data?.all_series) && data.all_series.length > 0
-                ? data.all_series
-                : Array.isArray(data?.series)
-                  ? data.series
-                  : []
-            }
+        {area === 'seo' && (
+          <SeoBiPanels
+            data={data}
             loading={loading && !data}
-            selectedPlatforms={selectedPlatforms}
-            onTogglePlatform={handleTogglePlatform}
-            onSelectAllPlatforms={handleSelectAllPlatforms}
-            backgroundCurves={retentionBackgroundCurves}
-            comparedCurves={comparedReels}
-            onRemoveCompared={handleRemoveComparedReel}
-            platformSummary={Array.isArray(data?.platform_summary) ? data.platform_summary : []}
+            selectedDomain={domain}
+            onSelectDomain={setDomain}
           />
+        )}
+
+        {area === 'funnels' && <FunnelsBiPanels data={data} loading={loading && !data} />}
+
+        {area === 'crm_revenue' && (
+          <CrmBiPanels
+            data={data}
+            loading={loading && !data}
+            selectedSegment={segment}
+            onSelectSegment={setSegment}
+          />
+        )}
+
+        {/* Retention: Overlaid Multi-Platform Retention Curves + Quadrant Scatter & Platform Donut */}
+        {area === 'retention' && !pieceKey && (
+          <>
+            <RetentionCurveChart
+              series={
+                Array.isArray(data?.all_series) && data.all_series.length > 0
+                  ? data.all_series
+                  : Array.isArray(data?.series)
+                    ? data.series
+                    : []
+              }
+              loading={loading && !data}
+              selectedPlatforms={selectedPlatforms}
+              onTogglePlatform={handleTogglePlatform}
+              onSelectAllPlatforms={handleSelectAllPlatforms}
+              backgroundCurves={retentionBackgroundCurves}
+              comparedCurves={comparedReels}
+              onRemoveCompared={handleRemoveComparedReel}
+              platformSummary={Array.isArray(data?.platform_summary) ? data.platform_summary : []}
+            />
+
+            <RetentionBiPanels
+              platformSummary={Array.isArray(data?.platform_summary) ? data.platform_summary : []}
+              channels={retentionChannels}
+              reels={Array.isArray(data?.breakdown) ? data.breakdown : cachedRetentionReels}
+              selectedPlatforms={selectedPlatforms}
+              selectedBrand={brand}
+              onTogglePlatform={handleTogglePlatform}
+              onSelectBrand={handleSelectRetentionBrand}
+              onSelectReel={(nextKey) => setPieceKey(nextKey)}
+              loading={loading && !data}
+            />
+          </>
         )}
 
         {/* Retention: Compact Horizontal Channel Strip -> Reel List with 9:16 Mini-Thumbs */}
@@ -996,37 +1131,33 @@ export default function MobileZahlen() {
           />
         )}
 
-        {/* Even KPI Strip (2 or 4 cards, never an orphan tile) */}
+        {/* Visual Funnel + Drilldown Table (side-by-side on desktop BI canvas) */}
         {area !== 'cash' && !(area === 'retention' && pieceKey) && (
-          <KpiStrip kpis={gridKpis} loading={loading && !data} />
-        )}
+          <div className={area !== 'retention' ? 'grid grid-cols-1 gap-3.5 lg:grid-cols-2' : ''}>
+            <VisualFunnelCard
+              funnel={data?.funnel}
+              periodLabel={periodMeta.short}
+              loading={loading && !data}
+              emptyMessage={
+                error
+                  ? 'Trichter nicht verfügbar, solange der Endpunkt nicht antwortet.'
+                  : 'Keine Trichter-Stufen im gewählten Zeitraum.'
+              }
+            />
 
-        {/* Visual Funnel Card */}
-        {area !== 'cash' && !(area === 'retention' && pieceKey) && (
-          <VisualFunnelCard
-            funnel={data?.funnel}
-            periodLabel={periodMeta.short}
-            loading={loading && !data}
-            emptyMessage={
-              error
-                ? 'Trichter nicht verfügbar, solange der Endpunkt nicht antwortet.'
-                : 'Keine Trichter-Stufen im gewählten Zeitraum.'
-            }
-          />
-        )}
-
-        {/* Sortable Drilldown Table / Card List (in Retention replaced by ReelChannelPicker Stage 2) */}
-        {area !== 'cash' && area !== 'retention' && (
-          <DrilldownTable
-            rows={Array.isArray(data?.breakdown) ? data.breakdown : []}
-            title={areaMeta.breakdownTitle}
-            loading={loading && !data}
-            emptyMessage={
-              error
-                ? 'Detaildaten konnten nicht geladen werden.'
-                : 'Keine Einträge im gewählten Zeitraum.'
-            }
-          />
+            {area !== 'retention' && (
+              <DrilldownTable
+                rows={Array.isArray(data?.breakdown) ? data.breakdown : []}
+                title={areaMeta.breakdownTitle}
+                loading={loading && !data}
+                emptyMessage={
+                  error
+                    ? 'Detaildaten konnten nicht geladen werden.'
+                    : 'Keine Einträge im gewählten Zeitraum.'
+                }
+              />
+            )}
+          </div>
         )}
 
         {/* Existing KI-Karte SVG Funnel as collapsible Live Detail in Funnels tab */}

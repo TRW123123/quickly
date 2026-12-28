@@ -175,33 +175,70 @@ export default function CashHeader({ refreshNonce = 0 }: CashHeaderProps) {
         </div>
       )}
 
-      {/* 3 Spur-Ampeln */}
+      {/* 3 Spur-Ampeln with Power BI Bullet Progress Bars */}
       {spuren.length > 0 && (
-        <div className="relative mt-3 space-y-1.5 border-t border-white/[0.08] pt-2.5">
-          {spuren.map((sp) => (
-            <div
-              key={sp.id}
-              className="flex items-start justify-between gap-2 rounded-lg bg-white/[0.03] px-2.5 py-1.5"
-            >
-              <div className="flex min-w-0 items-start gap-2">
-                <span
-                  className={`mt-1 h-2 w-2 shrink-0 rounded-full ${AMPEL_DOT[sp.tone] || AMPEL_DOT.amber}`}
-                  aria-label={`Ampel ${sp.tone}`}
-                />
-                <div className="min-w-0">
-                  <div className="truncate text-[11px] font-semibold text-slate-100">
-                    {sp.label}
+        <div className="relative mt-3 space-y-2 border-t border-white/[0.08] pt-2.5">
+          {spuren.map((sp) => {
+            const barTone =
+              sp.tone === 'green'
+                ? 'bg-emerald-400'
+                : sp.tone === 'amber'
+                  ? 'bg-amber-400'
+                  : 'bg-rose-400';
+            // Estimate visual progress bar width from first EUR/number in summary vs target when parseable
+            const parseNum = (txt: string) => {
+              const eur = txt.match(/([\d.]+(?:,\d+)?)\s*€|([\d.]+(?:,\d+)?)\s*EUR/i);
+              if (eur) {
+                const raw = (eur[1] || eur[2]).replace(/\./g, '').replace(',', '.');
+                return Number(raw);
+              }
+              const cnt = txt.match(/(\d+)/);
+              return cnt ? Number(cnt[1]) : null;
+            };
+            const curVal = parseNum(sp.summary || '');
+            const tgtVal = parseNum(sp.target || '');
+            const pct =
+              curVal !== null && tgtVal !== null && tgtVal > 0
+                ? Math.max(4, Math.min(100, Math.round((curVal / tgtVal) * 100)))
+                : sp.tone === 'green'
+                  ? 88
+                  : sp.tone === 'amber'
+                    ? 35
+                    : 8;
+
+            return (
+              <div
+                key={sp.id}
+                className="rounded-xl bg-white/[0.04] px-3 py-2 ring-1 ring-white/[0.05]"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 items-start gap-2">
+                    <span
+                      className={`mt-1 h-2 w-2 shrink-0 rounded-full ${AMPEL_DOT[sp.tone] || AMPEL_DOT.amber}`}
+                      aria-label={`Ampel ${sp.tone}`}
+                    />
+                    <div className="min-w-0">
+                      <div className="truncate text-[11.5px] font-semibold text-slate-100">
+                        {sp.label}
+                      </div>
+                      <div className="truncate text-[10.5px] text-slate-400 tabular-nums">
+                        {sp.summary}
+                      </div>
+                    </div>
                   </div>
-                  <div className="truncate text-[10.5px] text-slate-400 tabular-nums">
-                    {sp.summary}
-                  </div>
+                  <span className="shrink-0 rounded bg-white/[0.07] px-1.5 py-0.5 text-right text-[9.5px] font-medium text-slate-300 tabular-nums">
+                    {sp.target}
+                  </span>
+                </div>
+                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.09]">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${barTone}`}
+                    style={{ width: `${pct}%` }}
+                  />
                 </div>
               </div>
-              <span className="hidden shrink-0 text-right text-[10px] text-slate-400 sm:inline">
-                {sp.target}
-              </span>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
