@@ -6,6 +6,7 @@ import {
   BiStackedSourceBar,
   BiTimeSeriesChart,
   GscPerformanceChart,
+  ReelTimelineChart,
   type BiDonutSlice,
   type BiRankedBarItem,
   type BiScatterPoint,
@@ -473,6 +474,13 @@ export function RetentionBiPanels({
 
   return (
     <div className="space-y-3.5">
+      {/* Chronological per-Reel Upload Performance Timeline */}
+      <ReelTimelineChart
+        reels={reels}
+        onSelectReel={onSelectReel}
+        loading={loading}
+      />
+
       {/* Primary: Channel-First Ranking (more important than platform!) */}
       {channelBars.length > 0 && (
         <BiRankedBarChart

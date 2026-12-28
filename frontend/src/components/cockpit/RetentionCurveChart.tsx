@@ -2,6 +2,7 @@ import { useId, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { formatInt } from '../../pages/mobile/mobileFormat';
 import type {
+  RetentionBreakdownRow,
   RetentionChannelSummary,
   RetentionPlatformSummary,
 } from '../../types/cockpit';
@@ -14,12 +15,14 @@ export interface OverlayReelCurve {
   color?: string;
 }
 
-export type RetentionGroupMode = 'channel' | 'platform';
-type SummarySortKey = 'views' | 'ret_3s_pct' | 'ret_50_pct' | 'completion_rate' | 'avg_watch_s' | 'reels_count';
+export type RetentionGroupMode = 'channel' | 'platform' | 'reel';
+type SummarySortKey = 'published_at' | 'views' | 'ret_3s_pct' | 'ret_50_pct' | 'completion_rate' | 'avg_watch_s' | 'reels_count';
+type ReelPreset = 'latest' | 'top_views' | 'top_3s' | 'flop_3s';
 
 interface RetentionCurveChartProps {
   series: unknown[];
   channelSeries?: unknown[];
+  reels?: RetentionBreakdownRow[];
   title?: string;
   loading?: boolean;
   hook3sPct?: number;
@@ -36,6 +39,7 @@ interface RetentionCurveChartProps {
   onRemoveCompared?: (id: string) => void;
   platformSummary?: RetentionPlatformSummary[];
   channelSummary?: RetentionChannelSummary[];
+  onOpenReel?: (pieceKey: string, brand?: string) => void;
 }
 
 interface NormalizedCurve {
@@ -46,6 +50,7 @@ interface NormalizedCurve {
   points: (number | null)[];
   sampleCount?: number;
   isPinned?: boolean;
+  isBenchmark?: boolean;
 }
 
 interface PlotPoint {
@@ -88,8 +93,21 @@ export const BRAND_COLORS: Record<string, string> = {
   pratik: '#EA580C',
 };
 
+const REEL_PALETTE = [
+  '#2563EB',
+  '#059669',
+  '#D97706',
+  '#C026D3',
+  '#DC2626',
+  '#06B6D4',
+  '#7C3AED',
+  '#EA580C',
+  '#0D9488',
+  '#E11D48',
+];
+
 const FALLBACK_COLORS = ['#059669', '#D97706', '#4F46E5', '#0284C7', '#7C3AED', '#E11D48', '#0D9488'];
-const PINNED_COLORS = ['#0F172A', '#7C3AED', '#0284C7', '#EA580C', '#059669'];
+const PINNED_COLORS = ['#0F172A', '#7C3AED', '#0284C7', '#EA580C', '#059669', '#C026D3', '#DC2626', '#06B6D4'];
 
 export function normalizePlatformId(raw: string): string {
   const norm = (raw || '').toLowerCase().trim();
@@ -145,6 +163,12 @@ function formatPctShort(value: number | null | undefined): string {
 function formatSecShort(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(Number(value))) return '—';
   return `${Number(value).toFixed(1).replace('.', ',')} s`;
+}
+
+function shortDate(raw: string | null | undefined): string {
+  const s = String(raw || '');
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return `${s.slice(8, 10)}.${s.slice(5, 7)}.`;
+  return '';
 }
 
 function parseCurves(series: unknown[], isChannel = false): { curves: NormalizedCurve[]; xLabels: string[] } {
@@ -279,7 +303,7 @@ function splitContiguousRuns(
   return runs;
 }
 
-const SORT_OPTIONS: { id: SummarySortKey; label: string }[] = [
+const SORT_OPTIONS_GROUP: { id: SummarySortKey; label: string }[] = [
   { id: 'views', label: 'Views' },
   { id: 'ret_3s_pct', label: '3s' },
   { id: 'ret_50_pct', label: '50%' },
@@ -288,9 +312,26 @@ const SORT_OPTIONS: { id: SummarySortKey; label: string }[] = [
   { id: 'reels_count', label: 'Reels' },
 ];
 
+const SORT_OPTIONS_REEL: { id: SummarySortKey; label: string }[] = [
+  { id: 'published_at', label: 'Neueste' },
+  { id: 'views', label: 'Views' },
+  { id: 'ret_3s_pct', label: '3s' },
+  { id: 'ret_50_pct', label: '50%' },
+  { id: 'completion_rate', label: 'Compl.' },
+  { id: 'avg_watch_s', label: 'Ø s' },
+];
+
+const REEL_PRESETS: { id: ReelPreset; label: string }[] = [
+  { id: 'latest', label: 'Neueste 6' },
+  { id: 'top_views', label: 'Top 6 Views' },
+  { id: 'top_3s', label: 'Top 6 3s' },
+  { id: 'flop_3s', label: 'Flop 6 3s' },
+];
+
 export default function RetentionCurveChart({
   series,
   channelSeries = [],
+  reels = [],
   title = 'Haltekurven übereinander',
   loading = false,
   hook3sPct = 10,
@@ -307,10 +348,31 @@ export default function RetentionCurveChart({
   onRemoveCompared,
   platformSummary = [],
   channelSummary = [],
+  onOpenReel,
 }: RetentionCurveChartProps) {
   const uid = useId().replace(/:/g, '');
   const svgRef = useRef<SVGSVGElement | null>(null);
+
+  const reelsWithCurves = useMemo(() => {
+    return (Array.isArray(reels) ? reels : [])
+      .filter((r) => r && r.piece_key && Array.isArray(r.curve_20) && r.curve_20.length >= 2)
+      .map((r) => {
+        const pl = normalizePlatformId(String(r.platform || 'ig'));
+        const meta = PLATFORM_COLORS[pl] || { label: pl.toUpperCase(), short: pl.toUpperCase(), color: '#64748B' };
+        return {
+          ...r,
+          __id: `${r.piece_key}:${pl}`,
+          __plat: pl,
+          __platShort: meta.short,
+          __dateShort: shortDate(r.published_at),
+          __points: (r.curve_20 as number[]).map((p) => clampPct(p)),
+        };
+      });
+  }, [reels]);
+
   const hasChannelOption = Array.isArray(channelSeries) && channelSeries.length > 0;
+  const hasReelOption = reelsWithCurves.length > 0;
+
   const [localGroupMode, setLocalGroupMode] = useState<RetentionGroupMode>(
     hasChannelOption ? 'channel' : 'platform'
   );
@@ -321,37 +383,141 @@ export default function RetentionCurveChart({
     else setLocalGroupMode(next);
   };
 
+  const isReelMode = activeMode === 'reel' && hasReelOption;
   const isChannelMode = activeMode === 'channel' && hasChannelOption;
-  const rawSeriesForMode = isChannelMode ? channelSeries : series;
 
-  const { curves, xLabels } = useMemo(
-    () => parseCurves(rawSeriesForMode, isChannelMode),
-    [rawSeriesForMode, isChannelMode]
-  );
+  // Per-Reel selection state (preset + manual overrides)
+  const [reelPreset, setReelPreset] = useState<ReelPreset>('latest');
+  const [customReelIds, setCustomReelIds] = useState<string[] | null>(null);
+  const [showBenchmark, setShowBenchmark] = useState<boolean>(true);
 
   const [localSelected, setLocalSelected] = useState<string[]>([]);
   const [showScatter, setShowScatter] = useState<boolean>(false);
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
   const [summarySort, setSummarySort] = useState<SummarySortKey>('views');
+  const [reelSort, setReelSort] = useState<SummarySortKey>('published_at');
+
+  // Preset-selected Reel IDs (default: latest 6 uploaded reels)
+  const presetReelIds = useMemo(() => {
+    const sorted = [...reelsWithCurves].sort((a, b) => {
+      if (reelPreset === 'latest') {
+        return String(b.published_at || '').localeCompare(String(a.published_at || '')) ||
+          Number(b.views || 0) - Number(a.views || 0);
+      }
+      if (reelPreset === 'top_views') {
+        return Number(b.views || 0) - Number(a.views || 0);
+      }
+      if (reelPreset === 'top_3s') {
+        return Number(b.ret_3s_pct ?? -1) - Number(a.ret_3s_pct ?? -1);
+      }
+      // flop_3s (lowest non-null 3s-hold)
+      const a3 = a.ret_3s_pct !== null && a.ret_3s_pct !== undefined ? Number(a.ret_3s_pct) : Infinity;
+      const b3 = b.ret_3s_pct !== null && b.ret_3s_pct !== undefined ? Number(b.ret_3s_pct) : Infinity;
+      return a3 - b3;
+    });
+    return sorted.slice(0, 6).map((r) => r.__id);
+  }, [reelsWithCurves, reelPreset]);
+
+  const activeReelIds = useMemo(() => {
+    if (customReelIds !== null) {
+      const validSet = new Set(reelsWithCurves.map((r) => r.__id));
+      const kept = customReelIds.filter((id) => validSet.has(id));
+      if (kept.length > 0) return kept;
+    }
+    return presetReelIds;
+  }, [customReelIds, reelsWithCurves, presetReelIds]);
+
+  const toggleReelId = (id: string) => {
+    setCustomReelIds((prev) => {
+      const base = prev !== null ? prev : presetReelIds;
+      if (base.includes(id)) {
+        const next = base.filter((x) => x !== id);
+        return next.length > 0 ? next : base;
+      }
+      return [...base, id].slice(-10);
+    });
+  };
+
+  // Average benchmark curve across all loaded reelsWithCurves (dashed slate reference line in Pro Reel mode)
+  const benchmarkCurve: NormalizedCurve | null = useMemo(() => {
+    if (!isReelMode || !showBenchmark || reelsWithCurves.length < 2) return null;
+    const len = 20;
+    const pts: (number | null)[] = [];
+    for (let i = 0; i < len; i++) {
+      let sum = 0;
+      let cnt = 0;
+      reelsWithCurves.forEach((r) => {
+        const v = r.__points[i];
+        if (v !== null && v !== undefined) {
+          sum += v;
+          cnt += 1;
+        }
+      });
+      pts.push(cnt > 0 ? Math.round((sum / cnt) * 10) / 10 : null);
+    }
+    return {
+      id: '__benchmark',
+      normId: '__benchmark',
+      label: `Ø Kanal (${reelsWithCurves.length})`,
+      color: '#475569',
+      points: pts,
+      isBenchmark: true,
+    };
+  }, [isReelMode, showBenchmark, reelsWithCurves]);
+
+  // Build normalized curves for current mode
+  const reelModeCurves: NormalizedCurve[] = useMemo(() => {
+    if (!isReelMode) return [];
+    const byId = new Map(reelsWithCurves.map((r) => [r.__id, r]));
+    return activeReelIds
+      .map((id, idx) => {
+        const r = byId.get(id);
+        if (!r) return null;
+        return {
+          id: r.__id,
+          normId: r.__id,
+          label: r.__dateShort ? `${r.piece_key} · ${r.__dateShort}` : r.piece_key,
+          color: REEL_PALETTE[idx % REEL_PALETTE.length],
+          points: r.__points,
+        };
+      })
+      .filter(Boolean) as NormalizedCurve[];
+  }, [isReelMode, reelsWithCurves, activeReelIds]);
+
+  const rawSeriesForGroup = isChannelMode ? channelSeries : series;
+  const parsedGroup = useMemo(
+    () => parseCurves(rawSeriesForGroup, isChannelMode),
+    [rawSeriesForGroup, isChannelMode]
+  );
+
+  const curves = isReelMode ? reelModeCurves : parsedGroup.curves;
+  const xLabels = isReelMode
+    ? Array.from({ length: 20 }, (_, i) => `${Math.round((i / 19) * 100)} %`)
+    : parsedGroup.xLabels;
 
   const isControlled = isChannelMode
     ? Array.isArray(selectedBrands) && typeof onToggleBrand === 'function'
-    : Array.isArray(selectedPlatforms) && typeof onTogglePlatform === 'function';
+    : !isReelMode && Array.isArray(selectedPlatforms) && typeof onTogglePlatform === 'function';
 
   const activeList = useMemo(() => {
     if (isChannelMode && isControlled && Array.isArray(selectedBrands)) {
       return selectedBrands.map((b) => b.toLowerCase().trim());
     }
-    if (!isChannelMode && isControlled && Array.isArray(selectedPlatforms)) {
+    if (!isChannelMode && !isReelMode && isControlled && Array.isArray(selectedPlatforms)) {
       return selectedPlatforms.map(normalizePlatformId);
     }
     return localSelected;
-  }, [isChannelMode, isControlled, selectedBrands, selectedPlatforms, localSelected]);
+  }, [isChannelMode, isReelMode, isControlled, selectedBrands, selectedPlatforms, localSelected]);
 
   const isAllSelected = activeList.length === 0;
-  const isItemActive = (normId: string) => isAllSelected || activeList.includes(normId);
+  const isItemActive = (normId: string) =>
+    isReelMode ? activeReelIds.includes(normId) : isAllSelected || activeList.includes(normId);
 
   const handleToggle = (normId: string) => {
+    if (isReelMode) {
+      toggleReelId(normId);
+      return;
+    }
     if (isChannelMode && isControlled && onToggleBrand) {
       onToggleBrand(normId);
       return;
@@ -372,7 +538,7 @@ export default function RetentionCurveChart({
       onSelectAllBrands();
       return;
     }
-    if (!isChannelMode && isControlled && onSelectAllPlatforms) {
+    if (!isChannelMode && !isReelMode && isControlled && onSelectAllPlatforms) {
       onSelectAllPlatforms();
       return;
     }
@@ -380,43 +546,44 @@ export default function RetentionCurveChart({
   };
 
   const visibleCurves = useMemo(
-    () => curves.filter((c) => isItemActive(c.normId)),
+    () => (isReelMode ? curves : curves.filter((c) => isItemActive(c.normId))),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [curves, activeList]
+    [isReelMode, curves, activeList]
   );
 
   const visibleBackgroundCurves = useMemo(() => {
     if (!showScatter || backgroundCurves.length === 0) return [];
-    return backgroundCurves
-      .slice(0, 28)
-      .map((bc, idx) => ({
-        id: bc.id,
-        color: bc.color || getStyleForItem(normalizePlatformId(bc.platform), idx, false).color,
-        points: bc.points.map((p) => clampPct(p)),
-      }));
+    return backgroundCurves.slice(0, 28).map((bc, idx) => ({
+      id: bc.id,
+      color: bc.color || getStyleForItem(normalizePlatformId(bc.platform), idx, false).color,
+      points: bc.points.map((p) => clampPct(p)),
+    }));
   }, [showScatter, backgroundCurves]);
 
   const normalizedCompared: NormalizedCurve[] = useMemo(
     () =>
-      comparedCurves.map((cc, idx) => {
-        const normId = normalizePlatformId(cc.platform);
-        const meta = getStyleForItem(normId, idx, false);
-        return {
-          id: `pin-${cc.id}`,
-          normId,
-          label: `${cc.label} (${meta.short})`,
-          color: cc.color || PINNED_COLORS[idx % PINNED_COLORS.length],
-          points: cc.points.map((p) => clampPct(p)),
-          isPinned: true,
-        };
-      }),
-    [comparedCurves]
+      isReelMode
+        ? []
+        : comparedCurves.map((cc, idx) => {
+            const normId = normalizePlatformId(cc.platform);
+            const meta = getStyleForItem(normId, idx, false);
+            return {
+              id: `pin-${cc.id}`,
+              normId,
+              label: `${cc.label} (${meta.short})`,
+              color: cc.color || PINNED_COLORS[idx % PINNED_COLORS.length],
+              points: cc.points.map((p) => clampPct(p)),
+              isPinned: true,
+            };
+          }),
+    [isReelMode, comparedCurves]
   );
 
-  const inspectableCurves = useMemo(
-    () => [...visibleCurves, ...normalizedCompared],
-    [visibleCurves, normalizedCompared]
-  );
+  const inspectableCurves = useMemo(() => {
+    const out = [...visibleCurves, ...normalizedCompared];
+    if (benchmarkCurve) out.push(benchmarkCurve);
+    return out;
+  }, [visibleCurves, normalizedCompared, benchmarkCurve]);
 
   const pointCount = Math.max(
     xLabels.length,
@@ -434,10 +601,11 @@ export default function RetentionCurveChart({
     };
     visibleCurves.forEach((c) => scan(c.points));
     normalizedCompared.forEach((c) => scan(c.points));
+    if (benchmarkCurve) scan(benchmarkCurve.points);
     if (showScatter) visibleBackgroundCurves.forEach((c) => scan(c.points));
     if (peak <= 100) return 100;
     return Math.min(200, Math.ceil(peak / 25) * 25);
-  }, [visibleCurves, normalizedCompared, showScatter, visibleBackgroundCurves]);
+  }, [visibleCurves, normalizedCompared, benchmarkCurve, showScatter, visibleBackgroundCurves]);
 
   const yTicks = useMemo(() => {
     if (maxY <= 100) return [0, 25, 50, 75, 100];
@@ -446,28 +614,63 @@ export default function RetentionCurveChart({
     return [0, 50, 100, 150, 200];
   }, [maxY]);
 
+  const activeReelColorMap = useMemo(() => {
+    const m = new Map<string, string>();
+    reelModeCurves.forEach((c) => m.set(c.normId, c.color));
+    return m;
+  }, [reelModeCurves]);
+
   const sortedSummaryRows = useMemo(() => {
+    const sortKey = isReelMode ? reelSort : summarySort;
     const valOf = (row: Record<string, unknown>) => {
-      const v = row[summarySort];
+      const v = row[sortKey];
       return v !== null && v !== undefined && Number.isFinite(Number(v)) ? Number(v) : -Infinity;
     };
+
+    if (isReelMode) {
+      return [...reelsWithCurves]
+        .sort((a, b) => {
+          if (sortKey === 'published_at') {
+            return String(b.published_at || '').localeCompare(String(a.published_at || ''));
+          }
+          return valOf(b as unknown as Record<string, unknown>) - valOf(a as unknown as Record<string, unknown>);
+        })
+        .slice(0, 24)
+        .map((r) => ({
+          id: r.__id,
+          piece_key: r.piece_key,
+          brand: r.brand,
+          label: r.piece_key,
+          subtag: [r.__platShort, r.__dateShort].filter(Boolean).join(' · '),
+          color: activeReelColorMap.get(r.__id) || '#CBD5E1',
+          views: Number(r.views || 0),
+          ret_3s_pct: r.ret_3s_pct ?? null,
+          ret_50_pct: r.ret_50_pct ?? null,
+          completion_rate: r.completion_rate ?? null,
+          avg_watch_s: r.avg_watch_s ?? null,
+          countTag: null as string | null,
+        }));
+    }
+
     if (isChannelMode && channelSummary.length > 0) {
       return [...channelSummary]
         .sort((a, b) => valOf(b as unknown as Record<string, unknown>) - valOf(a as unknown as Record<string, unknown>))
         .map((r, idx) => ({
           id: r.brand.toLowerCase(),
+          piece_key: null as string | null,
+          brand: r.brand,
           label: r.handle || r.label,
+          subtag: '',
           color: getBrandColor(r.brand, idx),
-          curves_count: r.curves_count,
-          reels_count: r.reels_count,
           views: r.views,
           ret_3s_pct: r.ret_3s_pct,
           ret_50_pct: r.ret_50_pct,
           completion_rate: r.completion_rate,
           avg_watch_s: r.avg_watch_s,
-          platforms: r.platforms,
+          countTag: `(${r.curves_count}/${r.reels_count})`,
         }));
     }
+
     return [...platformSummary]
       .sort((a, b) => valOf(b as unknown as Record<string, unknown>) - valOf(a as unknown as Record<string, unknown>))
       .map((r, idx) => {
@@ -475,19 +678,20 @@ export default function RetentionCurveChart({
         const meta = getStyleForItem(normId, idx, false);
         return {
           id: normId,
+          piece_key: null as string | null,
+          brand: undefined as string | undefined,
           label: meta.label,
+          subtag: '',
           color: meta.color,
-          curves_count: r.curves_count,
-          reels_count: r.reels_count,
           views: r.views,
           ret_3s_pct: r.ret_3s_pct,
           ret_50_pct: r.ret_50_pct,
           completion_rate: r.completion_rate,
           avg_watch_s: r.avg_watch_s,
-          platforms: [] as string[],
+          countTag: `(${r.curves_count}/${r.reels_count})`,
         };
       });
-  }, [isChannelMode, channelSummary, platformSummary, summarySort]);
+  }, [isReelMode, isChannelMode, reelsWithCurves, channelSummary, platformSummary, summarySort, reelSort, activeReelColorMap]);
 
   if (loading && curves.length === 0 && normalizedCompared.length === 0) {
     return (
@@ -535,11 +739,13 @@ export default function RetentionCurveChart({
           pointCount > 1 ? `${Math.round((i / (pointCount - 1)) * 100)} %` : '0 %'
         );
 
-  const hasScatterOption = backgroundCurves.length > 1;
+  const hasScatterOption = !isReelMode && backgroundCurves.length > 1;
+  const currentSortOptions = isReelMode ? SORT_OPTIONS_REEL : SORT_OPTIONS_GROUP;
+  const currentSortVal = isReelMode ? reelSort : summarySort;
 
   return (
     <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03),0_4px_14px_-6px_rgba(15,23,42,0.05)]">
-      {/* Header: Title + Channel/Platform Switcher + Scatter Toggle */}
+      {/* Header: Title + 3-Way Mode Switcher (Nach Kanal | Nach Plattform | Pro Reel) */}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <h2 className="truncate text-[13px] font-semibold tracking-[-0.01em] text-slate-900">
@@ -553,37 +759,68 @@ export default function RetentionCurveChart({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {hasChannelOption && (
+          {(hasChannelOption || hasReelOption) && (
             <div
               className="inline-flex items-center rounded-lg border border-slate-200/80 bg-slate-100/80 p-0.5"
               role="group"
               aria-label="Haltekurven gruppieren nach"
             >
-              <button
-                type="button"
-                onClick={() => setMode('channel')}
-                aria-pressed={isChannelMode}
-                className={`min-h-[26px] rounded-md px-2 text-[10.5px] font-semibold transition-all ${
-                  isChannelMode
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-500 active:text-slate-800'
-                }`}
-              >
-                Nach Kanal
-              </button>
+              {hasChannelOption && (
+                <button
+                  type="button"
+                  onClick={() => setMode('channel')}
+                  aria-pressed={isChannelMode}
+                  className={`min-h-[26px] rounded-md px-2 text-[10.5px] font-semibold transition-all ${
+                    isChannelMode
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-500 active:text-slate-800'
+                  }`}
+                >
+                  Pro Kanal
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setMode('platform')}
-                aria-pressed={!isChannelMode}
+                aria-pressed={!isChannelMode && !isReelMode}
                 className={`min-h-[26px] rounded-md px-2 text-[10.5px] font-semibold transition-all ${
-                  !isChannelMode
+                  !isChannelMode && !isReelMode
                     ? 'bg-white text-slate-900 shadow-sm'
                     : 'text-slate-500 active:text-slate-800'
                 }`}
               >
-                Nach Plattform
+                Plattform
               </button>
+              {hasReelOption && (
+                <button
+                  type="button"
+                  onClick={() => setMode('reel')}
+                  aria-pressed={isReelMode}
+                  className={`min-h-[26px] rounded-md px-2 text-[10.5px] font-semibold transition-all ${
+                    isReelMode
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-500 active:text-slate-800'
+                  }`}
+                >
+                  Pro Reel
+                </button>
+              )}
             </div>
+          )}
+
+          {isReelMode && (
+            <button
+              type="button"
+              onClick={() => setShowBenchmark((prev) => !prev)}
+              aria-pressed={showBenchmark}
+              className={`inline-flex min-h-[28px] items-center gap-1 rounded-lg border px-2 text-[10.5px] font-semibold transition-colors ${
+                showBenchmark
+                  ? 'border-slate-400/60 bg-slate-100 text-slate-800'
+                  : 'border-slate-200/80 bg-white text-slate-400'
+              }`}
+            >
+              Ø Linie
+            </button>
           )}
 
           {hasScatterOption && (
@@ -603,6 +840,38 @@ export default function RetentionCurveChart({
         </div>
       </div>
 
+      {/* Pro Reel Quick Presets (Neueste 6 | Top 6 Views | Top 6 3s | Flop 6 3s) */}
+      {isReelMode && (
+        <div className="mb-2.5 flex flex-wrap items-center gap-1.5" role="group" aria-label="Reel-Vorauswahl">
+          {REEL_PRESETS.map((p) => {
+            const active = customReelIds === null && reelPreset === p.id;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  setReelPreset(p.id);
+                  setCustomReelIds(null);
+                }}
+                aria-pressed={active}
+                className={`min-h-[26px] rounded-lg border px-2 text-[10.5px] font-semibold transition-all ${
+                  active
+                    ? 'border-indigo-500/40 bg-indigo-50 text-indigo-700'
+                    : 'border-slate-200/80 bg-slate-50 text-slate-500 active:bg-slate-100'
+                }`}
+              >
+                {p.label}
+              </button>
+            );
+          })}
+          {customReelIds !== null && (
+            <span className="rounded-lg border border-slate-200 bg-slate-900 px-2 py-0.5 text-[10.5px] font-semibold text-white">
+              Eigene ({activeReelIds.length})
+            </span>
+          )}
+        </div>
+      )}
+
       {curves.length === 0 && normalizedCompared.length === 0 ? (
         <p className="py-6 text-center text-sm text-slate-400">
           Keine normierten Haltekurven für die aktuelle Auswahl vorhanden.
@@ -614,9 +883,9 @@ export default function RetentionCurveChart({
             <div
               className="mb-2.5 flex flex-wrap items-center gap-1.5"
               role="group"
-              aria-label={isChannelMode ? 'Kanal-Kurven anwählen' : 'Plattform-Kurven anwählen'}
+              aria-label="Kurven an- und abwählen"
             >
-              {curves.length > 1 && (
+              {!isReelMode && curves.length > 1 && (
                 <button
                   type="button"
                   onClick={handleSelectAll}
@@ -632,14 +901,14 @@ export default function RetentionCurveChart({
               )}
               {curves.map((c) => {
                 const active = isItemActive(c.normId);
-                const explicitlySelected = !isAllSelected && activeList.includes(c.normId);
+                const explicitlySelected = !isReelMode && !isAllSelected && activeList.includes(c.normId);
                 return (
                   <button
                     key={c.id}
                     type="button"
                     onClick={() => handleToggle(c.normId)}
                     aria-pressed={active}
-                    className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-all ${
+                    className={`inline-flex min-h-[28px] items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-all ${
                       explicitlySelected
                         ? 'border-slate-900/20 bg-slate-900 text-white shadow-sm'
                         : active
@@ -652,7 +921,7 @@ export default function RetentionCurveChart({
                       style={{ backgroundColor: c.color }}
                       aria-hidden="true"
                     />
-                    <span>{c.label}</span>
+                    <span className={isReelMode ? 'font-mono text-[10.5px]' : ''}>{c.label}</span>
                     {c.sampleCount !== undefined && (
                       <span
                         className={`text-[10px] tabular-nums ${
@@ -665,10 +934,16 @@ export default function RetentionCurveChart({
                   </button>
                 );
               })}
+              {benchmarkCurve && (
+                <span className="inline-flex min-h-[28px] items-center gap-1.5 rounded-full border border-dashed border-slate-300 bg-slate-50 px-2.5 text-[10.5px] font-medium text-slate-600">
+                  <span className="h-0.5 w-3 border-t-2 border-dashed border-slate-500" aria-hidden="true" />
+                  <span>{benchmarkCurve.label}</span>
+                </span>
+              )}
             </div>
           )}
 
-          {/* Pinned Individual Reel Comparison Chips */}
+          {/* Pinned Individual Reel Comparison Chips (in Kanal / Plattform modes) */}
           {normalizedCompared.length > 0 && (
             <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
               {normalizedCompared.map((cc) => {
@@ -725,8 +1000,8 @@ export default function RetentionCurveChart({
                     x2="0"
                     y2="1"
                   >
-                    <stop offset="0%" stopColor={curve.color} stopOpacity="0.14" />
-                    <stop offset="85%" stopColor={curve.color} stopOpacity="0.02" />
+                    <stop offset="0%" stopColor={curve.color} stopOpacity={isReelMode ? '0.07' : '0.14'} />
+                    <stop offset="85%" stopColor={curve.color} stopOpacity="0.01" />
                     <stop offset="100%" stopColor={curve.color} stopOpacity="0" />
                   </linearGradient>
                 ))}
@@ -829,6 +1104,24 @@ export default function RetentionCurveChart({
                 );
               })}
 
+              {/* Dashed Channel Benchmark Line (in Pro Reel mode) */}
+              {benchmarkCurve &&
+                splitContiguousRuns(benchmarkCurve.points, xForIndex, yForPct).map((run, rIdx) => {
+                  const p = buildMonotonePath(run);
+                  return p ? (
+                    <path
+                      key={`bench-${rIdx}`}
+                      d={p}
+                      fill="none"
+                      stroke="#475569"
+                      strokeOpacity="0.7"
+                      strokeWidth="1.8"
+                      strokeDasharray="5 4"
+                      strokeLinecap="round"
+                    />
+                  ) : null;
+                })}
+
               {activeIdx !== null && (
                 <line
                   x1={xForIndex(activeIdx, pointCount)}
@@ -864,7 +1157,7 @@ export default function RetentionCurveChart({
                               d={strokePath}
                               fill="none"
                               stroke={curve.color}
-                              strokeWidth="2.4"
+                              strokeWidth={isReelMode ? '2.15' : '2.4'}
                               strokeLinecap="round"
                               strokeLinejoin="round"
                             />
@@ -878,17 +1171,17 @@ export default function RetentionCurveChart({
                         <circle
                           cx={xForIndex(activeIdx, curve.points.length)}
                           cy={yForPct(activeVal)}
-                          r="6.5"
+                          r="6"
                           fill={curve.color}
                           fillOpacity="0.16"
                         />
                         <circle
                           cx={xForIndex(activeIdx, curve.points.length)}
                           cy={yForPct(activeVal)}
-                          r="3.5"
+                          r="3.2"
                           fill={curve.color}
                           stroke="#ffffff"
-                          strokeWidth="1.75"
+                          strokeWidth="1.6"
                         />
                       </g>
                     )}
@@ -991,25 +1284,31 @@ export default function RetentionCurveChart({
             </div>
           ) : (
             <p className="mt-2 text-center text-[11px] text-slate-400">
-              Tippen oder ziehen zum Vergleichen · Kurven oben nach Kanal oder Plattform anwählen
+              {isReelMode
+                ? 'Tippen auf Kurve zum Vergleichen · Zeilen unten schalten einzelne Reels an/aus'
+                : 'Tippen oder ziehen zum Vergleichen · Kurven oben pro Kanal, Plattform oder Reel umschalten'}
             </p>
           )}
 
-          {/* Sortable Per-Channel / Per-Platform Comparison Table */}
+          {/* Sortable Per-Channel / Per-Platform / Per-Reel Comparison List */}
           {sortedSummaryRows.length > 0 && (
             <div className="mt-3.5 border-t border-slate-100 pt-3">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[10.5px] font-semibold uppercase tracking-[0.07em] text-slate-400">
-                  {isChannelMode ? 'Vergleich pro Kanal (sortierbar)' : 'Vergleich pro Plattform (sortierbar)'}
+                  {isReelMode
+                    ? `Hochgeladene Reels mit Kurve (${reelsWithCurves.length})`
+                    : isChannelMode
+                      ? 'Vergleich pro Kanal (sortierbar)'
+                      : 'Vergleich pro Plattform (sortierbar)'}
                 </span>
                 <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Sortieren nach">
-                  {SORT_OPTIONS.map((opt) => {
-                    const active = summarySort === opt.id;
+                  {currentSortOptions.map((opt) => {
+                    const active = currentSortVal === opt.id;
                     return (
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() => setSummarySort(opt.id)}
+                        onClick={() => (isReelMode ? setReelSort(opt.id) : setSummarySort(opt.id))}
                         aria-pressed={active}
                         className={`min-h-[24px] rounded-md px-2 text-[10px] font-semibold transition-colors ${
                           active
@@ -1025,48 +1324,72 @@ export default function RetentionCurveChart({
               </div>
 
               <div className="mb-1 grid grid-cols-[1fr_auto_auto_auto_auto] items-center gap-2 px-2 text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
-                <span>{isChannelMode ? 'Kanal' : 'Plattform'}</span>
+                <span>{isReelMode ? 'Reel' : isChannelMode ? 'Kanal' : 'Plattform'}</span>
                 <span className="text-right">Views</span>
                 <span className="w-10 text-right">3s</span>
                 <span className="w-10 text-right">50%</span>
                 <span className="w-10 text-right">Ø s</span>
               </div>
 
-              <div className="space-y-1">
+              <div className={isReelMode ? 'max-h-[290px] space-y-1 overflow-y-auto pr-0.5' : 'space-y-1'}>
                 {sortedSummaryRows.map((row) => {
                   const active = isItemActive(row.id);
                   return (
-                    <button
+                    <div
                       key={row.id}
-                      type="button"
-                      onClick={() => handleToggle(row.id)}
-                      aria-pressed={active}
-                      className={`grid w-full grid-cols-[1fr_auto_auto_auto_auto] items-center gap-2 rounded-xl px-2 py-1.5 text-left text-[11.5px] tabular-nums transition-all ${
+                      className={`flex items-center gap-1.5 rounded-xl transition-all ${
                         active
-                          ? 'bg-slate-50/90 text-slate-800 active:bg-slate-100'
-                          : 'bg-transparent text-slate-400 opacity-50 active:opacity-80'
+                          ? 'bg-slate-50/95 text-slate-800'
+                          : 'bg-transparent text-slate-400 opacity-55'
                       }`}
                     >
-                      <span className="flex min-w-0 items-center gap-1.5 font-semibold">
-                        <span
-                          className="h-2.5 w-2.5 shrink-0 rounded-full"
-                          style={{ backgroundColor: row.color }}
-                          aria-hidden="true"
-                        />
-                        <span className="truncate">{row.label}</span>
-                        <span className="text-[10px] font-normal text-slate-400">
-                          ({row.curves_count}/{row.reels_count})
+                      <button
+                        type="button"
+                        onClick={() => handleToggle(row.id)}
+                        aria-pressed={active}
+                        className="grid min-w-0 flex-1 grid-cols-[1fr_auto_auto_auto_auto] items-center gap-2 px-2 py-1.5 text-left text-[11.5px] tabular-nums active:bg-slate-100"
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5 font-semibold">
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: row.color }}
+                            aria-hidden="true"
+                          />
+                          <span className={`truncate ${isReelMode ? 'font-mono text-[11px]' : ''}`}>
+                            {row.label}
+                          </span>
+                          {row.subtag && (
+                            <span className="shrink-0 text-[9.5px] font-normal text-slate-400">
+                              {row.subtag}
+                            </span>
+                          )}
+                          {row.countTag && (
+                            <span className="shrink-0 text-[10px] font-normal text-slate-400">
+                              {row.countTag}
+                            </span>
+                          )}
                         </span>
-                      </span>
-                      <span className="text-right font-semibold text-slate-900">
-                        {formatCompactCount(row.views)}
-                      </span>
-                      <span className="w-10 text-right">{formatPctShort(row.ret_3s_pct)}</span>
-                      <span className="w-10 text-right">{formatPctShort(row.ret_50_pct)}</span>
-                      <span className="w-10 text-right text-slate-500">
-                        {formatSecShort(row.avg_watch_s)}
-                      </span>
-                    </button>
+                        <span className="text-right font-semibold text-slate-900">
+                          {formatCompactCount(row.views)}
+                        </span>
+                        <span className="w-10 text-right">{formatPctShort(row.ret_3s_pct)}</span>
+                        <span className="w-10 text-right">{formatPctShort(row.ret_50_pct)}</span>
+                        <span className="w-10 text-right text-slate-500">
+                          {formatSecShort(row.avg_watch_s)}
+                        </span>
+                      </button>
+
+                      {isReelMode && onOpenReel && row.piece_key && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenReel(row.piece_key as string, row.brand)}
+                          title="Reel-Detail öffnen"
+                          className="mr-1 flex h-7 shrink-0 items-center justify-center rounded-lg border border-slate-200/80 bg-white px-1.5 text-[10px] font-semibold text-slate-600 active:bg-slate-100"
+                        >
+                          ↗
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
               </div>

@@ -732,8 +732,11 @@ export default function MobileZahlen() {
     const norm = String(nextBrand || 'all').toLowerCase().trim();
     if (!norm || norm === 'all') {
       setSelectedBrands([]);
+      setRetentionGroupMode('channel');
     } else {
       setSelectedBrands([norm]);
+      // Selecting a single channel automatically switches the curve view to individual uploaded Reels
+      setRetentionGroupMode('reel');
     }
     setPieceKey('');
   }, []);
@@ -742,18 +745,29 @@ export default function MobileZahlen() {
     const norm = String(rawBrand || 'all').toLowerCase().trim();
     if (!norm || norm === 'all') {
       setSelectedBrands([]);
+      setRetentionGroupMode('channel');
       return;
     }
     setSelectedBrands((prev) => {
-      if (prev.length === 0) return [norm];
-      if (prev.includes(norm)) return prev.filter((b) => b !== norm);
-      return [...prev, norm];
+      const next =
+        prev.length === 0
+          ? [norm]
+          : prev.includes(norm)
+            ? prev.filter((b) => b !== norm)
+            : [...prev, norm];
+      if (next.length === 1) {
+        setRetentionGroupMode('reel');
+      } else if (next.length === 0) {
+        setRetentionGroupMode('channel');
+      }
+      return next;
     });
     setPieceKey('');
   }, []);
 
   const handleSelectAllBrands = useCallback(() => {
     setSelectedBrands([]);
+    setRetentionGroupMode('channel');
   }, []);
 
   const handleTogglePlatform = useCallback((rawPlat) => {
@@ -782,9 +796,9 @@ export default function MobileZahlen() {
       if (prev.some((item) => item.id === id)) {
         return prev.filter((item) => item.id !== id);
       }
-      // Keep up to 4 pinned comparison reels so the chart stays crisp on mobile
+      // Keep up to 8 pinned comparison reels
       const next = [...prev, { id, platform: plat, label: row.piece_key, points: row.curve_20 }];
-      return next.slice(-4);
+      return next.slice(-8);
     });
   }, []);
 
@@ -1208,6 +1222,7 @@ export default function MobileZahlen() {
                     : []
               }
               channelSeries={Array.isArray(data?.channel_series) ? data.channel_series : []}
+              reels={Array.isArray(data?.breakdown) ? data.breakdown : cachedRetentionReels}
               loading={loading && !data}
               groupMode={retentionGroupMode}
               onGroupModeChange={setRetentionGroupMode}
@@ -1222,6 +1237,7 @@ export default function MobileZahlen() {
               onRemoveCompared={handleRemoveComparedReel}
               platformSummary={Array.isArray(data?.platform_summary) ? data.platform_summary : []}
               channelSummary={Array.isArray(data?.channel_summary) ? data.channel_summary : []}
+              onOpenReel={(nextKey) => setPieceKey(nextKey)}
             />
 
             <RetentionBiPanels

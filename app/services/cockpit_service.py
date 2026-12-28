@@ -2108,8 +2108,26 @@ async def get_retention_cockpit(
             )
         )
 
+    # Include both top-viewed reels AND the 50 most recently uploaded reels so brand-new uploads never get clipped
+    by_views = sorted(items, key=lambda x: x["views"], reverse=True)
+    by_recent = sorted(items, key=lambda x: str(x.get("published_at") or ""), reverse=True)
+    selected_for_breakdown: list[dict[str, Any]] = []
+    seen_bd: set[tuple[str, str, str]] = set()
+    for src_list, cap in ((by_views, 100), (by_recent, 50)):
+        added = 0
+        for it in src_list:
+            k = (it["brand"], it["piece_key"].lower(), it["platform"])
+            if k in seen_bd:
+                continue
+            seen_bd.add(k)
+            selected_for_breakdown.append(it)
+            added += 1
+            if added >= cap:
+                break
+    selected_for_breakdown.sort(key=lambda x: x["views"], reverse=True)
+
     breakdown: list[dict[str, Any]] = []
-    for i in sorted(items, key=lambda x: x["views"], reverse=True)[:100]:
+    for i in selected_for_breakdown:
         pkey_idx = (i["brand"], i["piece_key"].lower())
         yt_id = i.get("yt_id") or yt_id_by_piece.get(pkey_idx)
         curve_20 = i.get("curve_20") or []
