@@ -27,6 +27,7 @@ import { formatEur, formatInt, formatShortDate } from './mobileFormat';
 import { MOBILE_CACHE_KEYS, fetchCached, getCached, isFresh } from './mobileCache';
 
 const AREAS = [
+  { id: 'cash', label: 'Cash', breakdownTitle: '5-Zahlen Cash-Header', accentDot: 'bg-emerald-400' },
   { id: 'outreach', label: 'Outreach', breakdownTitle: 'Kanäle & Kampagnen', accentDot: 'bg-indigo-400' },
   { id: 'seo', label: 'SEO', breakdownTitle: 'Domains & Sichtbarkeit', accentDot: 'bg-emerald-400' },
   { id: 'retention', label: 'Retention', breakdownTitle: 'Reels & Haltewerte', accentDot: 'bg-violet-400' },
@@ -106,12 +107,92 @@ const DEFAULT_OUTREACH_CHANNELS = [
 ];
 
 const DEFAULT_RETENTION_PLATFORMS = [
-  { id: 'all', label: 'Alle Plattformen' },
-  { id: 'instagram', label: 'Instagram' },
-  { id: 'tiktok', label: 'TikTok' },
-  { id: 'youtube', label: 'YouTube' },
-  { id: 'facebook', label: 'Facebook' },
+  { id: 'ig', label: 'Instagram', color: '#e11d48' },
+  { id: 'tt', label: 'TikTok', color: '#0f172a' },
+  { id: 'yt', label: 'YouTube', color: '#dc2626' },
+  { id: 'fb', label: 'Facebook', color: '#4f46e5' },
 ];
+
+function RetentionPlatformMultiBar({
+  selectedPlatforms,
+  onTogglePlatform,
+  onSelectAll,
+  platformSummary,
+}) {
+  const countByPlat = useMemo(() => {
+    const m = new Map();
+    (Array.isArray(platformSummary) ? platformSummary : []).forEach((p) => {
+      if (p?.platform) m.set(String(p.platform).toLowerCase(), p);
+    });
+    return m;
+  }, [platformSummary]);
+
+  const isAll = selectedPlatforms.length === 0;
+
+  return (
+    <div className="relative border-t border-slate-900/[0.05]">
+      <div
+        className="no-scrollbar flex items-center gap-1.5 overflow-x-auto px-4 py-1.5 pr-8"
+        role="group"
+        aria-label="Plattformen übereinander anwählen"
+      >
+        <button
+          type="button"
+          onClick={onSelectAll}
+          aria-pressed={isAll}
+          className={`min-h-[30px] shrink-0 rounded-lg border px-2.5 text-[11.5px] font-medium transition-colors ${
+            isAll
+              ? 'border-indigo-500/40 bg-indigo-50/90 font-semibold text-indigo-700'
+              : 'border-transparent bg-transparent text-slate-500 active:bg-slate-100'
+          }`}
+        >
+          Alle Plattformen
+        </button>
+
+        {DEFAULT_RETENTION_PLATFORMS.map((opt) => {
+          const active = !isAll && selectedPlatforms.includes(opt.id);
+          const stat = countByPlat.get(opt.id);
+          const curvesCount = stat?.curves_count ?? null;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => onTogglePlatform(opt.id)}
+              aria-pressed={isAll || active}
+              className={`inline-flex min-h-[30px] shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-medium transition-colors ${
+                active
+                  ? 'border-slate-900/20 bg-slate-900 font-semibold text-white shadow-sm'
+                  : isAll
+                    ? 'border-slate-200/70 bg-white/80 text-slate-700 active:bg-slate-100'
+                    : 'border-transparent bg-transparent text-slate-400 active:bg-slate-100'
+              }`}
+            >
+              <span
+                className="h-2 w-2 rounded-full"
+                style={{ backgroundColor: opt.color }}
+                aria-hidden="true"
+              />
+              <span>{opt.label}</span>
+              {curvesCount !== null && curvesCount > 0 && (
+                <span
+                  className={`text-[10px] tabular-nums ${
+                    active ? 'text-slate-300' : 'text-slate-400'
+                  }`}
+                >
+                  {curvesCount}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+      <div
+        className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-[#F4F5F7] via-[#F4F5F7]/80 to-transparent"
+        aria-hidden="true"
+      />
+    </div>
+  );
+}
 
 const DEFAULT_CRM_SEGMENTS = [{ id: 'all', label: 'Alle Segmente' }];
 
@@ -450,36 +531,51 @@ export default function MobileZahlen() {
   const [searchParams, setSearchParams] = useSearchParams();
   const initialArea = VALID_AREAS.has(searchParams.get('area') || '')
     ? searchParams.get('area')
-    : 'outreach';
+    : 'cash';
 
   const [area, setArea] = useState(initialArea);
   const [period, setPeriod] = useState('30d');
   const [channel, setChannel] = useState('all');
   const [domain, setDomain] = useState('all');
   const [brand, setBrand] = useState('all');
-  const [platform, setPlatform] = useState('all');
+  const [selectedPlatforms, setSelectedPlatforms] = useState([]);
+  const [comparedReels, setComparedReels] = useState([]);
   const [pieceKey, setPieceKey] = useState('');
   const [segment, setSegment] = useState('all');
 
+  const platformParam = useMemo(
+    () => (selectedPlatforms.length === 0 ? 'all' : [...selectedPlatforms].sort().join(',')),
+    [selectedPlatforms]
+  );
+
   const queryParams = useMemo(() => {
     switch (area) {
+      case 'cash':
+        return null;
       case 'outreach':
         return { period, channel };
       case 'seo':
         return { period, domain };
       case 'retention':
-        return pieceKey ? { period, brand, platform, piece_key: pieceKey } : { period, brand, platform };
+        // In single-reel detail view, always fetch all platforms so every platform curve overlays
+        return pieceKey
+          ? { period, brand, platform: 'all', piece_key: pieceKey }
+          : { period, brand, platform: platformParam };
       case 'crm_revenue':
         return { period, segment };
       case 'funnels':
       default:
         return { period };
     }
-  }, [area, period, channel, domain, brand, platform, pieceKey, segment]);
+  }, [area, period, channel, domain, brand, platformParam, pieceKey, segment]);
 
-  const requestKey = cockpitPathForArea(area, queryParams);
-  const [data, setData] = useState(() => getCachedCockpitArea(area, queryParams) ?? null);
-  const [loading, setLoading] = useState(() => getCachedCockpitArea(area, queryParams) === undefined);
+  const requestKey = area === 'cash' ? 'cash' : cockpitPathForArea(area, queryParams);
+  const [data, setData] = useState(() =>
+    area === 'cash' ? null : (getCachedCockpitArea(area, queryParams) ?? null)
+  );
+  const [loading, setLoading] = useState(() =>
+    area === 'cash' ? false : getCachedCockpitArea(area, queryParams) === undefined
+  );
   const [error, setError] = useState('');
 
   // Retention channels list (Stage 1) + cached breakdown rows for smooth back navigation
@@ -497,6 +593,7 @@ export default function MobileZahlen() {
 
   const activeKeyRef = useRef(requestKey);
   activeKeyRef.current = requestKey;
+  const loadedAreaRef = useRef(area);
 
   const handleSelectArea = (nextArea) => {
     setArea(nextArea);
@@ -510,6 +607,42 @@ export default function MobileZahlen() {
     setBrand(nextBrand);
     setPieceKey('');
   };
+
+  const handleTogglePlatform = useCallback((rawPlat) => {
+    const map = { instagram: 'ig', tiktok: 'tt', youtube: 'yt', facebook: 'fb' };
+    const norm = map[String(rawPlat).toLowerCase()] || String(rawPlat).toLowerCase();
+    if (norm === 'all') {
+      setSelectedPlatforms([]);
+      return;
+    }
+    setSelectedPlatforms((prev) => {
+      if (prev.length === 0) return [norm];
+      if (prev.includes(norm)) return prev.filter((p) => p !== norm);
+      return [...prev, norm];
+    });
+  }, []);
+
+  const handleSelectAllPlatforms = useCallback(() => {
+    setSelectedPlatforms([]);
+  }, []);
+
+  const handleToggleCompareReel = useCallback((row) => {
+    if (!row?.piece_key || !Array.isArray(row.curve_20) || row.curve_20.length === 0) return;
+    const plat = row.platform || (Array.isArray(row.platforms) ? row.platforms[0] : 'all') || 'all';
+    const id = `${row.piece_key}:${plat}`;
+    setComparedReels((prev) => {
+      if (prev.some((item) => item.id === id)) {
+        return prev.filter((item) => item.id !== id);
+      }
+      // Keep up to 4 pinned comparison reels so the chart stays crisp on mobile
+      const next = [...prev, { id, platform: plat, label: row.piece_key, points: row.curve_20 }];
+      return next.slice(-4);
+    });
+  }, []);
+
+  const handleRemoveComparedReel = useCallback((id) => {
+    setComparedReels((prev) => prev.filter((item) => item.id !== id));
+  }, []);
 
   const loadRetentionChannels = useCallback(
     async ({ force = false } = {}) => {
@@ -548,16 +681,23 @@ export default function MobileZahlen() {
 
   const loadArea = useCallback(
     async ({ force = false } = {}) => {
+      if (area === 'cash' || !queryParams) {
+        setLoading(false);
+        setError('');
+        return;
+      }
       const key = cockpitPathForArea(area, queryParams);
       const cached = getCachedCockpitArea(area, queryParams);
       if (cached !== undefined) {
+        loadedAreaRef.current = area;
         setData(cached);
         if (!force && isCockpitAreaFresh(area, queryParams)) {
           setLoading(false);
           setError('');
           return;
         }
-      } else {
+      } else if (loadedAreaRef.current !== area) {
+        // Only clear data when switching to another cockpit area; keep same-area filter transitions flicker-free
         setData(null);
       }
 
@@ -566,6 +706,7 @@ export default function MobileZahlen() {
       try {
         const res = await getCockpitArea(area, queryParams, { force });
         if (activeKeyRef.current === key) {
+          loadedAreaRef.current = area;
           setData(res);
         }
       } catch (e) {
@@ -653,18 +794,38 @@ export default function MobileZahlen() {
     return picked.length > 0 ? picked : all.slice(1);
   }, [area, data?.kpis]);
 
+  const retentionBackgroundCurves = useMemo(() => {
+    const rows = Array.isArray(data?.breakdown) ? data.breakdown : [];
+    return rows
+      .filter((r) => Array.isArray(r?.curve_20) && r.curve_20.length > 0)
+      .slice(0, 28)
+      .map((r) => ({
+        id: `${r.piece_key}:${r.platform || 'all'}`,
+        platform: String(r.platform || 'all'),
+        label: String(r.piece_key || ''),
+        points: r.curve_20,
+      }));
+  }, [data?.breakdown]);
+
+  const comparedIds = useMemo(() => comparedReels.map((c) => c.id), [comparedReels]);
+
   return (
     <div className="pb-8">
       <MobileHeader
         title="Cockpit"
         subtitle={
-          updatedTime
-            ? `${areaMeta.label} · ${periodMeta.label} · ${updatedTime}`
-            : `${areaMeta.label} · ${periodMeta.label}`
+          area === 'cash'
+            ? 'Cash · 5 Zahlen · 0 Vanity'
+            : updatedTime
+              ? `${areaMeta.label} · ${periodMeta.label} · ${updatedTime}`
+              : `${areaMeta.label} · ${periodMeta.label}`
         }
         onRefresh={() => {
+          if (area === 'cash') {
+            setCashRefreshNonce((n) => n + 1);
+            return;
+          }
           loadArea({ force: true });
-          setCashRefreshNonce((n) => n + 1);
           if (area === 'retention') {
             loadRetentionChannels({ force: true });
           }
@@ -705,18 +866,20 @@ export default function MobileZahlen() {
             />
           </div>
 
-          <select
-            aria-label="Zeitraum wählen"
-            value={period}
-            onChange={(e) => setPeriod(e.target.value)}
-            className="min-h-[38px] w-auto shrink-0 rounded-xl border border-slate-200/80 bg-white py-1 pl-2.5 pr-7 text-[12px] font-semibold text-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] tabular-nums focus:border-indigo-400 focus:outline-none"
-          >
-            {PERIODS.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.short}
-              </option>
-            ))}
-          </select>
+          {area !== 'cash' && (
+            <select
+              aria-label="Zeitraum wählen"
+              value={period}
+              onChange={(e) => setPeriod(e.target.value)}
+              className="min-h-[38px] w-auto shrink-0 rounded-xl border border-slate-200/80 bg-white py-1 pl-2.5 pr-7 text-[12px] font-semibold text-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.04)] tabular-nums focus:border-indigo-400 focus:outline-none"
+            >
+              {PERIODS.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.short}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         {/* Row 2 (only when filter options exist): Compact Filter-Pills with soft right fade */}
@@ -736,12 +899,12 @@ export default function MobileZahlen() {
             onChange={setDomain}
           />
         )}
-        {area === 'retention' && (
-          <FilterPillRow
-            label="Plattform filtern"
-            options={DEFAULT_RETENTION_PLATFORMS}
-            value={platform}
-            onChange={setPlatform}
+        {area === 'retention' && !pieceKey && (
+          <RetentionPlatformMultiBar
+            selectedPlatforms={selectedPlatforms}
+            onTogglePlatform={handleTogglePlatform}
+            onSelectAll={handleSelectAllPlatforms}
+            platformSummary={data?.platform_summary}
           />
         )}
         {area === 'crm_revenue' && (
@@ -755,11 +918,11 @@ export default function MobileZahlen() {
       </MobileHeader>
 
       <div className="mx-auto max-w-xl space-y-3.5 px-4 pt-3.5">
-        {/* 5-Number Cash Header (0 Vanity, honest gaps, 3 Spur-Ampeln) */}
-        <CashHeader refreshNonce={cashRefreshNonce} />
+        {/* Dedicated Cash Tab: 5-Number Cash Header (not glued above other tabs) */}
+        {area === 'cash' && <CashHeader refreshNonce={cashRefreshNonce} />}
 
         {/* Honest Error State + Retry */}
-        {error && !data && (
+        {area !== 'cash' && error && !data && (
           <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-rose-200/80 bg-white px-4 py-3 text-xs shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
             <div className="flex min-w-0 flex-1 items-center gap-2 text-rose-900">
               <span className="h-2 w-2 shrink-0 rounded-full bg-rose-500" aria-hidden="true" />
@@ -775,8 +938,8 @@ export default function MobileZahlen() {
           </div>
         )}
 
-        {/* Obsidian Hero Summary Card (hidden during single-reel inspection in Retention tab) */}
-        {!(area === 'retention' && pieceKey) && (
+        {/* Obsidian Hero Summary Card (hidden on Cash tab & during single-reel inspection) */}
+        {area !== 'cash' && !(area === 'retention' && pieceKey) && (
           <CockpitHeroCard
             area={area}
             areaMeta={areaMeta}
@@ -786,7 +949,28 @@ export default function MobileZahlen() {
           />
         )}
 
-        {/* Retention: Compact Horizontal Channel Strip -> Reel List with 9:16 Mini-Thumbs above the fold */}
+        {/* Retention: Overlaid Multi-Platform Retention Curves right above the fold */}
+        {area === 'retention' && !pieceKey && (
+          <RetentionCurveChart
+            series={
+              Array.isArray(data?.all_series) && data.all_series.length > 0
+                ? data.all_series
+                : Array.isArray(data?.series)
+                  ? data.series
+                  : []
+            }
+            loading={loading && !data}
+            selectedPlatforms={selectedPlatforms}
+            onTogglePlatform={handleTogglePlatform}
+            onSelectAllPlatforms={handleSelectAllPlatforms}
+            backgroundCurves={retentionBackgroundCurves}
+            comparedCurves={comparedReels}
+            onRemoveCompared={handleRemoveComparedReel}
+            platformSummary={Array.isArray(data?.platform_summary) ? data.platform_summary : []}
+          />
+        )}
+
+        {/* Retention: Compact Horizontal Channel Strip -> Reel List with 9:16 Mini-Thumbs */}
         {area === 'retention' && (
           <ReelChannelPicker
             channels={retentionChannels}
@@ -807,16 +991,18 @@ export default function MobileZahlen() {
             selectedLoading={loading}
             onSelectReel={(nextKey) => setPieceKey(nextKey)}
             onBackToChannel={() => setPieceKey('')}
+            comparedIds={comparedIds}
+            onToggleCompare={handleToggleCompareReel}
           />
         )}
 
         {/* Even KPI Strip (2 or 4 cards, never an orphan tile) */}
-        {!(area === 'retention' && pieceKey) && (
+        {area !== 'cash' && !(area === 'retention' && pieceKey) && (
           <KpiStrip kpis={gridKpis} loading={loading && !data} />
         )}
 
         {/* Visual Funnel Card */}
-        {!(area === 'retention' && pieceKey) && (
+        {area !== 'cash' && !(area === 'retention' && pieceKey) && (
           <VisualFunnelCard
             funnel={data?.funnel}
             periodLabel={periodMeta.short}
@@ -829,16 +1015,8 @@ export default function MobileZahlen() {
           />
         )}
 
-        {/* Aggregated Retention Curves (when no single reel is selected) */}
-        {area === 'retention' && !pieceKey && (
-          <RetentionCurveChart
-            series={Array.isArray(data?.series) ? data.series : []}
-            loading={loading && !data}
-          />
-        )}
-
         {/* Sortable Drilldown Table / Card List (in Retention replaced by ReelChannelPicker Stage 2) */}
-        {area !== 'retention' && (
+        {area !== 'cash' && area !== 'retention' && (
           <DrilldownTable
             rows={Array.isArray(data?.breakdown) ? data.breakdown : []}
             title={areaMeta.breakdownTitle}
@@ -855,7 +1033,7 @@ export default function MobileZahlen() {
         {area === 'funnels' && <LegacyLiveNumbersDetail period={period} />}
 
         {/* Area-specific Data Gaps & Alerts */}
-        <GapBanner alerts={combinedAlerts} gaps={areaGaps} />
+        {area !== 'cash' && <GapBanner alerts={combinedAlerts} gaps={areaGaps} />}
 
         {/* System-wide Data Gaps (/api/mobile/hub/gaps) on demand */}
         <section className="rounded-2xl border border-slate-200/75 bg-white px-4 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">

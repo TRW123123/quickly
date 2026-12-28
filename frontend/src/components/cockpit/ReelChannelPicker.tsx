@@ -21,6 +21,8 @@ interface ReelChannelPickerProps {
   selectedLoading?: boolean;
   onSelectReel: (pieceKey: string, brand?: string) => void;
   onBackToChannel: () => void;
+  comparedIds?: string[];
+  onToggleCompare?: (row: RetentionBreakdownRow) => void;
 }
 
 type SortKey = 'views' | 'ret_3s_pct' | 'published_at' | 'ret_50_pct' | 'completion_rate';
@@ -258,6 +260,8 @@ export default function ReelChannelPicker({
   selectedLoading = false,
   onSelectReel,
   onBackToChannel,
+  comparedIds = [],
+  onToggleCompare,
 }: ReelChannelPickerProps) {
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState<SortKey>('views');
@@ -688,83 +692,114 @@ export default function ReelChannelPicker({
               {visibleReels.map((row, idx) => {
                 const platforms = getRowPlatforms(row);
                 const rowKey = `${row.piece_key}-${row.platform || ''}-${idx}`;
+                const compareId = `${row.piece_key}:${row.platform || platforms[0] || 'all'}`;
+                const isCompared = comparedIds.includes(compareId);
+                const canCompare =
+                  Boolean(onToggleCompare) &&
+                  Boolean(row.has_curve) &&
+                  Array.isArray(row.curve_20) &&
+                  row.curve_20.length > 0;
                 const ret3s = formatPctValue(row.ret_3s_pct);
                 return (
-                  <button
+                  <div
                     key={rowKey}
-                    type="button"
-                    onClick={() => onSelectReel(row.piece_key, row.brand)}
-                    className="flex min-h-[76px] w-full items-center gap-3 py-3 text-left transition-colors first:pt-1 last:pb-0 active:bg-slate-50/90"
+                    className="flex min-h-[76px] w-full items-center gap-2 py-2.5 first:pt-1 last:pb-0"
                   >
-                    <MiniThumb
-                      thumbUrl={row.thumb_url}
-                      brand={row.brand}
-                      platform={platforms[0]}
-                      alt={row.piece_key}
-                    />
+                    <button
+                      type="button"
+                      onClick={() => onSelectReel(row.piece_key, row.brand)}
+                      className="flex min-w-0 flex-1 items-center gap-3 rounded-xl py-0.5 text-left transition-colors active:bg-slate-50/90"
+                    >
+                      <MiniThumb
+                        thumbUrl={row.thumb_url}
+                        brand={row.brand}
+                        platform={platforms[0]}
+                        alt={row.piece_key}
+                      />
 
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <span className="truncate font-mono text-[12.5px] font-semibold tracking-tight text-slate-900">
-                          {row.piece_key}
-                        </span>
-                        {row.published_at && (
-                          <span className="shrink-0 text-[10.5px] text-slate-400 tabular-nums">
-                            {formatShortDate(row.published_at)}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate font-mono text-[12.5px] font-semibold tracking-tight text-slate-900">
+                            {row.piece_key}
                           </span>
-                        )}
-                      </div>
-
-                      {row.hook_text && (
-                        <p className="mt-1 line-clamp-2 text-[12px] leading-snug text-slate-600">
-                          {row.hook_text}
-                        </p>
-                      )}
-
-                      <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                        {platforms.map((p) => {
-                          const meta = getPlatformMeta(p);
-                          return (
-                            <span
-                              key={meta.short}
-                              className="inline-flex items-center gap-1 text-[10.5px] font-medium text-slate-500"
-                            >
-                              <span
-                                className="h-1.5 w-1.5 rounded-full"
-                                style={{ backgroundColor: meta.dotColor }}
-                                aria-hidden="true"
-                              />
-                              <span>{meta.short}</span>
+                          {row.published_at && (
+                            <span className="shrink-0 text-[10.5px] text-slate-400 tabular-nums">
+                              {formatShortDate(row.published_at)}
                             </span>
-                          );
-                        })}
-                        {row.has_curve && (
-                          <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-emerald-700">
-                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
-                            Kurve
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 flex-col items-end justify-center gap-1.5 text-right tabular-nums">
-                      <div>
-                        <div className="text-[13.5px] font-bold leading-none text-slate-950">
-                          {formatCompactCount(row.views)}
+                          )}
                         </div>
-                        <div className="mt-0.5 text-[10px] text-slate-400">Views</div>
+
+                        {row.hook_text && (
+                          <p className="mt-1 line-clamp-2 text-[12px] leading-snug text-slate-600">
+                            {row.hook_text}
+                          </p>
+                        )}
+
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                          {platforms.map((p) => {
+                            const meta = getPlatformMeta(p);
+                            return (
+                              <span
+                                key={meta.short}
+                                className="inline-flex items-center gap-1 text-[10.5px] font-medium text-slate-500"
+                              >
+                                <span
+                                  className="h-1.5 w-1.5 rounded-full"
+                                  style={{ backgroundColor: meta.dotColor }}
+                                  aria-hidden="true"
+                                />
+                                <span>{meta.short}</span>
+                              </span>
+                            );
+                          })}
+                          {row.has_curve && (
+                            <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-emerald-700">
+                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+                              Kurve
+                            </span>
+                          )}
+                        </div>
                       </div>
-                      <span
-                        className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10.5px] font-semibold leading-none ${
-                          ret3s !== '—'
-                            ? 'border-indigo-200/70 bg-indigo-50/80 text-indigo-700'
-                            : 'border-slate-200/70 bg-slate-50 text-slate-400'
+
+                      <div className="flex shrink-0 flex-col items-end justify-center gap-1.5 text-right tabular-nums">
+                        <div>
+                          <div className="text-[13.5px] font-bold leading-none text-slate-950">
+                            {formatCompactCount(row.views)}
+                          </div>
+                          <div className="mt-0.5 text-[10px] text-slate-400">Views</div>
+                        </div>
+                        <span
+                          className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10.5px] font-semibold leading-none ${
+                            ret3s !== '—'
+                              ? 'border-indigo-200/70 bg-indigo-50/80 text-indigo-700'
+                              : 'border-slate-200/70 bg-slate-50 text-slate-400'
+                          }`}
+                        >
+                          3s {ret3s}
+                        </span>
+                      </div>
+                    </button>
+
+                    {canCompare && onToggleCompare && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleCompare(row)}
+                        aria-pressed={isCompared}
+                        title={
+                          isCompared
+                            ? 'Aus Haltekurven-Vergleich entfernen'
+                            : 'Kurve im Chart oben übereinanderlegen'
+                        }
+                        className={`flex h-9 shrink-0 items-center justify-center rounded-xl border px-2 text-[10.5px] font-semibold transition-colors ${
+                          isCompared
+                            ? 'border-indigo-500 bg-indigo-600 text-white shadow-sm'
+                            : 'border-slate-200/80 bg-slate-50 text-slate-600 active:bg-slate-100'
                         }`}
                       >
-                        3s {ret3s}
-                      </span>
-                    </div>
-                  </button>
+                        {isCompared ? '✓ Chart' : '+ Kurve'}
+                      </button>
+                    )}
+                  </div>
                 );
               })}
             </div>

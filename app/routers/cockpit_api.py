@@ -81,7 +81,7 @@ async def hub_retention_channels(
 async def hub_retention(
     period: CockpitPeriod = Query(default="30d"),
     brand: str = Query(default="all", min_length=1, max_length=64),
-    platform: str = Query(default="all", min_length=1, max_length=32),
+    platform: str = Query(default="all", min_length=1, max_length=64),
     piece_key: Optional[str] = Query(default=None, max_length=128),
     db: AsyncSession = Depends(get_db),
     user=Depends(get_current_user),

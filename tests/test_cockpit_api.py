@@ -1111,3 +1111,79 @@ async def test_seo_funnel_starts_at_impressions_not_indexed(session, monkeypatch
     assert stages[0]["rate_pct"] == 100.0
     assert stages[1]["parent"] == "impressions"
 
+
+@pytest.mark.asyncio
+async def test_retention_multi_platform_overlay_and_summary(session, monkeypatch):
+    today_s = FIXED_TODAY.isoformat()
+
+    async def _fake_cockpit_table(_db, _sql, _params=None):
+        return [
+            {
+                "piece_key": "R-001",
+                "brand": "kiauto",
+                "platform": "yt",
+                "views": 10000,
+                "ret_3s_pct": 95.0,
+                "ret_50_pct": 65.0,
+                "completion_rate": 42.0,
+                "avg_watch_s": 24.0,
+                "curve_20": [122.0 - i * 4 for i in range(20)],
+                "published_at": today_s,
+                "window_label": "latest",
+                "measured_at": f"{today_s}T12:00:00Z",
+            },
+            {
+                "piece_key": "R-002",
+                "brand": "kiauto",
+                "platform": "ig",
+                "views": 6000,
+                "ret_3s_pct": 72.0,
+                "ret_50_pct": 40.0,
+                "completion_rate": 22.0,
+                "avg_watch_s": 14.0,
+                "curve_20": [99.0 - i * 4 for i in range(20)],
+                "published_at": today_s,
+                "window_label": "latest",
+                "measured_at": f"{today_s}T12:00:00Z",
+            },
+            {
+                "piece_key": "R-003",
+                "brand": "kiauto",
+                "platform": "tt",
+                "views": 3000,
+                "ret_3s_pct": 80.0,
+                "ret_50_pct": 55.0,
+                "completion_rate": 35.0,
+                "avg_watch_s": 18.0,
+                "curve_20": [100.0 - i * 3 for i in range(20)],
+                "published_at": today_s,
+                "window_label": "latest",
+                "measured_at": f"{today_s}T12:00:00Z",
+            },
+        ]
+
+    monkeypatch.setattr(svc, "_query_cockpit_table", _fake_cockpit_table)
+    app.dependency_overrides[get_current_user] = lambda: USER
+
+    async def _override_db():
+        yield session
+
+    app.dependency_overrides[get_db] = _override_db
+    client = TestClient(app)
+
+    # Multi-platform comma filter: IG + YT overlaid
+    resp = client.get("/api/mobile/hub/retention?period=30d&platform=instagram,youtube")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert sorted(s["platform"] for s in body["series"]) == ["ig", "yt"]
+    # all_series & platform_summary still expose all 3 platforms so UI toggles never disappear
+    assert sorted(s["platform"] for s in body["all_series"]) == ["ig", "tt", "yt"]
+    assert sorted(p["platform"] for p in body["platform_summary"]) == ["ig", "tt", "yt"]
+    # Views KPI reflects only IG + YT (10000 + 6000)
+    views_kpi = next(k for k in body["kpis"] if k["key"] == "views")
+    assert views_kpi["value"] == 16000
+    # Breakdown includes curve_20 for individual reel overlay/comparison
+    assert len(body["breakdown"]) == 2
+    assert all(isinstance(r.get("curve_20"), list) and len(r["curve_20"]) == 20 for r in body["breakdown"])
+
+

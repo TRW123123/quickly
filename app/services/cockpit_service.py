@@ -1858,6 +1858,89 @@ async def get_retention_channels(
     return result
 
 
+_RETENTION_PLATFORM_ALIASES: dict[str, str] = {
+    "instagram": "ig",
+    "ig": "ig",
+    "tiktok": "tt",
+    "tt": "tt",
+    "youtube": "yt",
+    "yt": "yt",
+    "facebook": "fb",
+    "fb": "fb",
+}
+
+
+def _parse_retention_platform_filter(platform: str) -> tuple[str, Optional[set[str]]]:
+    """Parse single or comma-separated platform filter into `(cache_key, allowed_set)`.
+
+    Returns `("all", None)` when unfiltered or when `'all'` is present.
+    """
+    raw = (platform or "all").strip().lower()
+    if not raw or raw == "all":
+        return "all", None
+    parts = [p.strip() for p in raw.split(",") if p.strip()]
+    if not parts or "all" in parts:
+        return "all", None
+    normalized = {_RETENTION_PLATFORM_ALIASES.get(p, p) for p in parts}
+    canonical = ",".join(sorted(normalized))
+    return canonical, normalized
+
+
+def _weighted_item_avg(rows: list[dict[str, Any]], field: str) -> Optional[float]:
+    w_sum = 0.0
+    v_sum = 0
+    for row in rows:
+        val = row.get(field)
+        if val is not None:
+            w = max(1, row["views"])
+            w_sum += float(val) * w
+            v_sum += w
+    return round(w_sum / v_sum, 2) if v_sum > 0 else None
+
+
+def _build_platform_curves(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    curves_by_platform: dict[str, list[list[float]]] = {}
+    for row in rows:
+        c = row.get("curve_20") or []
+        if len(c) == 20:
+            curves_by_platform.setdefault(row["platform"], []).append(c)
+    out: list[dict[str, Any]] = []
+    for pl, c_list in sorted(curves_by_platform.items()):
+        avg_curve = [
+            round(sum(c[idx] for c in c_list) / len(c_list), 2) for idx in range(20)
+        ]
+        out.append(
+            {
+                "platform": pl,
+                "sample_size": len(c_list),
+                "points": avg_curve,
+            }
+        )
+    return out
+
+
+def _build_platform_summary(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        grouped.setdefault(row["platform"], []).append(row)
+    summary: list[dict[str, Any]] = []
+    for pl, pl_rows in grouped.items():
+        summary.append(
+            {
+                "platform": pl,
+                "views": sum(r["views"] for r in pl_rows),
+                "reels_count": len(pl_rows),
+                "curves_count": sum(1 for r in pl_rows if len(r.get("curve_20") or []) == 20),
+                "ret_3s_pct": _weighted_item_avg(pl_rows, "ret_3s_pct"),
+                "ret_50_pct": _weighted_item_avg(pl_rows, "ret_50_pct"),
+                "completion_rate": _weighted_item_avg(pl_rows, "completion_rate"),
+                "avg_watch_s": _weighted_item_avg(pl_rows, "avg_watch_s"),
+            }
+        )
+    summary.sort(key=lambda x: (x["views"], x["curves_count"], x["reels_count"]), reverse=True)
+    return summary
+
+
 async def get_retention_cockpit(
     db: Optional[AsyncSession],
     *,
@@ -1870,72 +1953,46 @@ async def get_retention_cockpit(
     period_key, _days, date_from, _date_to = _resolve_period(period)
     raw_brand = (brand or "all").strip().lower()
     brand_f = "all" if raw_brand in ("", "all") else _normalize_brand(raw_brand)
-    _plat_aliases = {
-        "instagram": "ig",
-        "tiktok": "tt",
-        "youtube": "yt",
-        "facebook": "fb",
-    }
-    raw_plat = (platform or "all").strip().lower()
-    plat_f = _plat_aliases.get(raw_plat, raw_plat)
+    plat_key, plat_set = _parse_retention_platform_filter(platform)
     pk_f = (piece_key or "").strip().lower() or None
-    cache_key = f"retention:{period_key}:{brand_f}:{plat_f}:{pk_f or 'all'}"
+    cache_key = f"retention:{period_key}:{brand_f}:{plat_key}:{pk_f or 'all'}"
     hit, cached = _cache_get(cache_key)
     if hit:
         return cached
 
     alerts: list[dict[str, str]] = []
-    items, used_cockpit, gaps, platforms_by_piece, yt_id_by_piece = await _load_retention_items(
+    unfiltered_items, used_cockpit, gaps, platforms_by_piece, yt_id_by_piece = await _load_retention_items(
         db,
         date_from=date_from,
         brand_f=brand_f,
-        plat_f=plat_f,
+        plat_f="all",
         pk_f=pk_f,
+    )
+
+    all_series = _build_platform_curves(unfiltered_items)
+    platform_summary = _build_platform_summary(unfiltered_items)
+
+    items = (
+        unfiltered_items
+        if plat_set is None
+        else [i for i in unfiltered_items if i["platform"] in plat_set]
     )
 
     # Aggregate funnel & 20-pt platform curves
     total_views = sum(i["views"] for i in items)
     total_utm = sum(i["utm_clicks"] for i in items)
 
-    def _weighted_avg(field: str) -> Optional[float]:
-        w_sum = 0.0
-        v_sum = 0
-        for i in items:
-            val = i.get(field)
-            if val is not None:
-                w = max(1, i["views"])
-                w_sum += float(val) * w
-                v_sum += w
-        return round(w_sum / v_sum, 2) if v_sum > 0 else None
-
-    avg_3s = _weighted_avg("ret_3s_pct")
-    avg_50 = _weighted_avg("ret_50_pct")
-    avg_comp = _weighted_avg("completion_rate")
-    avg_watch = _weighted_avg("avg_watch_s")
+    avg_3s = _weighted_item_avg(items, "ret_3s_pct")
+    avg_50 = _weighted_item_avg(items, "ret_50_pct")
+    avg_comp = _weighted_item_avg(items, "completion_rate")
+    avg_watch = _weighted_item_avg(items, "avg_watch_s")
 
     hold_3s_count = round(total_views * (avg_3s / 100.0)) if (avg_3s is not None and total_views > 0) else None
     hold_50_count = round(total_views * (avg_50 / 100.0)) if (avg_50 is not None and total_views > 0) else None
     comp_count = round(total_views * (avg_comp / 100.0)) if (avg_comp is not None and total_views > 0) else None
 
     # Average 20-point curve per platform (or exact per-platform curve when piece_key is set)
-    curves_by_platform: dict[str, list[list[float]]] = {}
-    for i in items:
-        c = i.get("curve_20") or []
-        if len(c) == 20:
-            curves_by_platform.setdefault(i["platform"], []).append(c)
-
-    series: list[dict[str, Any]] = []
-    for pl, c_list in sorted(curves_by_platform.items()):
-        avg_curve = [
-            round(sum(c[idx] for c in c_list) / len(c_list), 2) for idx in range(20)
-        ]
-        series.append(
-            {
-                "platform": pl,
-                "sample_size": len(c_list),
-                "points": avg_curve,
-            }
-        )
+    series = _build_platform_curves(items)
 
     # Alerts & Gaps
     if avg_3s is not None and avg_3s < 50.0:
@@ -1968,6 +2025,8 @@ async def get_retention_cockpit(
     for i in sorted(items, key=lambda x: x["views"], reverse=True)[:100]:
         pkey_idx = (i["brand"], i["piece_key"].lower())
         yt_id = i.get("yt_id") or yt_id_by_piece.get(pkey_idx)
+        curve_20 = i.get("curve_20") or []
+        has_curve = len(curve_20) == 20
         breakdown.append(
             {
                 "piece_key": i["piece_key"],
@@ -1983,7 +2042,8 @@ async def get_retention_cockpit(
                 "hook_type": i["hook_type"],
                 "hook_text": i.get("hook_text"),
                 "published_at": i["published_at"],
-                "has_curve": len(i.get("curve_20") or []) == 20,
+                "has_curve": has_curve,
+                "curve_20": [round(float(v), 2) for v in curve_20] if has_curve else None,
                 "thumb_url": _build_thumb_url(i["brand"], i["piece_key"], yt_id),
             }
         )
@@ -2078,6 +2138,8 @@ async def get_retention_cockpit(
             "stages": funnel_stages,
         },
         "series": series,
+        "all_series": all_series,
+        "platform_summary": platform_summary,
         "breakdown": breakdown,
         "selected_reel": selected_reel,
         "alerts": alerts,
