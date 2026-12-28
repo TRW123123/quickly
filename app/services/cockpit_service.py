@@ -1378,6 +1378,7 @@ async def get_seo_cockpit(
             "date": d,
             "clicks": v["clicks"],
             "impressions": v["impressions"],
+            "ctr_pct": _rate_pct(v["clicks"], v["impressions"]) or 0.0,
             "avg_position": round(v["pos_weighted"] / v["pos_weight"], 2) if v["pos_weight"] > 0 else None,
             "geo_citations": v["geo_citations"],
         }
@@ -1941,6 +1942,80 @@ def _build_platform_summary(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return summary
 
 
+def _parse_retention_brand_filter(brand: str) -> tuple[str, Optional[set[str]]]:
+    """Parse single or comma-separated brand filter into `(cache_key, allowed_set)`."""
+    raw = (brand or "all").strip().lower()
+    if not raw or raw == "all":
+        return "all", None
+    parts = [p.strip() for p in raw.split(",") if p.strip()]
+    if not parts or "all" in parts:
+        return "all", None
+    normalized = {_normalize_brand(p) for p in parts}
+    canonical = ",".join(sorted(normalized))
+    return canonical, normalized
+
+
+def _build_channel_curves(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    curves_by_brand: dict[str, list[list[float]]] = {}
+    handle_by_brand: dict[str, Optional[str]] = {}
+    for row in rows:
+        b = _normalize_brand(row.get("brand"))
+        if not handle_by_brand.get(b) and row.get("account_handle"):
+            handle_by_brand[b] = row.get("account_handle")
+        c = row.get("curve_20") or []
+        if len(c) == 20:
+            curves_by_brand.setdefault(b, []).append(c)
+    out: list[dict[str, Any]] = []
+    for b, c_list in sorted(curves_by_brand.items(), key=lambda kv: len(kv[1]), reverse=True):
+        label, handle = _brand_meta(b, handle_by_brand.get(b))
+        avg_curve = [
+            round(sum(c[idx] for c in c_list) / len(c_list), 2) for idx in range(20)
+        ]
+        out.append(
+            {
+                "key": b,
+                "brand": b,
+                "label": handle or label,
+                "sample_size": len(c_list),
+                "points": avg_curve,
+            }
+        )
+    return out
+
+
+def _build_channel_summary(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    handle_by_brand: dict[str, Optional[str]] = {}
+    for row in rows:
+        b = _normalize_brand(row.get("brand"))
+        grouped.setdefault(b, []).append(row)
+        if not handle_by_brand.get(b) and row.get("account_handle"):
+            handle_by_brand[b] = row.get("account_handle")
+    summary: list[dict[str, Any]] = []
+    for b, b_rows in grouped.items():
+        label, handle = _brand_meta(b, handle_by_brand.get(b))
+        pkeys = {r["piece_key"].lower() for r in b_rows}
+        ckeys = {r["piece_key"].lower() for r in b_rows if len(r.get("curve_20") or []) == 20}
+        plats = sorted({r["platform"] for r in b_rows if r.get("platform")})
+        summary.append(
+            {
+                "brand": b,
+                "label": label,
+                "handle": handle,
+                "views": sum(r["views"] for r in b_rows),
+                "reels_count": len(pkeys),
+                "curves_count": len(ckeys),
+                "ret_3s_pct": _weighted_item_avg(b_rows, "ret_3s_pct"),
+                "ret_50_pct": _weighted_item_avg(b_rows, "ret_50_pct"),
+                "completion_rate": _weighted_item_avg(b_rows, "completion_rate"),
+                "avg_watch_s": _weighted_item_avg(b_rows, "avg_watch_s"),
+                "platforms": plats,
+            }
+        )
+    summary.sort(key=lambda x: (x["views"], x["curves_count"], x["reels_count"]), reverse=True)
+    return summary
+
+
 async def get_retention_cockpit(
     db: Optional[AsyncSession],
     *,
@@ -1951,31 +2026,43 @@ async def get_retention_cockpit(
 ) -> dict[str, Any]:
     """Retention cockpit: Views -> 3s-Hold -> 50%-Hold -> Completion -> UTM-Clicks + 20-pt curves."""
     period_key, _days, date_from, _date_to = _resolve_period(period)
-    raw_brand = (brand or "all").strip().lower()
-    brand_f = "all" if raw_brand in ("", "all") else _normalize_brand(raw_brand)
+    brand_key, brand_set = _parse_retention_brand_filter(brand)
     plat_key, plat_set = _parse_retention_platform_filter(platform)
     pk_f = (piece_key or "").strip().lower() or None
-    cache_key = f"retention:{period_key}:{brand_f}:{plat_key}:{pk_f or 'all'}"
+    cache_key = f"retention:{period_key}:{brand_key}:{plat_key}:{pk_f or 'all'}"
     hit, cached = _cache_get(cache_key)
     if hit:
         return cached
 
     alerts: list[dict[str, str]] = []
-    unfiltered_items, used_cockpit, gaps, platforms_by_piece, yt_id_by_piece = await _load_retention_items(
+    # Load all brands & platforms once for this period/piece so both channel & platform overlays stay complete
+    base_items, used_cockpit, gaps, platforms_by_piece, yt_id_by_piece = await _load_retention_items(
         db,
         date_from=date_from,
-        brand_f=brand_f,
+        brand_f="all",
         plat_f="all",
         pk_f=pk_f,
     )
 
-    all_series = _build_platform_curves(unfiltered_items)
-    platform_summary = _build_platform_summary(unfiltered_items)
+    # Channel curves & summary (respect active platform filter, independent of brand filter)
+    plat_filtered_for_channels = (
+        base_items if plat_set is None else [i for i in base_items if i["platform"] in plat_set]
+    )
+    channel_series = _build_channel_curves(plat_filtered_for_channels)
+    channel_summary = _build_channel_summary(plat_filtered_for_channels)
 
+    # Platform curves & summary (respect active brand filter, independent of platform filter)
+    brand_filtered_for_platforms = (
+        base_items if brand_set is None else [i for i in base_items if _normalize_brand(i["brand"]) in brand_set]
+    )
+    all_series = _build_platform_curves(brand_filtered_for_platforms)
+    platform_summary = _build_platform_summary(brand_filtered_for_platforms)
+
+    # Active combined subset (both brand + platform applied)
     items = (
-        unfiltered_items
+        brand_filtered_for_platforms
         if plat_set is None
-        else [i for i in unfiltered_items if i["platform"] in plat_set]
+        else [i for i in brand_filtered_for_platforms if i["platform"] in plat_set]
     )
 
     # Aggregate funnel & 20-pt platform curves
@@ -2140,6 +2227,8 @@ async def get_retention_cockpit(
         "series": series,
         "all_series": all_series,
         "platform_summary": platform_summary,
+        "channel_series": channel_series,
+        "channel_summary": channel_summary,
         "breakdown": breakdown,
         "selected_reel": selected_reel,
         "alerts": alerts,

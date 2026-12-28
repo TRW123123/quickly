@@ -28,14 +28,14 @@ interface ReelChannelPickerProps {
 type SortKey = 'views' | 'ret_3s_pct' | 'published_at' | 'ret_50_pct' | 'completion_rate';
 
 const PLATFORM_META: Record<string, { short: string; label: string; dotColor: string }> = {
-  ig: { short: 'IG', label: 'Instagram', dotColor: '#e11d48' },
-  instagram: { short: 'IG', label: 'Instagram', dotColor: '#e11d48' },
-  tt: { short: 'TT', label: 'TikTok', dotColor: '#0f172a' },
-  tiktok: { short: 'TT', label: 'TikTok', dotColor: '#0f172a' },
-  yt: { short: 'YT', label: 'YouTube', dotColor: '#dc2626' },
-  youtube: { short: 'YT', label: 'YouTube', dotColor: '#dc2626' },
-  fb: { short: 'FB', label: 'Facebook', dotColor: '#4f46e5' },
-  facebook: { short: 'FB', label: 'Facebook', dotColor: '#4f46e5' },
+  ig: { short: 'IG', label: 'Instagram', dotColor: '#C026D3' },
+  instagram: { short: 'IG', label: 'Instagram', dotColor: '#C026D3' },
+  tt: { short: 'TT', label: 'TikTok', dotColor: '#06B6D4' },
+  tiktok: { short: 'TT', label: 'TikTok', dotColor: '#06B6D4' },
+  yt: { short: 'YT', label: 'YouTube', dotColor: '#DC2626' },
+  youtube: { short: 'YT', label: 'YouTube', dotColor: '#DC2626' },
+  fb: { short: 'FB', label: 'Facebook', dotColor: '#2563EB' },
+  facebook: { short: 'FB', label: 'Facebook', dotColor: '#2563EB' },
 };
 
 const BRAND_MONOGRAMS: Record<string, { abbr: string; accent: string }> = {

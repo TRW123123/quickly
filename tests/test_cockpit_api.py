@@ -1185,5 +1185,11 @@ async def test_retention_multi_platform_overlay_and_summary(session, monkeypatch
     # Breakdown includes curve_20 for individual reel overlay/comparison
     assert len(body["breakdown"]) == 2
     assert all(isinstance(r.get("curve_20"), list) and len(r["curve_20"]) == 20 for r in body["breakdown"])
+    # Channel-first curves & summary are also returned
+    assert len(body["channel_series"]) == 1
+    assert body["channel_series"][0]["brand"] == "kiauto"
+    assert body["channel_summary"][0]["brand"] == "kiauto"
+    assert body["channel_summary"][0]["views"] == 16000
+
 
 

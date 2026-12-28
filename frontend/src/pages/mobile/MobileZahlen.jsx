@@ -27,6 +27,7 @@ import {
   SeoBiPanels,
   VisualFunnelCard,
 } from '../../components/cockpit';
+import { getBrandColor } from '../../components/cockpit/RetentionCurveChart';
 import { formatKpiValue } from '../../components/cockpit/KpiStrip';
 import { MobileHeader } from './MobileShell';
 import KikarteFunnelSvg from './KikarteFunnelSvg';
@@ -108,24 +109,47 @@ const DEFAULT_OUTREACH_CHANNELS = [
   { id: 'quickly', label: 'Quickly Mail' },
   { id: 'insta_autohaus', label: 'IG Autohaus' },
   { id: 'insta_kiauto', label: 'IG KI-Auto' },
+  { id: 'ki_karte_dm', label: 'IG ki.karte' },
+  { id: 'initiativ', label: 'Initiativ Mail' },
   { id: 'li_pratik', label: 'LI Pratik' },
   { id: 'li_meltem', label: 'LI Meltem' },
   { id: 'seo_geo_dm', label: 'SEO/GEO DM' },
 ];
 
+// Strictly distinct colors: Instagram = Magenta, YouTube = Red, TikTok = Cyan, Facebook = Blue
 const DEFAULT_RETENTION_PLATFORMS = [
-  { id: 'ig', label: 'Instagram', color: '#e11d48' },
-  { id: 'tt', label: 'TikTok', color: '#0f172a' },
-  { id: 'yt', label: 'YouTube', color: '#dc2626' },
-  { id: 'fb', label: 'Facebook', color: '#4f46e5' },
+  { id: 'ig', label: 'Instagram', color: '#C026D3' },
+  { id: 'yt', label: 'YouTube', color: '#DC2626' },
+  { id: 'tt', label: 'TikTok', color: '#06B6D4' },
+  { id: 'fb', label: 'Facebook', color: '#2563EB' },
 ];
 
-function RetentionPlatformMultiBar({
+function RetentionDualSlicerBar({
+  channels,
+  channelSummary,
+  selectedBrands,
+  onToggleBrand,
+  onSelectAllBrands,
   selectedPlatforms,
   onTogglePlatform,
-  onSelectAll,
+  onSelectAllPlatforms,
   platformSummary,
 }) {
+  const channelList = useMemo(() => {
+    const src =
+      Array.isArray(channelSummary) && channelSummary.length > 0
+        ? channelSummary
+        : Array.isArray(channels)
+          ? channels
+          : [];
+    return src.map((c, idx) => ({
+      id: String(c.brand || '').toLowerCase(),
+      label: c.handle || c.label || c.brand,
+      color: getBrandColor(String(c.brand || ''), idx),
+      curves: c.curves_count ?? null,
+    }));
+  }, [channelSummary, channels]);
+
   const countByPlat = useMemo(() => {
     const m = new Map();
     (Array.isArray(platformSummary) ? platformSummary : []).forEach((p) => {
@@ -134,69 +158,135 @@ function RetentionPlatformMultiBar({
     return m;
   }, [platformSummary]);
 
-  const isAll = selectedPlatforms.length === 0;
+  const isAllBrands = selectedBrands.length === 0;
+  const isAllPlats = selectedPlatforms.length === 0;
 
   return (
-    <div className="relative border-t border-slate-900/[0.05]">
-      <div
-        className="no-scrollbar mx-auto flex max-w-6xl items-center gap-1.5 overflow-x-auto px-4 py-1.5 pr-8"
-        role="group"
-        aria-label="Plattformen übereinander anwählen"
-      >
-        <button
-          type="button"
-          onClick={onSelectAll}
-          aria-pressed={isAll}
-          className={`min-h-[30px] shrink-0 rounded-lg border px-2.5 text-[11.5px] font-medium transition-colors ${
-            isAll
-              ? 'border-indigo-500/40 bg-indigo-50/90 font-semibold text-indigo-700'
-              : 'border-transparent bg-transparent text-slate-500 active:bg-slate-100'
-          }`}
-        >
-          Alle Plattformen
-        </button>
-
-        {DEFAULT_RETENTION_PLATFORMS.map((opt) => {
-          const active = !isAll && selectedPlatforms.includes(opt.id);
-          const stat = countByPlat.get(opt.id);
-          const curvesCount = stat?.curves_count ?? null;
-          return (
+    <div className="border-t border-slate-900/[0.05]">
+      {/* Row A (Primary): Kanäle Multi-Select (wichtiger!) */}
+      {channelList.length > 0 && (
+        <div className="relative border-b border-slate-900/[0.04]">
+          <div
+            className="no-scrollbar mx-auto flex max-w-6xl items-center gap-1.5 overflow-x-auto px-4 py-1.5 pr-8"
+            role="group"
+            aria-label="Kanäle übereinander anwählen"
+          >
             <button
-              key={opt.id}
               type="button"
-              onClick={() => onTogglePlatform(opt.id)}
-              aria-pressed={isAll || active}
-              className={`inline-flex min-h-[30px] shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-medium transition-colors ${
-                active
-                  ? 'border-slate-900/20 bg-slate-900 font-semibold text-white shadow-sm'
-                  : isAll
-                    ? 'border-slate-200/70 bg-white/80 text-slate-700 active:bg-slate-100'
-                    : 'border-transparent bg-transparent text-slate-400 active:bg-slate-100'
+              onClick={onSelectAllBrands}
+              aria-pressed={isAllBrands}
+              className={`min-h-[29px] shrink-0 rounded-lg border px-2.5 text-[11.5px] font-medium transition-colors ${
+                isAllBrands
+                  ? 'border-indigo-500/40 bg-indigo-50/90 font-semibold text-indigo-700'
+                  : 'border-transparent bg-transparent text-slate-500 active:bg-slate-100'
               }`}
             >
-              <span
-                className="h-2 w-2 rounded-full"
-                style={{ backgroundColor: opt.color }}
-                aria-hidden="true"
-              />
-              <span>{opt.label}</span>
-              {curvesCount !== null && curvesCount > 0 && (
-                <span
-                  className={`text-[10px] tabular-nums ${
-                    active ? 'text-slate-300' : 'text-slate-400'
+              Alle Kanäle
+            </button>
+            {channelList.map((ch) => {
+              const active = !isAllBrands && selectedBrands.includes(ch.id);
+              return (
+                <button
+                  key={ch.id}
+                  type="button"
+                  onClick={() => onToggleBrand(ch.id)}
+                  aria-pressed={isAllBrands || active}
+                  className={`inline-flex min-h-[29px] shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-medium transition-colors ${
+                    active
+                      ? 'border-slate-900/20 bg-slate-900 font-semibold text-white shadow-sm'
+                      : isAllBrands
+                        ? 'border-slate-200/75 bg-white/85 text-slate-700 active:bg-slate-100'
+                        : 'border-transparent bg-transparent text-slate-400 active:bg-slate-100'
                   }`}
                 >
-                  {curvesCount}
-                </span>
-              )}
-            </button>
-          );
-        })}
+                  <span
+                    className="h-2.5 w-2.5 rounded-full"
+                    style={{ backgroundColor: ch.color }}
+                    aria-hidden="true"
+                  />
+                  <span>{ch.label}</span>
+                  {ch.curves !== null && ch.curves > 0 && (
+                    <span
+                      className={`text-[10px] tabular-nums ${
+                        active ? 'text-slate-300' : 'text-slate-400'
+                      }`}
+                    >
+                      {ch.curves}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <div
+            className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-[#F3F5F8] via-[#F3F5F8]/80 to-transparent"
+            aria-hidden="true"
+          />
+        </div>
+      )}
+
+      {/* Row B (Secondary): Plattformen Multi-Select with distinct colors */}
+      <div className="relative">
+        <div
+          className="no-scrollbar mx-auto flex max-w-6xl items-center gap-1.5 overflow-x-auto px-4 py-1.5 pr-8"
+          role="group"
+          aria-label="Plattformen übereinander anwählen"
+        >
+          <button
+            type="button"
+            onClick={onSelectAllPlatforms}
+            aria-pressed={isAllPlats}
+            className={`min-h-[28px] shrink-0 rounded-lg border px-2.5 text-[11px] font-medium transition-colors ${
+              isAllPlats
+                ? 'border-indigo-500/40 bg-indigo-50/90 font-semibold text-indigo-700'
+                : 'border-transparent bg-transparent text-slate-500 active:bg-slate-100'
+            }`}
+          >
+            Alle Plattformen
+          </button>
+
+          {DEFAULT_RETENTION_PLATFORMS.map((opt) => {
+            const active = !isAllPlats && selectedPlatforms.includes(opt.id);
+            const stat = countByPlat.get(opt.id);
+            const curvesCount = stat?.curves_count ?? null;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => onTogglePlatform(opt.id)}
+                aria-pressed={isAllPlats || active}
+                className={`inline-flex min-h-[28px] shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition-colors ${
+                  active
+                    ? 'border-slate-900/20 bg-slate-900 font-semibold text-white shadow-sm'
+                    : isAllPlats
+                      ? 'border-slate-200/75 bg-white/85 text-slate-700 active:bg-slate-100'
+                      : 'border-transparent bg-transparent text-slate-400 active:bg-slate-100'
+                }`}
+              >
+                <span
+                  className="h-2.5 w-2.5 rounded-full"
+                  style={{ backgroundColor: opt.color }}
+                  aria-hidden="true"
+                />
+                <span>{opt.label}</span>
+                {curvesCount !== null && curvesCount > 0 && (
+                  <span
+                    className={`text-[10px] tabular-nums ${
+                      active ? 'text-slate-300' : 'text-slate-400'
+                    }`}
+                  >
+                    {curvesCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+        <div
+          className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-[#F3F5F8] via-[#F3F5F8]/80 to-transparent"
+          aria-hidden="true"
+        />
       </div>
-      <div
-        className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-[#F4F5F7] via-[#F4F5F7]/80 to-transparent"
-        aria-hidden="true"
-      />
     </div>
   );
 }
@@ -544,11 +634,17 @@ export default function MobileZahlen() {
   const [period, setPeriod] = useState('30d');
   const [channel, setChannel] = useState('all');
   const [domain, setDomain] = useState('all');
-  const [brand, setBrand] = useState('all');
+  const [selectedBrands, setSelectedBrands] = useState([]);
   const [selectedPlatforms, setSelectedPlatforms] = useState([]);
+  const [retentionGroupMode, setRetentionGroupMode] = useState('channel');
   const [comparedReels, setComparedReels] = useState([]);
   const [pieceKey, setPieceKey] = useState('');
   const [segment, setSegment] = useState('all');
+
+  const brandParam = useMemo(
+    () => (selectedBrands.length === 0 ? 'all' : [...selectedBrands].sort().join(',')),
+    [selectedBrands]
+  );
 
   const platformParam = useMemo(
     () => (selectedPlatforms.length === 0 ? 'all' : [...selectedPlatforms].sort().join(',')),
@@ -566,15 +662,15 @@ export default function MobileZahlen() {
       case 'retention':
         // In single-reel detail view, always fetch all platforms so every platform curve overlays
         return pieceKey
-          ? { period, brand, platform: 'all', piece_key: pieceKey }
-          : { period, brand, platform: platformParam };
+          ? { period, brand: 'all', platform: 'all', piece_key: pieceKey }
+          : { period, brand: brandParam, platform: platformParam };
       case 'crm_revenue':
         return { period, segment };
       case 'funnels':
       default:
         return { period };
     }
-  }, [area, period, channel, domain, brand, platformParam, pieceKey, segment]);
+  }, [area, period, channel, domain, brandParam, platformParam, pieceKey, segment]);
 
   const requestKey = area === 'cash' ? 'cash' : cockpitPathForArea(area, queryParams);
   const [data, setData] = useState(() =>
@@ -632,10 +728,33 @@ export default function MobileZahlen() {
     setSearchParams({ area: nextArea }, { replace: true });
   };
 
-  const handleSelectRetentionBrand = (nextBrand) => {
-    setBrand(nextBrand);
+  const handleSelectRetentionBrand = useCallback((nextBrand) => {
+    const norm = String(nextBrand || 'all').toLowerCase().trim();
+    if (!norm || norm === 'all') {
+      setSelectedBrands([]);
+    } else {
+      setSelectedBrands([norm]);
+    }
     setPieceKey('');
-  };
+  }, []);
+
+  const handleToggleBrand = useCallback((rawBrand) => {
+    const norm = String(rawBrand || 'all').toLowerCase().trim();
+    if (!norm || norm === 'all') {
+      setSelectedBrands([]);
+      return;
+    }
+    setSelectedBrands((prev) => {
+      if (prev.length === 0) return [norm];
+      if (prev.includes(norm)) return prev.filter((b) => b !== norm);
+      return [...prev, norm];
+    });
+    setPieceKey('');
+  }, []);
+
+  const handleSelectAllBrands = useCallback(() => {
+    setSelectedBrands([]);
+  }, []);
 
   const handleTogglePlatform = useCallback((rawPlat) => {
     const map = { instagram: 'ig', tiktok: 'tt', youtube: 'yt', facebook: 'fb' };
@@ -894,7 +1013,7 @@ export default function MobileZahlen() {
   const comparedIds = useMemo(() => comparedReels.map((c) => c.id), [comparedReels]);
 
   return (
-    <div className="pb-10">
+    <div className="min-h-screen bg-[#F3F5F8] pb-12">
       <MobileHeader
         title="Cockpit"
         wide
@@ -985,10 +1104,15 @@ export default function MobileZahlen() {
           />
         )}
         {area === 'retention' && !pieceKey && (
-          <RetentionPlatformMultiBar
+          <RetentionDualSlicerBar
+            channels={retentionChannels}
+            channelSummary={data?.channel_summary}
+            selectedBrands={selectedBrands}
+            onToggleBrand={handleToggleBrand}
+            onSelectAllBrands={handleSelectAllBrands}
             selectedPlatforms={selectedPlatforms}
             onTogglePlatform={handleTogglePlatform}
-            onSelectAll={handleSelectAllPlatforms}
+            onSelectAllPlatforms={handleSelectAllPlatforms}
             platformSummary={data?.platform_summary}
           />
         )}
@@ -1035,8 +1159,8 @@ export default function MobileZahlen() {
           </div>
         )}
 
-        {/* Power BI KPI Ribbon with inline Sparklines (replaces tall Hero + duplicate KPI Strip) */}
-        {area !== 'cash' && !(area === 'retention' && pieceKey) && (
+        {/* Power BI KPI Ribbon with inline Sparklines (hidden on Cash & SEO where GSC has full-color scorecards) */}
+        {area !== 'cash' && area !== 'seo' && !(area === 'retention' && pieceKey) && (
           <BiKpiRibbon items={ribbonKpis} loading={loading && !data} />
         )}
 
@@ -1046,7 +1170,9 @@ export default function MobileZahlen() {
             data={data}
             loading={loading && !data}
             selectedChannel={channel}
+            period={period}
             onSelectChannel={setChannel}
+            onSwitchPeriodAll={() => setPeriod('all')}
           />
         )}
 
@@ -1070,7 +1196,7 @@ export default function MobileZahlen() {
           />
         )}
 
-        {/* Retention: Overlaid Multi-Platform Retention Curves + Quadrant Scatter & Platform Donut */}
+        {/* Retention: Channel-First + Multi-Platform Overlaid Curves & BI Panels */}
         {area === 'retention' && !pieceKey && (
           <>
             <RetentionCurveChart
@@ -1081,7 +1207,13 @@ export default function MobileZahlen() {
                     ? data.series
                     : []
               }
+              channelSeries={Array.isArray(data?.channel_series) ? data.channel_series : []}
               loading={loading && !data}
+              groupMode={retentionGroupMode}
+              onGroupModeChange={setRetentionGroupMode}
+              selectedBrands={selectedBrands}
+              onToggleBrand={handleToggleBrand}
+              onSelectAllBrands={handleSelectAllBrands}
               selectedPlatforms={selectedPlatforms}
               onTogglePlatform={handleTogglePlatform}
               onSelectAllPlatforms={handleSelectAllPlatforms}
@@ -1089,16 +1221,17 @@ export default function MobileZahlen() {
               comparedCurves={comparedReels}
               onRemoveCompared={handleRemoveComparedReel}
               platformSummary={Array.isArray(data?.platform_summary) ? data.platform_summary : []}
+              channelSummary={Array.isArray(data?.channel_summary) ? data.channel_summary : []}
             />
 
             <RetentionBiPanels
+              channelSummary={Array.isArray(data?.channel_summary) ? data.channel_summary : []}
               platformSummary={Array.isArray(data?.platform_summary) ? data.platform_summary : []}
-              channels={retentionChannels}
               reels={Array.isArray(data?.breakdown) ? data.breakdown : cachedRetentionReels}
+              selectedBrands={selectedBrands}
               selectedPlatforms={selectedPlatforms}
-              selectedBrand={brand}
+              onToggleBrand={handleToggleBrand}
               onTogglePlatform={handleTogglePlatform}
-              onSelectBrand={handleSelectRetentionBrand}
               onSelectReel={(nextKey) => setPieceKey(nextKey)}
               loading={loading && !data}
             />
@@ -1110,7 +1243,7 @@ export default function MobileZahlen() {
           <ReelChannelPicker
             channels={retentionChannels}
             channelsLoading={retentionChannelsLoading}
-            selectedBrand={brand}
+            selectedBrand={selectedBrands.length === 1 ? selectedBrands[0] : 'all'}
             onSelectBrand={handleSelectRetentionBrand}
             reels={
               pieceKey

@@ -12,3 +12,4 @@ export { default as BiScatterQuadrant } from './BiScatterQuadrant';
 export type { BiScatterPoint } from './BiScatterQuadrant';
 export { default as BiKpiRibbon } from './BiKpiRibbon';
 export type { BiKpiItem } from './BiKpiRibbon';
+export { default as GscPerformanceChart } from './GscPerformanceChart';

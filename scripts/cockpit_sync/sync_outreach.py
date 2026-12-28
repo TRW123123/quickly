@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 from collections import defaultdict
 from datetime import date
 from pathlib import Path
@@ -377,7 +378,51 @@ def collect_outreach(config: SyncConfig) -> SyncResult:
             severity="low",
         )
 
-    # 6. Supabase NanoBanana claw.lab_outreach_stats (IG/LI sheet totals)
+    # 5b. local-smb daily session folders (`Claude/sessions/lsmb-YYYYMMDD/abschluss.json` or `quittung-S3.json`)
+    sessions_dir = config.claude_dir / "sessions"
+    if sessions_dir.exists():
+        lsmb_rows: list[dict[str, Any]] = []
+        for day_dir in sorted(sessions_dir.glob("lsmb-2026*")):
+            if not day_dir.is_dir():
+                continue
+            m = re.search(r"(\d{4})-?(\d{2})-?(\d{2})", day_dir.name)
+            if not m:
+                continue
+            d = parse_date(f"{m.group(1)}-{m.group(2)}-{m.group(3)}")
+            if not d:
+                continue
+            sent_n = 0
+            replied_n = 0
+            ab = day_dir / "abschluss.json"
+            q3 = day_dir / "quittung-S3.json"
+            if ab.exists():
+                try:
+                    j = json.loads(ab.read_text(encoding="utf-8", errors="replace"))
+                    g = j.get("gesendet")
+                    if isinstance(g, dict):
+                        sent_n = safe_int(g.get("gesamt") or g.get("kalt_laut_sheet"), 0) or 0
+                        replied_n = safe_int(g.get("antworten"), 0) or 0
+                    elif isinstance(g, (int, float)):
+                        sent_n = int(g)
+                except ValueError:
+                    pass
+            if sent_n == 0 and q3.exists():
+                try:
+                    j = json.loads(q3.read_text(encoding="utf-8", errors="replace"))
+                    sent_n = safe_int(j.get("gesendet"), 0) or 0
+                except ValueError:
+                    pass
+            if sent_n > 0 or replied_n > 0:
+                b = _blank_bucket("insta_kiauto", "local_smb_daily", d, "local_smb_sessions")
+                b["sent"] = sent_n
+                b["delivered"] = sent_n
+                b["replied"] = replied_n
+                lsmb_rows.append(b)
+        if lsmb_rows:
+            _add_rows(lsmb_rows)
+            res.counts["insta_kiauto_local_days"] = len(lsmb_rows)
+
+    # 6. Supabase NanoBanana claw.lab_outreach_stats (IG/LI weekly & snapshot totals)
     nb = SupabaseRestClient(config.nb_supabase_url, config.nb_supabase_key, config.http_timeout_s)
     if not nb.configured:
         res.add_gap(
@@ -407,29 +452,69 @@ def collect_outreach(config: SyncConfig) -> SyncResult:
                 "meltem": "li_meltem",
                 "li_meltem": "li_meltem",
             }
+            existing_channels = {k[0] for k in merged.keys()}
             for r in rows:
-                ch = channel_map.get(str(r.get("channel") or "").strip().lower())
+                raw_src = str(r.get("source") or r.get("channel") or "").strip().lower()
+                ch = channel_map.get(raw_src)
                 if not ch:
                     continue
-                d = parse_date(r.get("synced_at") or r.get("updated_at")) or date.today()
-                _add_rows(
-                    [
-                        {
-                            "channel": ch,
-                            "campaign_key": "sheet_snapshot",
-                            "day": d,
-                            "leads_added": safe_int(r.get("leads_total") or r.get("leads"), 0) or 0,
-                            "sent": safe_int(r.get("dms_sent") or r.get("sent"), 0) or 0,
-                            "delivered": safe_int(r.get("dms_sent") or r.get("sent"), 0) or 0,
-                            "bounced": 0,
-                            "replied": safe_int(r.get("replies") or r.get("replied"), 0) or 0,
-                            "positive_replies": safe_int(r.get("positive_replies") or r.get("warm"), 0) or 0,
-                            "crm_converted": safe_int(r.get("crm_converted"), 0) or 0,
-                            "deals_won": safe_int(r.get("deals_won") or r.get("won"), 0) or 0,
-                            "source_system": "supabase_lab_outreach_stats",
-                        }
-                    ]
-                )
+                # Avoid double-counting LinkedIn channels that already have daily send-log rows
+                if ch in ("li_pratik", "li_meltem") and ch in existing_channels:
+                    continue
+
+                stats_obj = r.get("stats") if isinstance(r.get("stats"), dict) else {}
+                weekly = r.get("weekly") if isinstance(r.get("weekly"), list) else []
+                weekly_added = 0
+                for wk in weekly:
+                    if not isinstance(wk, dict):
+                        continue
+                    wd = parse_date(wk.get("week") or wk.get("day"))
+                    wsends = safe_int(wk.get("sends") or wk.get("sent"), 0) or 0
+                    if not wd or wsends <= 0:
+                        continue
+                    _add_rows(
+                        [
+                            {
+                                "channel": ch,
+                                "campaign_key": "weekly_sheet",
+                                "day": wd,
+                                "leads_added": 0,
+                                "sent": wsends,
+                                "delivered": wsends,
+                                "bounced": 0,
+                                "replied": safe_int(wk.get("replies") or wk.get("replied"), 0) or 0,
+                                "positive_replies": safe_int(wk.get("positive") or wk.get("warm"), 0) or 0,
+                                "crm_converted": 0,
+                                "deals_won": 0,
+                                "source_system": "supabase_lab_outreach_stats",
+                            }
+                        ]
+                    )
+                    weekly_added += 1
+
+                if weekly_added == 0:
+                    sent_tot = safe_int(stats_obj.get("sent") or r.get("dms_sent") or r.get("sent"), 0) or 0
+                    leads_tot = safe_int(stats_obj.get("total") or stats_obj.get("pool") or r.get("leads_total") or r.get("leads"), 0) or 0
+                    if sent_tot > 0 or leads_tot > 0:
+                        d = parse_date(r.get("fetched_at") or r.get("synced_at") or r.get("updated_at")) or date.today()
+                        _add_rows(
+                            [
+                                {
+                                    "channel": ch,
+                                    "campaign_key": "sheet_snapshot",
+                                    "day": d,
+                                    "leads_added": leads_tot,
+                                    "sent": sent_tot,
+                                    "delivered": sent_tot,
+                                    "bounced": 0,
+                                    "replied": safe_int(stats_obj.get("replies") or r.get("replies"), 0) or 0,
+                                    "positive_replies": safe_int(stats_obj.get("warm") or r.get("positive_replies"), 0) or 0,
+                                    "crm_converted": safe_int(r.get("crm_converted"), 0) or 0,
+                                    "deals_won": safe_int(r.get("deals_won") or r.get("won"), 0) or 0,
+                                    "source_system": "supabase_lab_outreach_stats",
+                                }
+                            ]
+                        )
 
     res.records["outreach_daily"] = list(merged.values())
     res.counts["outreach_daily"] = len(res.records["outreach_daily"])

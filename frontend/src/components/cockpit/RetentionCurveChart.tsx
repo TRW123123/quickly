@@ -1,7 +1,10 @@
 import { useId, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { formatInt } from '../../pages/mobile/mobileFormat';
-import type { RetentionPlatformSummary } from '../../types/cockpit';
+import type {
+  RetentionChannelSummary,
+  RetentionPlatformSummary,
+} from '../../types/cockpit';
 
 export interface OverlayReelCurve {
   id: string;
@@ -11,18 +14,28 @@ export interface OverlayReelCurve {
   color?: string;
 }
 
+export type RetentionGroupMode = 'channel' | 'platform';
+type SummarySortKey = 'views' | 'ret_3s_pct' | 'ret_50_pct' | 'completion_rate' | 'avg_watch_s' | 'reels_count';
+
 interface RetentionCurveChartProps {
   series: unknown[];
+  channelSeries?: unknown[];
   title?: string;
   loading?: boolean;
   hook3sPct?: number;
+  groupMode?: RetentionGroupMode;
+  onGroupModeChange?: (mode: RetentionGroupMode) => void;
   selectedPlatforms?: string[];
   onTogglePlatform?: (platformId: string) => void;
   onSelectAllPlatforms?: () => void;
+  selectedBrands?: string[];
+  onToggleBrand?: (brandId: string) => void;
+  onSelectAllBrands?: () => void;
   backgroundCurves?: OverlayReelCurve[];
   comparedCurves?: OverlayReelCurve[];
   onRemoveCompared?: (id: string) => void;
   platformSummary?: RetentionPlatformSummary[];
+  channelSummary?: RetentionChannelSummary[];
 }
 
 interface NormalizedCurve {
@@ -51,38 +64,61 @@ const PLATFORM_CANONICAL: Record<string, string> = {
   facebook: 'fb',
 };
 
-const PLATFORM_META: Record<string, { label: string; short: string; color: string }> = {
-  ig: { label: 'Instagram', short: 'IG', color: '#e11d48' },
-  instagram: { label: 'Instagram', short: 'IG', color: '#e11d48' },
-  tt: { label: 'TikTok', short: 'TT', color: '#0f172a' },
-  tiktok: { label: 'TikTok', short: 'TT', color: '#0f172a' },
-  yt: { label: 'YouTube', short: 'YT', color: '#dc2626' },
-  youtube: { label: 'YouTube', short: 'YT', color: '#dc2626' },
-  fb: { label: 'Facebook', short: 'FB', color: '#4f46e5' },
-  facebook: { label: 'Facebook', short: 'FB', color: '#4f46e5' },
-  all: { label: 'Gesamt', short: 'Alle', color: '#0d9488' },
+// High-contrast, strictly distinct colors (Instagram = Magenta, YouTube = Red, TikTok = Cyan, Facebook = Blue)
+export const PLATFORM_COLORS: Record<string, { label: string; short: string; color: string }> = {
+  ig: { label: 'Instagram', short: 'IG', color: '#C026D3' },
+  instagram: { label: 'Instagram', short: 'IG', color: '#C026D3' },
+  yt: { label: 'YouTube', short: 'YT', color: '#DC2626' },
+  youtube: { label: 'YouTube', short: 'YT', color: '#DC2626' },
+  tt: { label: 'TikTok', short: 'TT', color: '#06B6D4' },
+  tiktok: { label: 'TikTok', short: 'TT', color: '#06B6D4' },
+  fb: { label: 'Facebook', short: 'FB', color: '#2563EB' },
+  facebook: { label: 'Facebook', short: 'FB', color: '#2563EB' },
+  all: { label: 'Gesamt', short: 'Alle', color: '#0D9488' },
 };
 
-const FALLBACK_COLORS = ['#4f46e5', '#0d9488', '#7c3aed', '#d97706', '#059669'];
-const PINNED_COLORS = ['#7c3aed', '#0284c7', '#d97706', '#059669', '#db2777'];
+export const BRAND_COLORS: Record<string, string> = {
+  kiauto: '#059669',
+  autohaus: '#D97706',
+  profilfoto: '#4F46E5',
+  kikarte: '#0284C7',
+  seogeo: '#7C3AED',
+  aicarvideo: '#E11D48',
+  linda: '#0D9488',
+  pratik: '#EA580C',
+};
+
+const FALLBACK_COLORS = ['#059669', '#D97706', '#4F46E5', '#0284C7', '#7C3AED', '#E11D48', '#0D9488'];
+const PINNED_COLORS = ['#0F172A', '#7C3AED', '#0284C7', '#EA580C', '#059669'];
 
 export function normalizePlatformId(raw: string): string {
   const norm = (raw || '').toLowerCase().trim();
   return PLATFORM_CANONICAL[norm] ?? norm;
 }
 
+export function getBrandColor(brand: string, idx = 0): string {
+  const norm = (brand || '').toLowerCase().trim();
+  return BRAND_COLORS[norm] || FALLBACK_COLORS[idx % FALLBACK_COLORS.length];
+}
+
 function clampPct(val: unknown): number | null {
   if (val === null || val === undefined || val === '') return null;
   const num = Number(val);
   if (!Number.isFinite(num)) return null;
-  // Support both 0..1 ratios and 0..200% (YouTube Shorts loops can exceed 100%)
   const scaled = num > 0 && num <= 1 ? num * 100 : num;
   return Math.max(0, Math.min(200, scaled));
 }
 
-function getPlatformStyle(key: string, idx: number): { label: string; short: string; color: string } {
+function getStyleForItem(key: string, idx: number, isChannel: boolean): { label: string; short: string; color: string } {
   const norm = key.toLowerCase().trim();
-  if (PLATFORM_META[norm]) return PLATFORM_META[norm];
+  if (isChannel) {
+    return {
+      label: key,
+      short: key.slice(0, 3).toUpperCase(),
+      color: getBrandColor(norm, idx),
+    };
+  }
+  if (PLATFORM_COLORS[norm]) return PLATFORM_COLORS[norm];
   return {
     label: key,
     short: key.slice(0, 2).toUpperCase(),
@@ -111,13 +147,7 @@ function formatSecShort(value: number | null | undefined): string {
   return `${Number(value).toFixed(1).replace('.', ',')} s`;
 }
 
-/**
- * Normalizes flexible backend `series` shapes into comparable 20-point curves:
- * Shape A (per-platform object): [{ platform: 'instagram', points: [100, 82, ...], count?: 12 }]
- * Shape B (per-platform curve objects): [{ platform: 'ig', curve: [{ pct: 0, value: 100 }, ...] }]
- * Shape C (point-indexed rows): [{ pct: 0, instagram: 100, tiktok: 94, youtube: 88 }, ...]
- */
-function parseCurves(series: unknown[]): { curves: NormalizedCurve[]; xLabels: string[] } {
+function parseCurves(series: unknown[], isChannel = false): { curves: NormalizedCurve[]; xLabels: string[] } {
   if (!Array.isArray(series) || series.length === 0) {
     return { curves: [], xLabels: [] };
   }
@@ -129,7 +159,6 @@ function parseCurves(series: unknown[]): { curves: NormalizedCurve[]; xLabels: s
 
   const firstObj = first as Record<string, unknown>;
 
-  // Shape A or B: each item describes a platform curve
   if (
     Array.isArray(firstObj.points) ||
     Array.isArray(firstObj.values) ||
@@ -157,9 +186,9 @@ function parseCurves(series: unknown[]): { curves: NormalizedCurve[]; xLabels: s
       if (!points.some((v) => v !== null)) return;
       maxLen = Math.max(maxLen, points.length);
 
-      const id = String(item.platform ?? item.key ?? item.label ?? `curve-${idx}`);
-      const normId = normalizePlatformId(id);
-      const meta = getPlatformStyle(normId, idx);
+      const id = String(item.brand ?? item.platform ?? item.key ?? item.label ?? `curve-${idx}`);
+      const normId = isChannel ? id.toLowerCase().trim() : normalizePlatformId(id);
+      const meta = getStyleForItem(normId, idx, isChannel);
       curves.push({
         id,
         normId,
@@ -183,55 +212,9 @@ function parseCurves(series: unknown[]): { curves: NormalizedCurve[]; xLabels: s
     return { curves, xLabels };
   }
 
-  // Shape C: each item is a point along the x-axis with platform keys
-  const reservedKeys = new Set(['pct', 'step', 'index', 'x', 'sec', 'label', 'bucket']);
-  const platformKeys = new Set<string>();
-  series.forEach((raw) => {
-    if (!raw || typeof raw !== 'object') return;
-    Object.entries(raw as Record<string, unknown>).forEach(([k, v]) => {
-      if (!reservedKeys.has(k) && (typeof v === 'number' || v === null)) {
-        platformKeys.add(k);
-      }
-    });
-  });
-
-  if (platformKeys.size === 0) {
-    return { curves: [], xLabels: [] };
-  }
-
-  const xLabels = series.map((raw, i) => {
-    const obj = (raw ?? {}) as Record<string, unknown>;
-    if (typeof obj.label === 'string') return obj.label;
-    if (typeof obj.pct === 'number') return `${Math.round(obj.pct)} %`;
-    if (typeof obj.sec === 'number') return `${obj.sec}s`;
-    return series.length > 1 ? `${Math.round((i / (series.length - 1)) * 100)} %` : '0 %';
-  });
-
-  const curves: NormalizedCurve[] = [];
-  Array.from(platformKeys).forEach((key, idx) => {
-    const points = series.map((raw) => {
-      const obj = (raw ?? {}) as Record<string, unknown>;
-      return clampPct(obj[key]);
-    });
-    if (!points.some((v) => v !== null)) return;
-    const normId = normalizePlatformId(key);
-    const meta = getPlatformStyle(normId, idx);
-    curves.push({
-      id: key,
-      normId,
-      label: meta.label,
-      color: meta.color,
-      points,
-    });
-  });
-
-  return { curves, xLabels };
+  return { curves: [], xLabels: [] };
 }
 
-/**
- * Builds a Fritsch-Carlson monotone cubic Bézier path through a contiguous
- * run of points so retention curves are silky smooth without vertical overshoot.
- */
 function buildMonotonePath(pts: PlotPoint[]): string {
   const n = pts.length;
   if (n === 0) return '';
@@ -296,39 +279,84 @@ function splitContiguousRuns(
   return runs;
 }
 
+const SORT_OPTIONS: { id: SummarySortKey; label: string }[] = [
+  { id: 'views', label: 'Views' },
+  { id: 'ret_3s_pct', label: '3s' },
+  { id: 'ret_50_pct', label: '50%' },
+  { id: 'completion_rate', label: 'Compl.' },
+  { id: 'avg_watch_s', label: 'Ø s' },
+  { id: 'reels_count', label: 'Reels' },
+];
+
 export default function RetentionCurveChart({
   series,
+  channelSeries = [],
   title = 'Haltekurven übereinander',
   loading = false,
   hook3sPct = 10,
+  groupMode,
+  onGroupModeChange,
   selectedPlatforms,
   onTogglePlatform,
   onSelectAllPlatforms,
+  selectedBrands,
+  onToggleBrand,
+  onSelectAllBrands,
   backgroundCurves = [],
   comparedCurves = [],
   onRemoveCompared,
   platformSummary = [],
+  channelSummary = [],
 }: RetentionCurveChartProps) {
   const uid = useId().replace(/:/g, '');
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const { curves, xLabels } = useMemo(() => parseCurves(series), [series]);
+  const hasChannelOption = Array.isArray(channelSeries) && channelSeries.length > 0;
+  const [localGroupMode, setLocalGroupMode] = useState<RetentionGroupMode>(
+    hasChannelOption ? 'channel' : 'platform'
+  );
+  const activeMode: RetentionGroupMode =
+    groupMode ?? (hasChannelOption ? localGroupMode : 'platform');
+  const setMode = (next: RetentionGroupMode) => {
+    if (onGroupModeChange) onGroupModeChange(next);
+    else setLocalGroupMode(next);
+  };
+
+  const isChannelMode = activeMode === 'channel' && hasChannelOption;
+  const rawSeriesForMode = isChannelMode ? channelSeries : series;
+
+  const { curves, xLabels } = useMemo(
+    () => parseCurves(rawSeriesForMode, isChannelMode),
+    [rawSeriesForMode, isChannelMode]
+  );
+
   const [localSelected, setLocalSelected] = useState<string[]>([]);
   const [showScatter, setShowScatter] = useState<boolean>(false);
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
+  const [summarySort, setSummarySort] = useState<SummarySortKey>('views');
 
-  const isControlled = Array.isArray(selectedPlatforms) && typeof onTogglePlatform === 'function';
-  const activePlatformList = useMemo(
-    () => (isControlled ? selectedPlatforms.map(normalizePlatformId) : localSelected),
-    [isControlled, selectedPlatforms, localSelected]
-  );
+  const isControlled = isChannelMode
+    ? Array.isArray(selectedBrands) && typeof onToggleBrand === 'function'
+    : Array.isArray(selectedPlatforms) && typeof onTogglePlatform === 'function';
 
-  const isAllSelected = activePlatformList.length === 0;
+  const activeList = useMemo(() => {
+    if (isChannelMode && isControlled && Array.isArray(selectedBrands)) {
+      return selectedBrands.map((b) => b.toLowerCase().trim());
+    }
+    if (!isChannelMode && isControlled && Array.isArray(selectedPlatforms)) {
+      return selectedPlatforms.map(normalizePlatformId);
+    }
+    return localSelected;
+  }, [isChannelMode, isControlled, selectedBrands, selectedPlatforms, localSelected]);
 
-  const isPlatformActive = (normId: string) =>
-    isAllSelected || activePlatformList.includes(normId);
+  const isAllSelected = activeList.length === 0;
+  const isItemActive = (normId: string) => isAllSelected || activeList.includes(normId);
 
   const handleToggle = (normId: string) => {
-    if (isControlled && onTogglePlatform) {
+    if (isChannelMode && isControlled && onToggleBrand) {
+      onToggleBrand(normId);
+      return;
+    }
+    if (!isChannelMode && isControlled && onTogglePlatform) {
       onTogglePlatform(normId);
       return;
     }
@@ -340,38 +368,39 @@ export default function RetentionCurveChart({
   };
 
   const handleSelectAll = () => {
-    if (isControlled && onSelectAllPlatforms) {
+    if (isChannelMode && isControlled && onSelectAllBrands) {
+      onSelectAllBrands();
+      return;
+    }
+    if (!isChannelMode && isControlled && onSelectAllPlatforms) {
       onSelectAllPlatforms();
       return;
     }
     setLocalSelected([]);
   };
 
-  const visiblePlatformCurves = useMemo(
-    () => curves.filter((c) => isPlatformActive(c.normId)),
+  const visibleCurves = useMemo(
+    () => curves.filter((c) => isItemActive(c.normId)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [curves, activePlatformList]
+    [curves, activeList]
   );
 
   const visibleBackgroundCurves = useMemo(() => {
     if (!showScatter || backgroundCurves.length === 0) return [];
     return backgroundCurves
-      .filter((bc) => isPlatformActive(normalizePlatformId(bc.platform)))
       .slice(0, 28)
       .map((bc, idx) => ({
         id: bc.id,
-        normId: normalizePlatformId(bc.platform),
-        color: getPlatformStyle(normalizePlatformId(bc.platform), idx).color,
+        color: bc.color || getStyleForItem(normalizePlatformId(bc.platform), idx, false).color,
         points: bc.points.map((p) => clampPct(p)),
       }));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showScatter, backgroundCurves, activePlatformList]);
+  }, [showScatter, backgroundCurves]);
 
   const normalizedCompared: NormalizedCurve[] = useMemo(
     () =>
       comparedCurves.map((cc, idx) => {
         const normId = normalizePlatformId(cc.platform);
-        const meta = getPlatformStyle(normId, idx);
+        const meta = getStyleForItem(normId, idx, false);
         return {
           id: `pin-${cc.id}`,
           normId,
@@ -385,8 +414,8 @@ export default function RetentionCurveChart({
   );
 
   const inspectableCurves = useMemo(
-    () => [...visiblePlatformCurves, ...normalizedCompared],
-    [visiblePlatformCurves, normalizedCompared]
+    () => [...visibleCurves, ...normalizedCompared],
+    [visibleCurves, normalizedCompared]
   );
 
   const pointCount = Math.max(
@@ -396,7 +425,6 @@ export default function RetentionCurveChart({
     0
   );
 
-  // Dynamic Y-axis ceiling so YouTube Shorts loop retention (>100%) is never clipped flat
   const maxY = useMemo(() => {
     let peak = 100;
     const scan = (pts: (number | null)[]) => {
@@ -404,14 +432,12 @@ export default function RetentionCurveChart({
         if (v !== null && v > peak) peak = v;
       });
     };
-    visiblePlatformCurves.forEach((c) => scan(c.points));
+    visibleCurves.forEach((c) => scan(c.points));
     normalizedCompared.forEach((c) => scan(c.points));
-    if (showScatter) {
-      visibleBackgroundCurves.forEach((c) => scan(c.points));
-    }
+    if (showScatter) visibleBackgroundCurves.forEach((c) => scan(c.points));
     if (peak <= 100) return 100;
     return Math.min(200, Math.ceil(peak / 25) * 25);
-  }, [visiblePlatformCurves, normalizedCompared, showScatter, visibleBackgroundCurves]);
+  }, [visibleCurves, normalizedCompared, showScatter, visibleBackgroundCurves]);
 
   const yTicks = useMemo(() => {
     if (maxY <= 100) return [0, 25, 50, 75, 100];
@@ -420,18 +446,60 @@ export default function RetentionCurveChart({
     return [0, 50, 100, 150, 200];
   }, [maxY]);
 
+  const sortedSummaryRows = useMemo(() => {
+    const valOf = (row: Record<string, unknown>) => {
+      const v = row[summarySort];
+      return v !== null && v !== undefined && Number.isFinite(Number(v)) ? Number(v) : -Infinity;
+    };
+    if (isChannelMode && channelSummary.length > 0) {
+      return [...channelSummary]
+        .sort((a, b) => valOf(b as unknown as Record<string, unknown>) - valOf(a as unknown as Record<string, unknown>))
+        .map((r, idx) => ({
+          id: r.brand.toLowerCase(),
+          label: r.handle || r.label,
+          color: getBrandColor(r.brand, idx),
+          curves_count: r.curves_count,
+          reels_count: r.reels_count,
+          views: r.views,
+          ret_3s_pct: r.ret_3s_pct,
+          ret_50_pct: r.ret_50_pct,
+          completion_rate: r.completion_rate,
+          avg_watch_s: r.avg_watch_s,
+          platforms: r.platforms,
+        }));
+    }
+    return [...platformSummary]
+      .sort((a, b) => valOf(b as unknown as Record<string, unknown>) - valOf(a as unknown as Record<string, unknown>))
+      .map((r, idx) => {
+        const normId = normalizePlatformId(r.platform);
+        const meta = getStyleForItem(normId, idx, false);
+        return {
+          id: normId,
+          label: meta.label,
+          color: meta.color,
+          curves_count: r.curves_count,
+          reels_count: r.reels_count,
+          views: r.views,
+          ret_3s_pct: r.ret_3s_pct,
+          ret_50_pct: r.ret_50_pct,
+          completion_rate: r.completion_rate,
+          avg_watch_s: r.avg_watch_s,
+          platforms: [] as string[],
+        };
+      });
+  }, [isChannelMode, channelSummary, platformSummary, summarySort]);
+
   if (loading && curves.length === 0 && normalizedCompared.length === 0) {
     return (
-      <section className="rounded-2xl border border-slate-200/75 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.03),0_4px_12px_-4px_rgba(15,23,42,0.04)]">
-        <div className="mb-3 h-3.5 w-44 animate-pulse rounded bg-slate-200" />
-        <div className="h-48 w-full animate-pulse rounded-xl bg-slate-100" />
+      <section className="rounded-2xl border border-slate-200/80 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.03),0_4px_14px_-6px_rgba(15,23,42,0.05)]">
+        <div className="mb-3 h-4 w-48 animate-pulse rounded bg-slate-200" />
+        <div className="h-52 w-full animate-pulse rounded-xl bg-slate-100" />
       </section>
     );
   }
 
-  // SVG coordinate system
   const vbW = 340;
-  const vbH = 196;
+  const vbH = 198;
   const padL = 34;
   const padR = 12;
   const padT = 20;
@@ -443,7 +511,6 @@ export default function RetentionCurveChart({
   const xForIndex = (idx: number, total: number) =>
     total <= 1 ? padL : padL + (idx / (total - 1)) * plotW;
   const yForPct = (pct: number) => padT + ((maxY - pct) / maxY) * plotH;
-
   const hookX = padL + (Math.max(0, Math.min(100, hook3sPct)) / 100) * plotW;
 
   const resolveIndexFromPointer = (clientX: number): number | null => {
@@ -471,10 +538,11 @@ export default function RetentionCurveChart({
   const hasScatterOption = backgroundCurves.length > 1;
 
   return (
-    <section className="rounded-2xl border border-slate-200/75 bg-white px-4 py-4 shadow-[0_1px_2px_rgba(15,23,42,0.03),0_4px_12px_-4px_rgba(15,23,42,0.04)]">
+    <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03),0_4px_14px_-6px_rgba(15,23,42,0.05)]">
+      {/* Header: Title + Channel/Platform Switcher + Scatter Toggle */}
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
-          <h2 className="truncate text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-400">
+          <h2 className="truncate text-[13px] font-semibold tracking-[-0.01em] text-slate-900">
             {title}
           </h2>
           {maxY > 100 && (
@@ -484,25 +552,54 @@ export default function RetentionCurveChart({
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {hasChannelOption && (
+            <div
+              className="inline-flex items-center rounded-lg border border-slate-200/80 bg-slate-100/80 p-0.5"
+              role="group"
+              aria-label="Haltekurven gruppieren nach"
+            >
+              <button
+                type="button"
+                onClick={() => setMode('channel')}
+                aria-pressed={isChannelMode}
+                className={`min-h-[26px] rounded-md px-2 text-[10.5px] font-semibold transition-all ${
+                  isChannelMode
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-500 active:text-slate-800'
+                }`}
+              >
+                Nach Kanal
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('platform')}
+                aria-pressed={!isChannelMode}
+                className={`min-h-[26px] rounded-md px-2 text-[10.5px] font-semibold transition-all ${
+                  !isChannelMode
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-500 active:text-slate-800'
+                }`}
+              >
+                Nach Plattform
+              </button>
+            </div>
+          )}
+
           {hasScatterOption && (
             <button
               type="button"
               onClick={() => setShowScatter((prev) => !prev)}
               aria-pressed={showScatter}
-              className={`inline-flex min-h-[26px] items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+              className={`inline-flex min-h-[28px] items-center gap-1 rounded-lg border px-2 text-[10.5px] font-semibold transition-colors ${
                 showScatter
                   ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
                   : 'border-slate-200/80 bg-slate-50 text-slate-500 active:bg-slate-100'
               }`}
             >
-              <span>Einzelkurven</span>
+              Einzelkurven
             </button>
           )}
-          <span className="inline-flex items-center gap-1 rounded-md border border-amber-200/70 bg-amber-50/70 px-2 py-0.5 text-[10.5px] font-medium text-amber-800">
-            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" aria-hidden="true" />
-            3s-Hook
-          </span>
         </div>
       </div>
 
@@ -512,15 +609,19 @@ export default function RetentionCurveChart({
         </p>
       ) : (
         <>
-          {/* Multi-Select Platform Toggles (overlaid) */}
+          {/* Multi-Select Curve Toggles */}
           {curves.length > 0 && (
-            <div className="mb-2.5 flex flex-wrap items-center gap-1.5" role="group" aria-label="Plattform-Kurven ein- und ausblenden">
+            <div
+              className="mb-2.5 flex flex-wrap items-center gap-1.5"
+              role="group"
+              aria-label={isChannelMode ? 'Kanal-Kurven anwählen' : 'Plattform-Kurven anwählen'}
+            >
               {curves.length > 1 && (
                 <button
                   type="button"
                   onClick={handleSelectAll}
                   aria-pressed={isAllSelected}
-                  className={`inline-flex min-h-[32px] items-center rounded-full border px-2.5 text-[11px] font-semibold transition-all ${
+                  className={`inline-flex min-h-[30px] items-center rounded-full border px-2.5 text-[11px] font-semibold transition-all ${
                     isAllSelected
                       ? 'border-indigo-500/50 bg-indigo-50 text-indigo-700 shadow-[0_1px_2px_rgba(79,70,229,0.12)]'
                       : 'border-slate-200/80 bg-slate-50 text-slate-500 active:bg-slate-100'
@@ -530,24 +631,24 @@ export default function RetentionCurveChart({
                 </button>
               )}
               {curves.map((c) => {
-                const active = isPlatformActive(c.normId);
-                const explicitlySelected = !isAllSelected && activePlatformList.includes(c.normId);
+                const active = isItemActive(c.normId);
+                const explicitlySelected = !isAllSelected && activeList.includes(c.normId);
                 return (
                   <button
                     key={c.id}
                     type="button"
                     onClick={() => handleToggle(c.normId)}
                     aria-pressed={active}
-                    className={`inline-flex min-h-[32px] items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-all ${
+                    className={`inline-flex min-h-[30px] items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-all ${
                       explicitlySelected
-                        ? 'border-slate-800/30 bg-slate-900 text-white shadow-sm'
+                        ? 'border-slate-900/20 bg-slate-900 text-white shadow-sm'
                         : active
                           ? 'border-slate-200/90 bg-white text-slate-800 shadow-[0_1px_2px_rgba(15,23,42,0.05)] active:bg-slate-50'
-                          : 'border-slate-200/70 bg-slate-50 text-slate-400 opacity-55 active:opacity-80'
+                          : 'border-slate-200/70 bg-slate-50 text-slate-400 opacity-50 active:opacity-80'
                     }`}
                   >
                     <span
-                      className="h-2 w-2 rounded-full"
+                      className="h-2.5 w-2.5 rounded-full"
                       style={{ backgroundColor: c.color }}
                       aria-hidden="true"
                     />
@@ -575,19 +676,19 @@ export default function RetentionCurveChart({
                 return (
                   <span
                     key={cc.id}
-                    className="inline-flex min-h-[28px] items-center gap-1.5 rounded-full border border-slate-200/90 bg-slate-50 px-2.5 text-[11px] font-medium text-slate-700"
+                    className="inline-flex min-h-[26px] items-center gap-1.5 rounded-full border border-slate-200/90 bg-slate-50 px-2.5 text-[10.5px] font-medium text-slate-700"
                   >
                     <span
                       className="h-0.5 w-3 rounded-full"
                       style={{ backgroundColor: cc.color }}
                       aria-hidden="true"
                     />
-                    <span className="max-w-[130px] truncate font-mono text-[10.5px]">{cc.label}</span>
+                    <span className="max-w-[130px] truncate font-mono">{cc.label}</span>
                     {onRemoveCompared && (
                       <button
                         type="button"
                         onClick={() => onRemoveCompared(rawId)}
-                        aria-label={`${cc.label} aus Vergleich entfernen`}
+                        aria-label={`${cc.label} entfernen`}
                         className="ml-0.5 flex h-4 w-4 items-center justify-center rounded-full text-slate-400 hover:bg-slate-200 hover:text-slate-700"
                       >
                         ×
@@ -599,14 +700,14 @@ export default function RetentionCurveChart({
             </div>
           )}
 
-          {/* Responsive Smooth Analytics SVG Chart */}
+          {/* SVG Smooth Overlaid Retention Curves */}
           <div className="w-full touch-pan-y">
             <svg
               ref={svgRef}
               viewBox={`0 0 ${vbW} ${vbH}`}
               className="h-auto w-full select-none overflow-visible"
               role="img"
-              aria-label="Übereinandergelegte Haltekurven nach Plattform"
+              aria-label="Übereinandergelegte Haltekurven"
               onPointerDown={handlePointerInspect}
               onPointerMove={(e) => {
                 if (e.buttons > 0 || e.pointerType === 'mouse') {
@@ -615,7 +716,7 @@ export default function RetentionCurveChart({
               }}
             >
               <defs>
-                {visiblePlatformCurves.map((curve, idx) => (
+                {visibleCurves.map((curve, idx) => (
                   <linearGradient
                     key={curve.id}
                     id={`rc-grad-${uid}-${idx}`}
@@ -631,7 +732,6 @@ export default function RetentionCurveChart({
                 ))}
               </defs>
 
-              {/* Horizontal gridlines */}
               {yTicks.map((tick) => {
                 const y = yForPct(tick);
                 const isBaseline100 = tick === 100 && maxY > 100;
@@ -660,7 +760,7 @@ export default function RetentionCurveChart({
                 );
               })}
 
-              {/* 3s Hook Vertical Reference Line + Compact Badge */}
+              {/* 3s Hook Marker */}
               <g>
                 <line
                   x1={hookX}
@@ -692,7 +792,6 @@ export default function RetentionCurveChart({
                 </text>
               </g>
 
-              {/* X-Axis ticks */}
               {[0, 25, 50, 75, 100].map((pct) => {
                 const x = padL + (pct / 100) * plotW;
                 return (
@@ -708,7 +807,6 @@ export default function RetentionCurveChart({
                 );
               })}
 
-              {/* Optional Faint Individual Reel Curves (Spread Overlay) */}
               {visibleBackgroundCurves.map((bc) => {
                 const runs = splitContiguousRuns(bc.points, xForIndex, yForPct);
                 return (
@@ -721,8 +819,8 @@ export default function RetentionCurveChart({
                           d={strokePath}
                           fill="none"
                           stroke={bc.color}
-                          strokeOpacity="0.22"
-                          strokeWidth="1.15"
+                          strokeOpacity="0.2"
+                          strokeWidth="1.1"
                           strokeLinecap="round"
                         />
                       ) : null;
@@ -731,7 +829,6 @@ export default function RetentionCurveChart({
                 );
               })}
 
-              {/* Active vertical crosshair */}
               {activeIdx !== null && (
                 <line
                   x1={xForIndex(activeIdx, pointCount)}
@@ -744,8 +841,7 @@ export default function RetentionCurveChart({
                 />
               )}
 
-              {/* Smooth Monotone Platform Curves + Soft Vertical Area Gradient */}
-              {visiblePlatformCurves.map((curve, cIdx) => {
+              {visibleCurves.map((curve, cIdx) => {
                 const runs = splitContiguousRuns(curve.points, xForIndex, yForPct);
                 const activeVal =
                   activeIdx !== null && activeIdx < curve.points.length
@@ -762,18 +858,13 @@ export default function RetentionCurveChart({
                           : '';
                       return (
                         <g key={rIdx}>
-                          {areaPath && (
-                            <path
-                              d={areaPath}
-                              fill={`url(#rc-grad-${uid}-${cIdx})`}
-                            />
-                          )}
+                          {areaPath && <path d={areaPath} fill={`url(#rc-grad-${uid}-${cIdx})`} />}
                           {strokePath && (
                             <path
                               d={strokePath}
                               fill="none"
                               stroke={curve.color}
-                              strokeWidth="2.3"
+                              strokeWidth="2.4"
                               strokeLinecap="round"
                               strokeLinejoin="round"
                             />
@@ -805,7 +896,6 @@ export default function RetentionCurveChart({
                 );
               })}
 
-              {/* Pinned Individual Reel Comparison Curves (dashed accents on top) */}
               {normalizedCompared.map((curve) => {
                 const runs = splitContiguousRuns(curve.points, xForIndex, yForPct);
                 const activeVal =
@@ -845,7 +935,6 @@ export default function RetentionCurveChart({
                 );
               })}
 
-              {/* Transparent hit targets for crisp keyboard/click inspection */}
               {Array.from({ length: pointCount }, (_, idx) => {
                 const colW = plotW / Math.max(1, pointCount);
                 const x = xForIndex(idx, pointCount) - colW / 2;
@@ -865,7 +954,7 @@ export default function RetentionCurveChart({
             </svg>
           </div>
 
-          {/* Interactive Touch Inspector Bar */}
+          {/* Interactive Inspector */}
           {activeIdx !== null ? (
             <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/90 px-3 py-2 text-xs">
               <div className="flex flex-wrap items-center gap-2">
@@ -878,7 +967,7 @@ export default function RetentionCurveChart({
                     return (
                       <span key={c.id} className="inline-flex items-center gap-1.5 text-slate-600">
                         <span
-                          className="h-2 w-2 rounded-full"
+                          className="h-2.5 w-2.5 rounded-full"
                           style={{ backgroundColor: c.color }}
                           aria-hidden="true"
                         />
@@ -897,53 +986,76 @@ export default function RetentionCurveChart({
                 aria-label="Inspektor zurücksetzen"
                 className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-slate-400 active:bg-slate-200/70 active:text-slate-700"
               >
-                <svg viewBox="0 0 20 20" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
-                  <path d="M6 6l8 8M14 6l-8 8" />
-                </svg>
+                ×
               </button>
             </div>
           ) : (
             <p className="mt-2 text-center text-[11px] text-slate-400">
-              Tippen oder ziehen zum Vergleichen · Plattform-Chips oben zum Ein-/Ausblenden
+              Tippen oder ziehen zum Vergleichen · Kurven oben nach Kanal oder Plattform anwählen
             </p>
           )}
 
-          {/* Per-Platform Metric Comparison Strip (clickable to toggle each platform) */}
-          {platformSummary.length > 1 && (
-            <div className="mt-3 border-t border-slate-100 pt-3">
-              <div className="mb-1.5 grid grid-cols-[1fr_auto_auto_auto_auto] items-center gap-2 px-2 text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
-                <span>Plattform</span>
+          {/* Sortable Per-Channel / Per-Platform Comparison Table */}
+          {sortedSummaryRows.length > 0 && (
+            <div className="mt-3.5 border-t border-slate-100 pt-3">
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[10.5px] font-semibold uppercase tracking-[0.07em] text-slate-400">
+                  {isChannelMode ? 'Vergleich pro Kanal (sortierbar)' : 'Vergleich pro Plattform (sortierbar)'}
+                </span>
+                <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Sortieren nach">
+                  {SORT_OPTIONS.map((opt) => {
+                    const active = summarySort === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setSummarySort(opt.id)}
+                        aria-pressed={active}
+                        className={`min-h-[24px] rounded-md px-2 text-[10px] font-semibold transition-colors ${
+                          active
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-slate-100 text-slate-500 active:bg-slate-200'
+                        }`}
+                      >
+                        {opt.label} ↓
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="mb-1 grid grid-cols-[1fr_auto_auto_auto_auto] items-center gap-2 px-2 text-[9.5px] font-semibold uppercase tracking-wider text-slate-400">
+                <span>{isChannelMode ? 'Kanal' : 'Plattform'}</span>
                 <span className="text-right">Views</span>
                 <span className="w-10 text-right">3s</span>
                 <span className="w-10 text-right">50%</span>
                 <span className="w-10 text-right">Ø s</span>
               </div>
+
               <div className="space-y-1">
-                {platformSummary.map((row, idx) => {
-                  const normId = normalizePlatformId(row.platform);
-                  const meta = getPlatformStyle(normId, idx);
-                  const active = isPlatformActive(normId);
+                {sortedSummaryRows.map((row) => {
+                  const active = isItemActive(row.id);
                   return (
                     <button
-                      key={row.platform}
+                      key={row.id}
                       type="button"
-                      onClick={() => handleToggle(normId)}
+                      onClick={() => handleToggle(row.id)}
                       aria-pressed={active}
                       className={`grid w-full grid-cols-[1fr_auto_auto_auto_auto] items-center gap-2 rounded-xl px-2 py-1.5 text-left text-[11.5px] tabular-nums transition-all ${
                         active
                           ? 'bg-slate-50/90 text-slate-800 active:bg-slate-100'
-                          : 'bg-transparent text-slate-400 opacity-55 active:opacity-80'
+                          : 'bg-transparent text-slate-400 opacity-50 active:opacity-80'
                       }`}
                     >
                       <span className="flex min-w-0 items-center gap-1.5 font-semibold">
                         <span
-                          className="h-2 w-2 shrink-0 rounded-full"
-                          style={{ backgroundColor: meta.color }}
+                          className="h-2.5 w-2.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: row.color }}
                           aria-hidden="true"
                         />
-                        <span className="truncate">{meta.label}</span>
+                        <span className="truncate">{row.label}</span>
                         <span className="text-[10px] font-normal text-slate-400">
-                          ({row.curves_count})
+                          ({row.curves_count}/{row.reels_count})
                         </span>
                       </span>
                       <span className="text-right font-semibold text-slate-900">

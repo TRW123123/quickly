@@ -90,6 +90,20 @@ export interface RetentionPlatformSummary {
   avg_watch_s: number | null;
 }
 
+export interface RetentionChannelSummary {
+  brand: string;
+  label: string;
+  handle: string;
+  views: number;
+  reels_count: number;
+  curves_count: number;
+  ret_3s_pct: number | null;
+  ret_50_pct: number | null;
+  completion_rate: number | null;
+  avg_watch_s: number | null;
+  platforms: string[];
+}
+
 export interface RetentionBreakdownRow {
   piece_key: string;
   brand?: string;
@@ -117,6 +131,8 @@ export interface CockpitResponse {
   series: unknown[];
   all_series?: unknown[];
   platform_summary?: RetentionPlatformSummary[];
+  channel_series?: unknown[];
+  channel_summary?: RetentionChannelSummary[];
   breakdown: Record<string, unknown>[];
   alerts: CockpitAlert[];
   gaps: CockpitGap[];

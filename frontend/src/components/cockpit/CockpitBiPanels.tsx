@@ -5,43 +5,36 @@ import {
   BiScatterQuadrant,
   BiStackedSourceBar,
   BiTimeSeriesChart,
+  GscPerformanceChart,
   type BiDonutSlice,
   type BiRankedBarItem,
   type BiScatterPoint,
   type BiStackedSourceRow,
 } from './bi';
+import { getBrandColor, PLATFORM_COLORS } from './RetentionCurveChart';
 import type {
   CockpitResponse,
   RetentionBreakdownRow,
-  RetentionChannel,
+  RetentionChannelSummary,
   RetentionPlatformSummary,
 } from '../../types/cockpit';
 
-const PLATFORM_LABELS: Record<string, { label: string; color: string }> = {
-  ig: { label: 'Instagram', color: '#E11D48' },
-  instagram: { label: 'Instagram', color: '#E11D48' },
-  tt: { label: 'TikTok', color: '#0F172A' },
-  tiktok: { label: 'TikTok', color: '#0F172A' },
-  yt: { label: 'YouTube', color: '#DC2626' },
-  youtube: { label: 'YouTube', color: '#DC2626' },
-  fb: { label: 'Facebook', color: '#4F46E5' },
-  facebook: { label: 'Facebook', color: '#4F46E5' },
-};
-
 const CHANNEL_LABELS: Record<string, { label: string; color: string }> = {
   quickly: { label: 'Quickly Mail', color: '#2563EB' },
-  insta_autohaus: { label: 'IG Autohaus', color: '#E11D48' },
-  insta_kiauto: { label: 'IG KI-Auto', color: '#DB2777' },
-  li_pratik: { label: 'LI Pratik', color: '#0284C7' },
-  li_meltem: { label: 'LI Meltem', color: '#0891B2' },
-  seo_geo_dm: { label: 'SEO/GEO DM', color: '#7C3AED' },
+  insta_autohaus: { label: 'IG Autohaus', color: '#D97706' },
+  insta_kiauto: { label: 'IG KI-Auto', color: '#059669' },
+  ki_karte_dm: { label: 'IG ki.karte', color: '#0284C7' },
+  initiativ: { label: 'Initiativ Mail', color: '#7C3AED' },
+  li_pratik: { label: 'LI Pratik', color: '#0891B2' },
+  li_meltem: { label: 'LI Meltem', color: '#C026D3' },
+  seo_geo_dm: { label: 'SEO/GEO DM', color: '#0D9488' },
 };
 
 const UTM_SOURCE_SEGMENTS = [
-  { key: 'instagram', label: 'Instagram', color: '#E11D48' },
-  { key: 'tiktok', label: 'TikTok', color: '#0F172A' },
+  { key: 'instagram', label: 'Instagram', color: '#C026D3' },
   { key: 'youtube', label: 'YouTube', color: '#DC2626' },
-  { key: 'facebook', label: 'Facebook', color: '#4F46E5' },
+  { key: 'tiktok', label: 'TikTok', color: '#06B6D4' },
+  { key: 'facebook', label: 'Facebook', color: '#2563EB' },
   { key: 'other_utm', label: 'Sonstige', color: '#94A3B8' },
 ];
 
@@ -90,7 +83,7 @@ export function CashBiPanels({
 
       <BiDonutChart
         title="Umsatz- & Pipeline-Mix"
-        subtitle="Bezahlt + Deals + Angebote je Segment"
+        subtitle="Bezahlt + Deals + Angebote je Segment (Antippen → CRM)"
         slices={segmentSlices}
         unit="eur"
         centerLabel="Pipeline"
@@ -107,12 +100,16 @@ export function OutreachBiPanels({
   data,
   loading,
   selectedChannel,
+  period,
   onSelectChannel,
+  onSwitchPeriodAll,
 }: {
   data: CockpitResponse | null;
   loading: boolean;
   selectedChannel: string;
+  period: string;
   onSelectChannel: (ch: string) => void;
+  onSwitchPeriodAll?: () => void;
 }) {
   const [barMetric, setBarMetric] = useState<'sent' | 'reply_rate' | 'replied'>('sent');
 
@@ -150,8 +147,9 @@ export function OutreachBiPanels({
       const val = barMetric === 'reply_rate' ? rate : barMetric === 'replied' ? replied : sent;
       return {
         key: `${ch}:${camp}`,
-        label: camp,
-        sublabel: CHANNEL_LABELS[ch]?.label || ch,
+        label: camp === 'weekly_sheet' || camp === 'local_smb_daily' || camp === 'default'
+          ? (CHANNEL_LABELS[ch]?.label || ch)
+          : `${CHANNEL_LABELS[ch]?.label || ch} · ${camp}`,
         value: val,
         secondaryLabel:
           barMetric === 'reply_rate'
@@ -164,8 +162,30 @@ export function OutreachBiPanels({
     });
   }, [breakdown, barMetric]);
 
+  const isEmptyForPeriod = !loading && selectedChannel !== 'all' && period !== 'all' && breakdown.length === 0;
+
   return (
     <div className="space-y-3.5">
+      {isEmptyForPeriod && onSwitchPeriodAll && (
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-amber-200/90 bg-amber-50/80 px-4 py-3 text-xs text-amber-950">
+          <div className="min-w-0 flex-1">
+            <strong className="font-semibold">
+              {CHANNEL_LABELS[selectedChannel]?.label || selectedChannel}: 0 Einträge im Zeitraum {period.toUpperCase()}
+            </strong>
+            <p className="mt-0.5 text-[11px] text-amber-800/90">
+              In diesem Zeitfenster wurden keine Kalt-Nachrichten geloggt (historische Zahlen liegen im Gesamtzeitraum).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onSwitchPeriodAll}
+            className="min-h-[34px] shrink-0 rounded-xl bg-amber-600 px-3 text-[11.5px] font-semibold text-white active:bg-amber-700"
+          >
+            Alle anzeigen
+          </button>
+        </div>
+      )}
+
       <BiTimeSeriesChart
         title="Outreach-Volumen & Antworten"
         subtitle="Täglicher Versand (Balken) vs. Antworten & Bounces (Linien)"
@@ -177,14 +197,14 @@ export function OutreachBiPanels({
         series={[
           { key: 'sent', label: 'Gesendet', color: '#2563EB', type: 'bar', unit: 'count', yAxisId: 'left' },
           { key: 'replied', label: 'Antworten', color: '#059669', type: 'line', unit: 'count', yAxisId: 'right' },
-          { key: 'bounced', label: 'Bounces', color: '#E11D48', type: 'line', unit: 'count', yAxisId: 'right', dashed: true },
+          { key: 'bounced', label: 'Bounces', color: '#DC2626', type: 'line', unit: 'count', yAxisId: 'right', dashed: true },
         ]}
       />
 
       <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
         <BiRankedBarChart
-          title="Kampagnen-Ranking"
-          subtitle="Vergleich nach Versandvolumen, Antworten oder Quote"
+          title="Kanäle & Kampagnen"
+          subtitle="Sortiert nach Volumen, Antworten oder Antwortquote"
           items={campaignBars}
           unit={barMetric === 'reply_rate' ? 'pct' : 'count'}
           loading={loading}
@@ -212,7 +232,7 @@ export function OutreachBiPanels({
   );
 }
 
-/* ── 3. SEO BI PANELS ───────────────────────────────────────────────────────── */
+/* ── 3. SEO BI PANELS (Authentic Google Search Console Style) ───────────────── */
 
 export function SeoBiPanels({
   data,
@@ -282,8 +302,8 @@ export function SeoBiPanels({
           trend === 'up' || trend === 'winner'
             ? '#059669'
             : trend === 'down' || trend === 'loser'
-              ? '#E11D48'
-              : '#2563EB';
+              ? '#DC2626'
+              : '#1A73E8';
         return {
           id: dom,
           label: dom,
@@ -299,25 +319,19 @@ export function SeoBiPanels({
 
   return (
     <div className="space-y-3.5">
-      <BiTimeSeriesChart
-        title="SEO Klicks, GEO-Zitate & Ranking"
-        subtitle="Klicks & Impressionen (links) · GEO-Zitate & Ø Position (rechts, #1 oben)"
-        data={series}
-        allowCumulative
-        leftAxisUnit="count"
-        rightAxisUnit="count"
+      {/* Authentic Google Search Console Scorecard + Multi-Axis Line Chart */}
+      <GscPerformanceChart
+        kpis={Array.isArray(data?.kpis) ? data.kpis : []}
+        series={series}
+        selectedDomain={selectedDomain}
+        onClearDomain={() => onSelectDomain('all')}
         loading={loading}
-        series={[
-          { key: 'clicks', label: 'Klicks', color: '#059669', type: 'area', unit: 'count', yAxisId: 'left' },
-          { key: 'geo_citations', label: 'GEO-Zitate', color: '#7C3AED', type: 'line', unit: 'count', yAxisId: 'right' },
-          { key: 'impressions', label: 'Impressionen', color: '#2563EB', type: 'line', unit: 'count', yAxisId: 'right', defaultHidden: true },
-        ]}
       />
 
       <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
         <BiRankedBarChart
-          title="Top-Domains"
-          subtitle="Antippen zum Cross-Filtern auf eine Domain"
+          title="Top-Domains (GSC)"
+          subtitle="Antippen filtert den gesamten Search-Console-Graphen"
           items={domainBars}
           unit="count"
           selectedKey={selectedDomain}
@@ -325,16 +339,16 @@ export function SeoBiPanels({
           loading={loading}
           tabs={[
             { id: 'clicks', label: 'Klicks' },
-            { id: 'geo_citations', label: 'GEO' },
             { id: 'impressions', label: 'Impr.' },
+            { id: 'geo_citations', label: 'GEO' },
           ]}
           activeTab={barMetric}
           onTabChange={(id) => setBarMetric(id as 'clicks' | 'geo_citations' | 'impressions')}
         />
 
         <BiScatterQuadrant
-          title="Ranking vs. Klicks Matrix"
-          subtitle="Links oben = Top-Gewinner · Mitte = Quick Wins"
+          title="Ranking vs. Klicks (Quick Wins)"
+          subtitle="Links oben = Top-Ranker · Mitte = Quick-Win-Potenzial"
           points={scatterPoints}
           xLabel="Ø Position (besser links)"
           yLabel="Klicks"
@@ -352,7 +366,7 @@ export function SeoBiPanels({
           barMetric === 'geo_citations'
             ? 'GEO-Zitate Verteilung'
             : barMetric === 'impressions'
-              ? 'Impressionen Verteilung'
+              ? 'Impressionen nach Domain'
               : 'Klick-Anteil nach Domain'
         }
         subtitle="Antippen zum Filtern nach Domain"
@@ -367,36 +381,53 @@ export function SeoBiPanels({
   );
 }
 
-/* ── 4. RETENTION EXTRA BI PANELS (alongside overlaid curves) ───────────────── */
+/* ── 4. RETENTION EXTRA BI PANELS (Channel-First + Distinct Colors) ─────────── */
 
 export function RetentionBiPanels({
+  channelSummary,
   platformSummary,
-  channels,
   reels,
+  selectedBrands,
   selectedPlatforms,
-  selectedBrand,
+  onToggleBrand,
   onTogglePlatform,
-  onSelectBrand,
   onSelectReel,
   loading,
 }: {
+  channelSummary: RetentionChannelSummary[];
   platformSummary: RetentionPlatformSummary[];
-  channels: RetentionChannel[];
   reels: RetentionBreakdownRow[];
+  selectedBrands: string[];
   selectedPlatforms: string[];
-  selectedBrand: string;
+  onToggleBrand: (brand: string) => void;
   onTogglePlatform: (plat: string) => void;
-  onSelectBrand: (brand: string) => void;
   onSelectReel: (pieceKey: string, brand?: string) => void;
   loading: boolean;
 }) {
+  const [chanMetric, setChanMetric] = useState<'views' | 'ret_3s_pct' | 'ret_50_pct' | 'reels_count'>('views');
   const [donutMetric, setDonutMetric] = useState<'views' | 'reels_count' | 'curves_count'>('views');
-  const [chanMetric, setChanMetric] = useState<'total_views' | 'avg_ret_3s_pct' | 'reels_count'>('total_views');
+
+  const channelBars: BiRankedBarItem[] = useMemo(
+    () =>
+      (Array.isArray(channelSummary) ? channelSummary : []).map((ch, idx) => ({
+        key: ch.brand,
+        label: ch.handle || ch.label,
+        color: getBrandColor(ch.brand, idx),
+        value: Number(ch[chanMetric] || 0),
+        secondaryLabel:
+          chanMetric === 'ret_3s_pct'
+            ? `${ch.reels_count} Reels`
+            : ch.ret_3s_pct !== null && ch.ret_3s_pct !== undefined
+              ? `3s ${Math.round(ch.ret_3s_pct)}%`
+              : undefined,
+      })),
+    [channelSummary, chanMetric]
+  );
 
   const platformSlices: BiDonutSlice[] = useMemo(
     () =>
       (Array.isArray(platformSummary) ? platformSummary : []).map((row) => {
-        const meta = PLATFORM_LABELS[row.platform.toLowerCase()] || {
+        const meta = PLATFORM_COLORS[row.platform.toLowerCase()] || {
           label: row.platform.toUpperCase(),
           color: '#64748B',
         };
@@ -408,22 +439,6 @@ export function RetentionBiPanels({
         };
       }),
     [platformSummary, donutMetric]
-  );
-
-  const channelBars: BiRankedBarItem[] = useMemo(
-    () =>
-      (Array.isArray(channels) ? channels : []).map((ch) => ({
-        key: ch.brand,
-        label: ch.handle || ch.label,
-        value: Number(ch[chanMetric] || 0),
-        secondaryLabel:
-          chanMetric === 'avg_ret_3s_pct'
-            ? `${ch.reels_count} Reels`
-            : ch.avg_ret_3s_pct !== null && ch.avg_ret_3s_pct !== undefined
-              ? `3s ${Math.round(ch.avg_ret_3s_pct)}%`
-              : undefined,
-      })),
-    [channels, chanMetric]
   );
 
   const hookScatterPoints: BiScatterPoint[] = useMemo(() => {
@@ -440,7 +455,7 @@ export function RetentionBiPanels({
       .slice(0, 60)
       .map((r) => {
         const pl = String(r.platform || 'ig').toLowerCase();
-        const meta = PLATFORM_LABELS[pl] || { label: pl.toUpperCase(), color: '#64748B' };
+        const meta = PLATFORM_COLORS[pl] || { label: pl.toUpperCase(), color: '#64748B' };
         const raw3s = Number(r.ret_3s_pct);
         const pct3s = raw3s > 0 && raw3s <= 1 ? raw3s * 100 : raw3s;
         return {
@@ -458,10 +473,31 @@ export function RetentionBiPanels({
 
   return (
     <div className="space-y-3.5">
+      {/* Primary: Channel-First Ranking (more important than platform!) */}
+      {channelBars.length > 0 && (
+        <BiRankedBarChart
+          title="Kanal-Ranking (sortierbar)"
+          subtitle="Antippen schaltet den Kanal in den Haltekurven um"
+          items={channelBars}
+          unit={chanMetric === 'ret_3s_pct' || chanMetric === 'ret_50_pct' ? 'pct' : 'count'}
+          selectedKey={selectedBrands.length === 1 ? selectedBrands[0] : null}
+          onSelect={(key) => onToggleBrand(key)}
+          loading={loading}
+          tabs={[
+            { id: 'views', label: 'Views' },
+            { id: 'ret_3s_pct', label: '3s' },
+            { id: 'ret_50_pct', label: '50%' },
+            { id: 'reels_count', label: 'Reels' },
+          ]}
+          activeTab={chanMetric}
+          onTabChange={(id) => setChanMetric(id as 'views' | 'ret_3s_pct' | 'ret_50_pct' | 'reels_count')}
+        />
+      )}
+
       <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
         <BiDonutChart
           title="Plattform-Anteil"
-          subtitle="Antippen schaltet die Plattform in der Kurve um"
+          subtitle="IG Magenta · YT Rot · TT Cyan · FB Blau"
           slices={platformSlices}
           unit="count"
           centerLabel={donutMetric === 'views' ? 'Views' : donutMetric === 'curves_count' ? 'Kurven' : 'Reels'}
@@ -491,25 +527,6 @@ export function RetentionBiPanels({
           loading={loading}
         />
       </div>
-
-      {channelBars.length > 1 && (
-        <BiRankedBarChart
-          title="Kanal-Ranking"
-          subtitle="Antippen filtert Kurven & Reels auf diesen Kanal"
-          items={channelBars}
-          unit={chanMetric === 'avg_ret_3s_pct' ? 'pct' : 'count'}
-          selectedKey={selectedBrand}
-          onSelect={onSelectBrand}
-          loading={loading}
-          tabs={[
-            { id: 'total_views', label: 'Views' },
-            { id: 'avg_ret_3s_pct', label: '3s-Hold' },
-            { id: 'reels_count', label: 'Reels' },
-          ]}
-          activeTab={chanMetric}
-          onTabChange={(id) => setChanMetric(id as 'total_views' | 'avg_ret_3s_pct' | 'reels_count')}
-        />
-      )}
     </div>
   );
 }
