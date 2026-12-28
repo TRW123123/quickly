@@ -447,19 +447,11 @@ def collect_outreach(config: SyncConfig) -> SyncResult:
                 "insta_autohaus": "insta_autohaus",
                 "kiauto": "insta_kiauto",
                 "insta_kiauto": "insta_kiauto",
-                "pratik": "li_pratik",
-                "li_pratik": "li_pratik",
-                "meltem": "li_meltem",
-                "li_meltem": "li_meltem",
             }
-            existing_channels = {k[0] for k in merged.keys()}
             for r in rows:
                 raw_src = str(r.get("source") or r.get("channel") or "").strip().lower()
                 ch = channel_map.get(raw_src)
                 if not ch:
-                    continue
-                # Avoid double-counting LinkedIn channels that already have daily send-log rows
-                if ch in ("li_pratik", "li_meltem") and ch in existing_channels:
                     continue
 
                 stats_obj = r.get("stats") if isinstance(r.get("stats"), dict) else {}
