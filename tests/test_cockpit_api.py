@@ -480,6 +480,70 @@ async def test_seo_endpoint_domains_winners_losers_and_pages_built(session, monk
     assert resp_dom.status_code == 200
     assert len(resp_dom.json()["breakdown"]) == 1
     assert resp_dom.json()["breakdown"][0]["domain"] == "profilfoto-ki.de"
+    assert resp_dom.json()["breakdown"][0]["domain_type"] == "own"
+    assert resp_dom.json()["breakdown"][0]["is_client"] is False
+
+
+@pytest.mark.asyncio
+async def test_seo_endpoint_separates_own_and_client_domains(session, monkeypatch):
+    today_s = FIXED_TODAY.isoformat()
+
+    async def _fake_cockpit_query(db, sql, params=None):
+        if "cockpit.seo_daily" in sql:
+            return [
+                {
+                    "domain": "profilfoto-ki.de",
+                    "day": today_s,
+                    "clicks": 60,
+                    "impressions": 9000,
+                    "ctr": 0.0067,
+                    "avg_position": 9.2,
+                    "geo_citations": 120,
+                    "pages_built": 515,
+                },
+                {
+                    "domain": "bernsteincafe.de",
+                    "day": today_s,
+                    "clicks": 80,
+                    "impressions": 2000,
+                    "ctr": 0.04,
+                    "avg_position": 5.1,
+                    "geo_citations": 4,
+                    "pages_built": 177,
+                },
+            ]
+        return []
+
+    monkeypatch.setattr(svc, "_query_cockpit_table", _fake_cockpit_query)
+    app.dependency_overrides[get_current_user] = lambda: USER
+
+    async def _override_db():
+        yield session
+
+    app.dependency_overrides[get_db] = _override_db
+    client = TestClient(app)
+
+    r_all = client.get("/api/mobile/hub/seo?period=30d&domain=all")
+    assert r_all.status_code == 200
+    d_all = r_all.json()
+    _assert_cockpit_contract(d_all, "seo", "30d")
+    by_dom = {b["domain"]: b for b in d_all["breakdown"]}
+    assert by_dom["profilfoto-ki.de"]["domain_type"] == "own"
+    assert by_dom["profilfoto-ki.de"]["is_client"] is False
+    assert by_dom["bernsteincafe.de"]["domain_type"] == "client"
+    assert by_dom["bernsteincafe.de"]["is_client"] is True
+    assert d_all["segments"]["own"]["clicks"] == 60
+    assert d_all["segments"]["client"]["clicks"] == 80
+
+    svc.clear_cache()
+    r_own = client.get("/api/mobile/hub/seo?period=30d&domain=own")
+    assert r_own.status_code == 200
+    assert [b["domain"] for b in r_own.json()["breakdown"]] == ["profilfoto-ki.de"]
+
+    svc.clear_cache()
+    r_client = client.get("/api/mobile/hub/seo?period=30d&domain=client")
+    assert r_client.status_code == 200
+    assert [b["domain"] for b in r_client.json()["breakdown"]] == ["bernsteincafe.de"]
 
 
 # ── 5. Retention endpoint ────────────────────────────────────────────────────

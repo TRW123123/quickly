@@ -38,6 +38,7 @@ class SyncConfig:
     projects_dir: Path = DEFAULT_PROJECTS_DIR
     skills_dir: Path = DEFAULT_SKILLS_DIR
     http_timeout_s: float = 10.0
+    fetch_live_sitemaps: bool = True
 
     @classmethod
     def from_env(cls) -> "SyncConfig":
@@ -486,7 +487,7 @@ class SupabaseRestClient:
         schema: str = "public",
         select: str = "*",
         params: Optional[dict[str, str]] = None,
-        limit: int = 5000,
+        limit: Optional[int] = 5000,
     ) -> tuple[Optional[list[dict[str, Any]]], Optional[str]]:
         if not self.configured:
             return None, "Supabase URL/Key nicht konfiguriert"
@@ -500,13 +501,14 @@ class SupabaseRestClient:
         query = {"select": select}
         if params:
             query.update(params)
-        page_size = min(1000, max(1, limit))
+        max_rows = 200_000 if (limit is None or limit <= 0) else limit
+        page_size = min(1000, max(1, max_rows))
         collected: list[dict[str, Any]] = []
         offset = 0
         try:
             with httpx.Client(timeout=self.timeout_s) as client:
-                while offset < limit:
-                    end = min(limit - 1, offset + page_size - 1)
+                while offset < max_rows:
+                    end = min(max_rows - 1, offset + page_size - 1)
                     headers = {**base_headers, "Range": f"{offset}-{end}"}
                     resp = client.get(endpoint, headers=headers, params=query)
                     if resp.status_code == 416 and collected:
@@ -691,12 +693,30 @@ class CockpitPostgresWriter:
                             %(source_system)s, NOW()
                         )
                         ON CONFLICT (domain, day) DO UPDATE SET
-                            clicks = GREATEST(cockpit.seo_daily.clicks, EXCLUDED.clicks),
-                            impressions = GREATEST(cockpit.seo_daily.impressions, EXCLUDED.impressions),
-                            ctr = COALESCE(EXCLUDED.ctr, cockpit.seo_daily.ctr),
-                            avg_position = COALESCE(EXCLUDED.avg_position, cockpit.seo_daily.avg_position),
-                            geo_citations = GREATEST(cockpit.seo_daily.geo_citations, EXCLUDED.geo_citations),
-                            pages_built = GREATEST(cockpit.seo_daily.pages_built, EXCLUDED.pages_built),
+                            clicks = CASE
+                                WHEN EXCLUDED.source_system LIKE '%%gsc%%' THEN EXCLUDED.clicks
+                                ELSE GREATEST(cockpit.seo_daily.clicks, EXCLUDED.clicks)
+                            END,
+                            impressions = CASE
+                                WHEN EXCLUDED.source_system LIKE '%%gsc%%' THEN EXCLUDED.impressions
+                                ELSE GREATEST(cockpit.seo_daily.impressions, EXCLUDED.impressions)
+                            END,
+                            ctr = CASE
+                                WHEN EXCLUDED.source_system LIKE '%%gsc%%' THEN EXCLUDED.ctr
+                                ELSE COALESCE(EXCLUDED.ctr, cockpit.seo_daily.ctr)
+                            END,
+                            avg_position = CASE
+                                WHEN EXCLUDED.source_system LIKE '%%gsc%%' THEN EXCLUDED.avg_position
+                                ELSE COALESCE(EXCLUDED.avg_position, cockpit.seo_daily.avg_position)
+                            END,
+                            geo_citations = CASE
+                                WHEN EXCLUDED.source_system LIKE '%%bing%%' THEN EXCLUDED.geo_citations
+                                ELSE GREATEST(cockpit.seo_daily.geo_citations, EXCLUDED.geo_citations)
+                            END,
+                            pages_built = CASE
+                                WHEN EXCLUDED.pages_built > 0 THEN EXCLUDED.pages_built
+                                ELSE cockpit.seo_daily.pages_built
+                            END,
                             source_system = EXCLUDED.source_system,
                             updated_at = NOW()
                         """,

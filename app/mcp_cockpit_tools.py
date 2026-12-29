@@ -251,7 +251,7 @@ def _normalize_service_payload(
     gaps = list(raw.get("gaps") or [])
     if area == "data_gaps" and not kpis:
         kpis = [_kpi("gaps_total", "Offene Datenlücken", len(gaps), "count")]
-    return {
+    out = {
         "area": area,
         "period": raw.get("period") or period,
         "updated_at": raw.get("updated_at") or _now_iso(),
@@ -263,6 +263,9 @@ def _normalize_service_payload(
         "alerts": list(raw.get("alerts") or []),
         "gaps": gaps,
     }
+    if isinstance(raw.get("segments"), dict):
+        out["segments"] = raw["segments"]
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1616,7 +1619,7 @@ async def cockpit_seo(period: str = "30d", domain: str = "all") -> str:
     """Read-only SEO & GEO overview across all domains (GSC clicks, impressions, avg position, GEO/AI citations, winners/losers, pages_built).
 
     period: '7d' | '14d' | '30d' | '90d' | 'all'.
-    domain: 'all' or domain substring (e.g. 'profilfoto-ki.de')."""
+    domain: 'all', 'own', 'client', or exact domain (e.g. 'profilfoto-ki.de')."""
     return await _run_readonly_tool(cockpit_seo_core, period=period, domain=domain)
 
 

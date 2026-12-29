@@ -1093,6 +1093,26 @@ async def get_outreach_cockpit(
 
 # ── 2. SEO & GEO ─────────────────────────────────────────────────────────────
 
+CLIENT_SEO_DOMAINS: frozenset[str] = frozenset(
+    {
+        "bernsteincafe.de",
+        "apaydin-automobile.de",
+        "apexx-bau.de",
+        "sanper.de",
+    }
+)
+
+
+def _matches_seo_domain_filter(domain_name: str, dom_filter: str) -> bool:
+    if dom_filter == "all":
+        return True
+    if dom_filter == "own":
+        return domain_name not in CLIENT_SEO_DOMAINS
+    if dom_filter == "client":
+        return domain_name in CLIENT_SEO_DOMAINS
+    return domain_name == dom_filter
+
+
 async def get_seo_cockpit(
     db: Optional[AsyncSession],
     *,
@@ -1146,7 +1166,7 @@ async def get_seo_cockpit(
             t10_sum = 0
             for p in cockpit_pages:
                 dname = str(p.get("domain") or "").lower()
-                if dom_filter != "all" and dname != dom_filter:
+                if not _matches_seo_domain_filter(dname, dom_filter):
                     continue
                 idx_sum += _safe_int(p.get("indexed_pages"))
                 t10_sum += _safe_int(p.get("top10_pages"))
@@ -1197,7 +1217,7 @@ async def get_seo_cockpit(
                 idx_c = 0
                 for row in idx_res:
                     dname = str(row.get("domain") or "").strip().lower()
-                    if dom_filter != "all" and dname != dom_filter:
+                    if not _matches_seo_domain_filter(dname, dom_filter):
                         continue
                     if str(row.get("verdict") or "").upper() in ("PASS", "INDEXED"):
                         idx_c += 1
@@ -1223,7 +1243,7 @@ async def get_seo_cockpit(
         dname = str(row.get("domain") or row.get("site") or "").strip().lower()
         if not dname:
             continue
-        if dom_filter != "all" and dname != dom_filter:
+        if not _matches_seo_domain_filter(dname, dom_filter):
             continue
         day_s = _iso_date_only(row.get("day") or row.get("date"))
         if not day_s or day_s < prev_from_str:
@@ -1274,7 +1294,7 @@ async def get_seo_cockpit(
 
     # Merge extras (geo_citations, pages_built) if present
     for dname, ex in extras_by_domain.items():
-        if dom_filter != "all" and dname != dom_filter:
+        if not _matches_seo_domain_filter(dname, dom_filter):
             continue
         agg = cur_dom.setdefault(
             dname,
@@ -1305,6 +1325,10 @@ async def get_seo_cockpit(
     total_pages_built = 0
     domains_top10 = 0
     zero_pages_built_domains = 0
+    seg_totals: dict[str, dict[str, int]] = {
+        "own": {"domains": 0, "clicks": 0, "impressions": 0, "geo_citations": 0, "pages_built": 0},
+        "client": {"domains": 0, "clicks": 0, "impressions": 0, "geo_citations": 0, "pages_built": 0},
+    }
 
     for dname, agg in cur_dom.items():
         clicks = agg["clicks"]
@@ -1313,6 +1337,8 @@ async def get_seo_cockpit(
         prev_c = prev_dom.get(dname, {}).get("clicks", 0.0)
         prev_i = prev_dom.get(dname, {}).get("impressions", 0.0)
         c_delta = _delta_pct(clicks, prev_c)
+        is_client = dname in CLIENT_SEO_DOMAINS
+        domain_type = "client" if is_client else "own"
 
         trend = "stable"
         if c_delta is not None:
@@ -1323,7 +1349,7 @@ async def get_seo_cockpit(
 
         if avg_pos is not None and avg_pos <= 10.0:
             domains_top10 += 1
-        if agg["pages_built"] == 0:
+        if agg["pages_built"] == 0 and (clicks > 0 or impr > 0 or agg["geo_citations"] > 0):
             zero_pages_built_domains += 1
 
         total_clicks += clicks
@@ -1335,9 +1361,18 @@ async def get_seo_cockpit(
         total_geo += agg["geo_citations"]
         total_pages_built += agg["pages_built"]
 
+        st = seg_totals[domain_type]
+        st["domains"] += 1
+        st["clicks"] += clicks
+        st["impressions"] += impr
+        st["geo_citations"] += agg["geo_citations"]
+        st["pages_built"] += agg["pages_built"]
+
         breakdown.append(
             {
                 "domain": dname,
+                "domain_type": domain_type,
+                "is_client": is_client,
                 "clicks": clicks,
                 "impressions": impr,
                 "ctr_pct": _rate_pct(clicks, impr),
@@ -1422,6 +1457,13 @@ async def get_seo_cockpit(
         },
         "series": series,
         "breakdown": breakdown,
+        "segments": {
+            seg_key: {
+                **seg_val,
+                "ctr_pct": _rate_pct(seg_val["clicks"], seg_val["impressions"]),
+            }
+            for seg_key, seg_val in seg_totals.items()
+        },
         "alerts": alerts,
         "gaps": gaps,
     }

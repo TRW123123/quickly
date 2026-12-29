@@ -195,6 +195,7 @@ def test_parse_ki_klicks_json(tmp_path: Path):
     f.write_text(
         json.dumps(
             {
+                "start": "2026-11-24",
                 "ende": "2026-12-21",
                 "domains": {
                     "profilfoto-ki.de": {
@@ -209,9 +210,12 @@ def test_parse_ki_klicks_json(tmp_path: Path):
     rows = parse_ki_klicks_json(f)
     assert len(rows) == 1
     assert rows[0]["domain"] == "profilfoto-ki.de"
-    assert rows[0]["day"] == date(2026, 12, 21)
-    assert rows[0]["clicks"] == 1773
-    assert rows[0]["geo_citations"] == 453
+    assert rows[0]["window_end"] == date(2026, 12, 21)
+    assert rows[0]["window_days"] == 28
+    assert rows[0]["clicks_28d"] == 1773
+    assert rows[0]["impressions_28d"] == 267525
+    assert rows[0]["google_ai_clicks_28d"] == 453
+    assert rows[0]["google_ai_impressions_28d"] == 27146
 
 
 def test_parse_s21_stats_jsonl_and_yt_and_brands(tmp_path: Path):
@@ -368,38 +372,145 @@ def test_parse_s21_stats_jsonl_and_yt_and_brands(tmp_path: Path):
 
 
 def test_collect_seo_queries_bing_ai_citations_daily(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    """Verify `collect_seo` reads `public.bing_ai_citations_daily` and populates `geo_citations`."""
+    """Verify `collect_seo` maps real GSC columns, avoids 28d ki-klicks spike, and fills pages_built + seo_pages."""
+    from scripts.cockpit_sync import sync_seo
     from scripts.cockpit_sync.common import SupabaseRestClient
-    from scripts.cockpit_sync.sync_seo import collect_seo
 
-    called_tables: list[tuple[str, str]] = []
+    # Create a real ki-klicks 28d JSON file that MUST NOT pollute seo_daily
+    ki_dir = tmp_path / "projects" / "system" / "seo" / "ergebnisse" / "ki-klicks"
+    ki_dir.mkdir(parents=True)
+    (ki_dir / "2026-12-21.json").write_text(
+        json.dumps(
+            {
+                "start": "2026-11-24",
+                "ende": "2026-12-21",
+                "domains": {
+                    "profilfoto-ki.de": {
+                        "ki": {"klicks": 453, "einblendungen": 27146},
+                        "gesamt": {"klicks": 1773, "einblendungen": 267525},
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
 
-    def _fake_fetch(self, table: str, schema: str = "public", select: str = "*", params=None, limit: int = 5000):
-        called_tables.append((schema, table))
+    called_tables: list[tuple[str, str, object]] = []
+
+    def _fake_fetch(self, table: str, schema: str = "public", select: str = "*", params=None, limit=5000):
+        called_tables.append((schema, table, limit))
         if table == "gsc_daily_summary":
-            return [{"domain": "profilfoto-ki.de", "date": "2026-12-10", "clicks": 100, "impressions": 2000}], None
+            return [
+                {
+                    "domain": "profilfoto-ki.de",
+                    "date": "2026-12-21",
+                    "total_clicks": 46,
+                    "total_impressions": 8100,
+                    "avg_ctr": 0.0057,
+                    "avg_position": 9.4,
+                    "page_count": 310,
+                },
+                {
+                    "domain": "profilfoto-ki.de",
+                    "date": "2026-12-25",
+                    "total_clicks": 48,
+                    "total_impressions": 8400,
+                    "avg_ctr": 0.0057,
+                    "avg_position": 9.2,
+                    "page_count": 315,
+                },
+            ], None
         if table == "gsc_url_index_status":
-            return [], None
+            return [
+                {
+                    "domain": "profilfoto-ki.de",
+                    "url": "https://www.profilfoto-ki.de/",
+                    "snapshot_date": "2026-12-07",
+                    "verdict": "NEUTRAL",
+                },
+                {
+                    "domain": "profilfoto-ki.de",
+                    "url": "https://www.profilfoto-ki.de/",
+                    "snapshot_date": "2026-12-14",
+                    "verdict": "PASS",
+                    "last_crawl_time": "2026-12-13T10:00:00Z",
+                },
+            ], None
+        if table == "gsc_history":
+            return [
+                {
+                    "domain": "profilfoto-ki.de",
+                    "date": "2026-12-24",
+                    "page": "https://www.profilfoto-ki.de/",
+                    "clicks": 30,
+                    "impressions": 1000,
+                    "position": 5.0,
+                },
+                {
+                    "domain": "profilfoto-ki.de",
+                    "date": "2026-12-25",
+                    "page": "https://www.profilfoto-ki.de/",
+                    "clicks": 20,
+                    "impressions": 1000,
+                    "position": 7.0,
+                },
+            ], None
         if table == "bing_ai_citations_daily":
-            return [{"domain": "profilfoto-ki.de", "date": "2026-12-10", "citations": 42}], None
+            return [
+                {"domain": "profilfoto-ki.de", "date": "2026-12-21", "citations": 109},
+                {"domain": "profilfoto-ki.de", "date": "2026-12-25", "citations": 42},
+            ], None
+        if table == "unique_pages" and schema == "claw":
+            return [{"domain": "profilfoto-ki.de"}] * 512, None
         return None, f"HTTP 404 fuer {schema}.{table}"
 
     monkeypatch.setattr(SupabaseRestClient, "fetch_table", _fake_fetch)
+    monkeypatch.setattr(
+        sync_seo,
+        "fetch_live_sitemap_counts",
+        lambda domains, timeout_s=8.0, max_workers=6: {"profilfoto-ki.de": 515},
+    )
 
     cfg = SyncConfig(
         nb_supabase_url="https://example.supabase.co",
         nb_supabase_key="test-key",
         claude_dir=tmp_path / "missing_c",
-        projects_dir=tmp_path / "missing_p",
+        projects_dir=tmp_path / "projects",
         skills_dir=tmp_path / "missing_s",
     )
-    res = collect_seo(cfg)
-    assert ("public", "bing_ai_citations_daily") in called_tables
+    res = sync_seo.collect_seo(cfg)
+    assert ("public", "bing_ai_citations_daily", None) in called_tables
+    assert ("public", "gsc_daily_summary", None) in called_tables
     assert not any(g.metric == "bing_geo_citations" for g in res.gaps)
-    assert res.counts["bing_citation_rows"] == 1
+    assert res.counts["bing_citation_rows"] == 2
+    assert res.counts["total_pages_built"] == 515
+
     daily = {(r["domain"], r["day"]): r for r in res.records["seo_daily"]}
-    assert daily[("profilfoto-ki.de", date(2026, 12, 10))]["geo_citations"] == 42
-    assert daily[("profilfoto-ki.de", date(2026, 12, 10))]["clicks"] == 100
+    # 2026-12-21 MUST reflect real daily GSC (46) & Bing (109), NOT 28d ki-klicks (1773 / 453)!
+    d21 = daily[("profilfoto-ki.de", date(2026, 12, 21))]
+    assert d21["clicks"] == 46
+    assert d21["impressions"] == 8100
+    assert d21["ctr"] == pytest.approx(0.0057)
+    assert d21["geo_citations"] == 109
+    assert d21["pages_built"] == 515
+    assert d21["source_system"] == "supabase_gsc_daily_summary+bing"
+
+    d25 = daily[("profilfoto-ki.de", date(2026, 12, 25))]
+    assert d25["clicks"] == 48
+    assert d25["geo_citations"] == 42
+    assert d25["pages_built"] == 515
+
+    # seo_pages keeps latest snapshot verdict ('PASS') and merges 28d metrics from gsc_history
+    assert len(res.records["seo_pages"]) == 1
+    p0 = res.records["seo_pages"][0]
+    assert p0["status"] == "PASS"
+    assert p0["clicks_28d"] == 50
+    assert p0["impressions_28d"] == 2000
+    assert p0["position_28d"] == pytest.approx(6.0)
+
+    # 28d Google AI clicks remain separated in seo_google_ai_28d
+    assert len(res.records["seo_google_ai_28d"]) == 1
+    assert res.records["seo_google_ai_28d"][0]["google_ai_clicks_28d"] == 453
 
 
 def test_outreach_parsers(tmp_path: Path):
