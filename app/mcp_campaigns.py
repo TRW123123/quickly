@@ -237,7 +237,10 @@ async def create_campaign_core(
 
     # Always a draft: paused regardless of anything the caller sent.
     # Tracking is off for deliverability (owner decision); plain-text mail.
-    campaign = Campaign(name=name, paused=True, track_opens=False, track_clicks=False)
+    campaign = Campaign(
+        name=name, paused=True, track_opens=False, track_clicks=False,
+        add_unsubscribe_header=False, add_one_click_unsubscribe=False,
+    )
     db.add(campaign)
     await db.flush()
     seen_inboxes: list[int] = []

@@ -236,7 +236,7 @@ async def test_send_html_step_goes_out_as_plain_text_without_tracking(session, s
     _, slot = await _setup_slot(
         session, '<p>Hallo {{name}}</p><p><a href="https://cal.example/me">Termin</a></p>',
         is_html=True, campaign_kwargs={"track_opens": True, "track_clicks": True,
-                                       "add_one_click_unsubscribe": False},
+                                       "add_unsubscribe_header": True, "add_one_click_unsubscribe": False},
     )
     await jobs_mod.send_slot_job(slot.id)
     assert len(sent) == 1

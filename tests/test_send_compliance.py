@@ -100,7 +100,7 @@ async def _slot_count(session, inbox_id):
 @pytest.mark.asyncio
 async def test_text_mail_gets_imprint_and_unsubscribe_footer(session, sent):
     inbox, campaign, lead, cl, slot = await _setup(
-        session, campaign_kwargs={"add_unsubscribe_header": True}
+        session, campaign_kwargs={"add_unsubscribe_header": True, "add_one_click_unsubscribe": True}
     )
     await jobs_mod.send_slot_job(slot.id)
 
@@ -155,7 +155,8 @@ def test_apply_footer_without_unsubscribe():
 async def test_html_mail_with_own_unsubscribe_link_gets_only_imprint(session, sent, monkeypatch):
     monkeypatch.setenv("QUICKLY_PLAINTEXT_ONLY", "0")  # legacy HTML mode
     body = '<p>Hallo</p><p><a href="{{unsubscribe_link}}">Austragen</a></p>'
-    _, _, _, _, slot = await _setup(session, body=body, is_html=True)
+    _, _, _, _, slot = await _setup(session, body=body, is_html=True,
+                                    campaign_kwargs={"add_unsubscribe_header": True})
     await jobs_mod.send_slot_job(slot.id)
 
     assert len(sent) == 1

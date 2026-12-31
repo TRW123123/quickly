@@ -18,8 +18,8 @@ export default function AddCampaign() {
     track_opens: false,
     track_clicks: false,
     // Unsubscribe
-    add_unsubscribe_header: true,
-    add_one_click_unsubscribe: true,
+    add_unsubscribe_header: false,
+    add_one_click_unsubscribe: false,
     // sending format
     send_first_as_text: false,
     send_all_as_text: false,

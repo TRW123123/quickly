@@ -322,10 +322,10 @@ class CampaignCreate(BaseModel):
     # Tracking (off by default for better deliverability)
     track_opens: bool = False
     track_clicks: bool = False
-    # Unsubscribe header
-    add_unsubscribe_header: bool = True
+    # Unsubscribe header (off by default, owner rule)
+    add_unsubscribe_header: bool = False
     # Include the RFC 8058 one-click header (List-Unsubscribe-Post)
-    add_one_click_unsubscribe: bool = True
+    add_one_click_unsubscribe: bool = False
     # Plain-text options
     send_first_as_text: bool = False
     send_all_as_text: bool = False

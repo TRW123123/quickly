@@ -214,7 +214,7 @@ export const campaignFields: INodeProperties[] = [
         displayName: 'Add Unsubscribe Header',
         name: 'add_unsubscribe_header',
         type: 'boolean',
-        default: true,
+        default: false,
       },
       {
         displayName: 'Send First as Text',

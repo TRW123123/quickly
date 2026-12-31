@@ -172,9 +172,9 @@ async def test_sender_display_name_renders_lead_variables(session, monkeypatch):
 
     # make_lead() default name is "Test Lead"
     assert captured["from_name"] == "Test Lead at Acme"
-    # one-click unsubscribe is on by default
-    assert captured["list_unsubscribe_one_click"] is True
-    assert captured["list_unsubscribe_url"]
+    # one-click unsubscribe is off by default
+    assert captured["list_unsubscribe_one_click"] is False
+    assert not captured["list_unsubscribe_url"]
 
 
 @pytest.mark.asyncio
@@ -307,6 +307,7 @@ async def test_one_click_unsubscribe_flag_comes_from_campaign(session, monkeypat
         sending_hours_start="00:00",
         sending_hours_end="23:59",
     )
+    campaign.add_unsubscribe_header = True
     campaign.add_one_click_unsubscribe = False
     await session.flush()
     slot = await _make_due_slot(session, inbox, campaign=campaign)
