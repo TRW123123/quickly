@@ -19,6 +19,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from scripts.cockpit_sync.common import CockpitPostgresWriter, SyncConfig
+from scripts.cockpit_sync.store import upsert_store_payload
 
 
 def load_payload(path: Path) -> dict[str, Any]:
@@ -64,6 +65,8 @@ def import_payload(payload: dict[str, Any], pg_dsn: str) -> dict[str, int]:
     revenue_events = payload.get("revenue_events") or []
     if revenue_events:
         written["revenue_events"] = writer.upsert_revenue_events(revenue_events)
+
+    written.update(upsert_store_payload(pg_dsn, payload))
 
     resolved_gaps = payload.get("resolved_gaps") or []
     if resolved_gaps:

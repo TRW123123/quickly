@@ -18,6 +18,7 @@ const Inboxes = lazy(() => import('./pages/Inboxes'));
 const Schedule = lazy(() => import('./pages/Schedule'));
 const Settings = lazy(() => import('./pages/Settings'));
 const Analytics = lazy(() => import('./pages/Analytics'));
+const Apps = lazy(() => import('./pages/Apps'));
 const Unibox = lazy(() => import('./pages/Unibox'));
 const DeliverabilityTips = lazy(() => import('./pages/DeliverabilityTips'));
 const SystemHealth = lazy(() => import('./pages/SystemHealth'));
@@ -103,6 +104,7 @@ function AppRoutes() {
                   <Route path="/unibox" element={<Unibox />} />
                   <Route path="/schedule" element={<Schedule />} />
                   <Route path="/analytics" element={<Analytics />} />
+                  <Route path="/apps" element={<Apps />} />
                   <Route path="/settings" element={<Settings />} />
                   <Route path="/deliverability-tips" element={<DeliverabilityTips />} />
                   <Route path="/system-health" element={<SystemHealth />} />

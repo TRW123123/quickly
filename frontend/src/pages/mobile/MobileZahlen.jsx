@@ -30,12 +30,14 @@ import {
 import { getBrandColor } from '../../components/cockpit/RetentionCurveChart';
 import { formatKpiValue } from '../../components/cockpit/KpiStrip';
 import { MobileHeader } from './MobileShell';
+import AppStorePanel from '../../components/cockpit/AppStorePanel';
 import KikarteFunnelSvg from './KikarteFunnelSvg';
 import { formatEur, formatInt, formatShortDate } from './mobileFormat';
 import { MOBILE_CACHE_KEYS, fetchCached, getCached, isFresh } from './mobileCache';
 
 const AREAS = [
   { id: 'cash', label: 'Cash', breakdownTitle: '5-Zahlen Cash-Header', accentDot: 'bg-emerald-400' },
+  { id: 'apps', label: 'Apps', breakdownTitle: 'Apps in den Stores', accentDot: 'bg-sky-400' },
   { id: 'outreach', label: 'Outreach', breakdownTitle: 'Kanäle & Kampagnen', accentDot: 'bg-indigo-400' },
   { id: 'seo', label: 'SEO', breakdownTitle: 'Domains & Sichtbarkeit', accentDot: 'bg-emerald-400' },
   { id: 'retention', label: 'Retention', breakdownTitle: 'Reels & Haltewerte', accentDot: 'bg-violet-400' },
@@ -654,6 +656,7 @@ export default function MobileZahlen() {
   const queryParams = useMemo(() => {
     switch (area) {
       case 'cash':
+      case 'apps':
         return null;
       case 'outreach':
         return { period, channel };
@@ -672,12 +675,13 @@ export default function MobileZahlen() {
     }
   }, [area, period, channel, domain, brandParam, platformParam, pieceKey, segment]);
 
-  const requestKey = area === 'cash' ? 'cash' : cockpitPathForArea(area, queryParams);
+  const ownView = area === 'cash' || area === 'apps';
+  const requestKey = ownView ? area : cockpitPathForArea(area, queryParams);
   const [data, setData] = useState(() =>
-    area === 'cash' ? null : (getCachedCockpitArea(area, queryParams) ?? null)
+    area === 'cash' || area === 'apps' ? null : (getCachedCockpitArea(area, queryParams) ?? null)
   );
   const [loading, setLoading] = useState(() =>
-    area === 'cash' ? false : getCachedCockpitArea(area, queryParams) === undefined
+    area === 'cash' || area === 'apps' ? false : getCachedCockpitArea(area, queryParams) === undefined
   );
   const [error, setError] = useState('');
 
@@ -843,7 +847,7 @@ export default function MobileZahlen() {
 
   const loadArea = useCallback(
     async ({ force = false } = {}) => {
-      if (area === 'cash' || !queryParams) {
+      if (!queryParams) {
         setLoading(false);
         setError('');
         return;
@@ -1032,14 +1036,16 @@ export default function MobileZahlen() {
         title="Cockpit"
         wide
         subtitle={
-          area === 'cash'
+          area === 'apps'
+            ? 'Apps · Google Play und App Store'
+            : area === 'cash'
             ? 'Cash · 5 Zahlen · BI-Übersicht'
             : updatedTime
               ? `${areaMeta.label} · ${periodMeta.label} · ${updatedTime}`
               : `${areaMeta.label} · ${periodMeta.label}`
         }
         onRefresh={() => {
-          if (area === 'cash') {
+          if (ownView) {
             setCashRefreshNonce((n) => n + 1);
             return;
           }
@@ -1084,7 +1090,7 @@ export default function MobileZahlen() {
             />
           </div>
 
-          {area !== 'cash' && (
+          {!ownView && (
             <select
               aria-label="Zeitraum wählen"
               value={period}
@@ -1141,6 +1147,8 @@ export default function MobileZahlen() {
       </MobileHeader>
 
       <div className="mx-auto max-w-6xl space-y-3.5 px-4 pt-3.5">
+        {area === 'apps' && <AppStorePanel refreshNonce={cashRefreshNonce} />}
+
         {/* Dedicated Cash Tab: 5-Number Cash Header + Power BI Cash Trend & Pipeline Mix */}
         {area === 'cash' && (
           <>
@@ -1157,7 +1165,7 @@ export default function MobileZahlen() {
         )}
 
         {/* Honest Error State + Retry */}
-        {area !== 'cash' && error && !data && (
+        {!ownView && error && !data && (
           <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-rose-200/80 bg-white px-4 py-3 text-xs shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
             <div className="flex min-w-0 flex-1 items-center gap-2 text-rose-900">
               <span className="h-2 w-2 shrink-0 rounded-full bg-rose-500" aria-hidden="true" />
@@ -1174,7 +1182,7 @@ export default function MobileZahlen() {
         )}
 
         {/* Power BI KPI Ribbon with inline Sparklines (hidden on Cash & SEO where GSC has full-color scorecards) */}
-        {area !== 'cash' && area !== 'seo' && !(area === 'retention' && pieceKey) && (
+        {!ownView && area !== 'seo' && !(area === 'retention' && pieceKey) && (
           <BiKpiRibbon items={ribbonKpis} loading={loading && !data} />
         )}
 
@@ -1281,7 +1289,7 @@ export default function MobileZahlen() {
         )}
 
         {/* Visual Funnel + Drilldown Table (side-by-side on desktop BI canvas) */}
-        {area !== 'cash' && !(area === 'retention' && pieceKey) && (
+        {!ownView && !(area === 'retention' && pieceKey) && (
           <div className={area !== 'retention' ? 'grid grid-cols-1 gap-3.5 lg:grid-cols-2' : ''}>
             <VisualFunnelCard
               funnel={data?.funnel}
@@ -1313,7 +1321,7 @@ export default function MobileZahlen() {
         {area === 'funnels' && <LegacyLiveNumbersDetail period={period} />}
 
         {/* Area-specific Data Gaps & Alerts */}
-        {area !== 'cash' && <GapBanner alerts={combinedAlerts} gaps={areaGaps} />}
+        {!ownView && <GapBanner alerts={combinedAlerts} gaps={areaGaps} />}
 
         {/* System-wide Data Gaps (/api/mobile/hub/gaps) on demand */}
         <section className="rounded-2xl border border-slate-200/75 bg-white px-4 py-3 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">

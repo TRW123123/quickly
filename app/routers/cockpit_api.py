@@ -34,6 +34,7 @@ from app.services.cockpit_service import (
     get_retention_thumbnail,
     get_seo_cockpit,
 )
+from app.services.store_kpi_service import get_store_cockpit
 
 router = APIRouter(prefix="/api/mobile/hub", tags=["mobile-hub-cockpit"])
 public_router = APIRouter(prefix="/api/mobile/hub", tags=["mobile-hub-cockpit-public"])
@@ -54,6 +55,16 @@ async def hub_outreach(
         channel=channel,
         campaign_id=campaign_id,
     )
+
+
+@router.get("/apps")
+async def hub_apps(
+    period: CockpitPeriod = Query(default="30d"),
+    db: AsyncSession = Depends(get_db),
+    user=Depends(get_current_user),
+):
+    """App-Kennzahlen aus Google Play und App Store (Downloads, Umsatz, Versionen, Rezensionen)."""
+    return await get_store_cockpit(db, period=period)
 
 
 @router.get("/seo")
