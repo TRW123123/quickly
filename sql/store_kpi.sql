@@ -1,4 +1,5 @@
 -- App-Kennzahlen aus Google Play und App Store Connect (Tab "Apps" in /m/zahlen).
+-- Einmalig als Schema-Eigentuemer anwenden: die App-Rolle `quickly` darf keine Tabellen anlegen.
 CREATE SCHEMA IF NOT EXISTS cockpit;
 
 CREATE TABLE IF NOT EXISTS cockpit.store_apps (
@@ -36,3 +37,5 @@ CREATE TABLE IF NOT EXISTS cockpit.store_reviews (
     created_at  TIMESTAMPTZ,
     PRIMARY KEY (store, review_id)
 );
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON cockpit.store_apps, cockpit.store_daily, cockpit.store_reviews TO quickly;

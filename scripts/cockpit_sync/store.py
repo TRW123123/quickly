@@ -1,10 +1,10 @@
-"""Store-Kennzahlen (Google Play, App Store) aus dem Desktop-Export nach `cockpit.store_*` schreiben."""
+"""Store-Kennzahlen (Google Play, App Store) aus dem Desktop-Export nach `cockpit.store_*` schreiben.
+
+Tabellen: `sql/store_kpi.sql`."""
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
-STORE_SCHEMA_PATH = Path(__file__).resolve().parents[2] / "sql" / "store_kpi.sql"
 RETENTION_DAYS = 800
 
 
@@ -23,7 +23,6 @@ def upsert_store_payload(pg_dsn: str, payload: dict[str, Any]) -> dict[str, int]
     conn = psycopg2.connect(pg_dsn)
     try:
         with conn, conn.cursor() as cur:
-            cur.execute(STORE_SCHEMA_PATH.read_text(encoding="utf-8"))
             for app in apps:
                 cur.execute(
                     """
