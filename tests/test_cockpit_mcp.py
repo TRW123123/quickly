@@ -66,13 +66,14 @@ EXPECTED_EXISTING_17_TOOLS = {
     "recheck_campaign_leads",
 }
 
-EXPECTED_COCKPIT_6_TOOLS = {
+EXPECTED_COCKPIT_7_TOOLS = {
     "cockpit_overview",
     "cockpit_outreach",
     "cockpit_seo",
     "cockpit_retention",
     "cockpit_crm_revenue",
     "cockpit_data_gaps",
+    "gehirn_add_signal",
 }
 
 CONTRACT_KEYS = {
@@ -210,8 +211,8 @@ async def test_mcp_http_requires_auth_and_lists_all_23_tools(session, monkeypatc
         names = {t["name"] for t in tools}
 
         assert EXPECTED_EXISTING_17_TOOLS.issubset(names)
-        assert EXPECTED_COCKPIT_6_TOOLS.issubset(names)
-        assert len(names) == 23
+        assert EXPECTED_COCKPIT_7_TOOLS.issubset(names)
+        assert len(names) == 24
 
         # Existing approved_by_safak guard schema untouched
         start_tool = next(t for t in tools if t["name"] == "start_campaign")
@@ -556,3 +557,88 @@ async def test_cockpit_mcp_end_to_end_delegation_to_real_cockpit_service(session
     _assert_contract(gaps, "data_gaps")
     assert gaps["source"] == "cockpit_service"
     assert len(gaps["kpis"]) >= 1
+
+
+# ── gehirn_add_signal MCP Tool ──────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_gehirn_add_signal_writes_append_only_and_scans_secrets(monkeypatch):
+    import base64
+
+    # 1. Credential scan blocks before any HTTP call (even without token)
+    monkeypatch.delenv("GEHIRN_GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    with pytest.raises(mct.CockpitValidationError, match="Secret"):
+        await mct.gehirn_add_signal_core(
+            titel="Audit Leak Check",
+            inhalt="Token: ghp_1234567890abcdef1234567890abcdef1234",
+            author="codex-cloud",
+        )
+
+    # 2. Missing token returns fail-soft not_configured
+    no_tok = await mct.gehirn_add_signal_core(
+        titel="Codex Befund",
+        inhalt="Alles sauber geprüft.",
+        author="codex-cloud",
+    )
+    assert no_tok["ok"] is False
+    assert no_tok["code"] == "not_configured"
+
+    # 3. Happy path PUT to GitHub Contents API (append-only: no sha!)
+    monkeypatch.setenv("GEHIRN_GITHUB_TOKEN", "test-gh-token")
+    monkeypatch.setenv("GEHIRN_GITHUB_REPO", "TRW123123/safak-gehirn")
+    monkeypatch.setenv("GEHIRN_GITHUB_BRANCH", "main")
+
+    captured: list[tuple[str, dict]] = []
+    real_async_client = httpx.AsyncClient
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        captured.append((request.url.path, body))
+        # Simulate 422 collision on first path to test append-only suffix retry
+        if len(captured) == 1:
+            return httpx.Response(422, json={"message": "sha wasn't supplied"}, request=request)
+        return httpx.Response(
+            201,
+            json={
+                "content": {
+                    "sha": "blob-sha-1",
+                    "html_url": f"https://github.com/TRW123123/safak-gehirn/blob/main/{request.url.path.split('/contents/')[-1]}",
+                },
+                "commit": {"sha": "commit-sha-1"},
+            },
+            request=request,
+        )
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(
+        mct.httpx,
+        "AsyncClient",
+        lambda *a, **kw: real_async_client(*a, transport=transport, **kw),
+    )
+
+    res = await mct.gehirn_add_signal_core(
+        titel="CTR Drop auf Bewerbungsfoto",
+        inhalt="Position stabil bei 3.1, CTR -32% vs 7d Median.",
+        author="codex-cloud",
+        typ="HEARTBEAT",
+        projekt_id="P008",
+        quelle="gsc_daily_summary:2027-01-01",
+        datum="2027-01-01",
+    )
+    assert res["ok"] is True
+    assert res["path"].startswith("eingang/2027-01-01-codex-cloud-ctr-drop-auf-bewerbungsfoto-")
+    assert res["path"].endswith(".md")
+    assert res["sha"] == "blob-sha-1"
+    assert len(captured) == 2
+    # Verify append-only: neither request sent a `sha` field
+    for _path, req_body in captured:
+        assert "sha" not in req_body
+        assert req_body["branch"] == "main"
+
+    decoded_md = base64.b64decode(captured[1][1]["content"]).decode("utf-8")
+    assert 'projekt_id: "P008"' in decoded_md
+    assert 'typ: "HEARTBEAT"' in decoded_md
+    assert "# CTR Drop auf Bewerbungsfoto" in decoded_md
+    assert "Position stabil bei 3.1" in decoded_md

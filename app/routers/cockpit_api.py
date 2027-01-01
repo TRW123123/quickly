@@ -150,7 +150,9 @@ async def hub_cash_summary(
 class GehirnTimelineCreate(BaseModel):
     projekt_id: str = Field(..., min_length=1, max_length=32)
     datum: Optional[str] = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
-    typ: Literal["SWARM", "MD", "STRATEGIE", "AUDIT", "DECISION", "RELEASE"] = "DECISION"
+    typ: Literal[
+        "SWARM", "MD", "STRATEGIE", "AUDIT", "DECISION", "RELEASE", "MILESTONE", "BLOCKER"
+    ] = "DECISION"
     titel: str = Field(..., min_length=2, max_length=200)
     zusammenfassung: str = Field(default="", max_length=2000)
     quelle: str = Field(default="", max_length=500)

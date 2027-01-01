@@ -216,7 +216,12 @@ export interface CashSummaryResponse {
   gaps: CockpitGap[];
 }
 
-export type GehirnStatus = 'AKTIV' | 'IN_MESSUNG' | 'GESPERRT' | 'BEERDIGT';
+export type GehirnStatus =
+  | 'AKTIV'
+  | 'WARTET_AUF_SAFAK'
+  | 'IN_MESSUNG'
+  | 'GESPERRT'
+  | 'BEERDIGT';
 
 export type GehirnTimelineTyp =
   | 'SWARM'
@@ -224,7 +229,9 @@ export type GehirnTimelineTyp =
   | 'STRATEGIE'
   | 'AUDIT'
   | 'DECISION'
-  | 'RELEASE';
+  | 'RELEASE'
+  | 'MILESTONE'
+  | 'BLOCKER';
 
 export interface GehirnDataAnchor {
   typ: string;
@@ -250,9 +257,34 @@ export interface GehirnProjekt {
   kategorie: string;
   status: GehirnStatus;
   kurzstand: string;
+  naechster_schritt?: string;
   owner_modell: string;
   daten_anker: GehirnDataAnchor[];
   timeline: GehirnTimelineEntry[];
+}
+
+export interface GehirnSignalItem {
+  id: string;
+  datei: string;
+  titel: string;
+  datum: string;
+  zeit?: string;
+  absender: string;
+  typ: string;
+  status: string;
+  projekt_id?: string | null;
+  quelle?: string;
+  auszug: string;
+  inhalt: string;
+  html_url?: string | null;
+}
+
+export interface GehirnGithubSyncMeta {
+  enabled: boolean;
+  live: boolean;
+  repo: string;
+  branch: string;
+  fetched_at?: string | null;
 }
 
 export interface GehirnLiveSchalter {
@@ -270,6 +302,7 @@ export interface GehirnResponse {
   area: 'gehirn';
   updated_at: string;
   source: string;
+  github_sync?: GehirnGithubSyncMeta;
   prinzip: string;
   live_schalter: GehirnLiveSchalter;
   counts: {
@@ -277,6 +310,8 @@ export interface GehirnResponse {
     filtered: number;
     anchors_total: number;
     timeline_total: number;
+    eingang_total?: number;
+    eingang_offen?: number;
     by_status: Record<string, number>;
     by_typ: Record<string, number>;
   };
@@ -286,6 +321,7 @@ export interface GehirnResponse {
     kategorien: string[];
   };
   projekte: GehirnProjekt[];
+  eingang?: GehirnSignalItem[];
 }
 
 export interface GehirnTimelineCreatePayload {

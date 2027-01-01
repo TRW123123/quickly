@@ -24,12 +24,15 @@ Delegation & fail-soft strategy:
 from __future__ import annotations
 
 import asyncio
+import base64
 import importlib
 import inspect
 import json
 import logging
 import os
-from datetime import datetime, timedelta, timezone
+import re
+import secrets
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -1658,3 +1661,270 @@ async def cockpit_crm_revenue(period: str = "30d", segment: str = "all") -> str:
 async def cockpit_data_gaps() -> str:
     """Read-only live list of data gaps, stale feeds, unclassified replies, auto-paused inboxes and storage warnings."""
     return await _run_readonly_tool(cockpit_data_gaps_core)
+
+
+# ---------------------------------------------------------------------------
+# Tool 7: gehirn_add_signal (append-only Markdown signal to safak-gehirn/eingang/)
+# ---------------------------------------------------------------------------
+
+_SIGNAL_SECRET_PATTERNS = (
+    re.compile(
+        r"\b(?:sk-|sk_live_|sk_test_|ghp_|gho_|github_pat_|xoxb-|xoxp-|AIza[0-9A-Za-z_-]{30,}|eyJ[A-Za-z0-9_-]{20,}\.eyJ)"
+    ),
+    re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
+)
+_SIGNAL_VALID_STATUSES = ("offen", "blocked", "done", "delegiert")
+_SIGNAL_VALID_TYPEN = (
+    "SIGNAL",
+    "HEARTBEAT",
+    "HERMES",
+    "CODEX",
+    "CLAUDE",
+    "ANTIGRAVITY",
+    "MILESTONE",
+    "RELEASE",
+    "DECISION",
+    "AUDIT",
+    "BLOCKER",
+)
+
+
+def _signal_contains_secret(value: str) -> bool:
+    for pat in _SIGNAL_SECRET_PATTERNS:
+        if pat.search(value):
+            return True
+    return False
+
+
+def _slugify_signal_token(raw: str, *, fallback: str = "signal", max_len: int = 48) -> str:
+    text_val = (raw or "").strip().lower()
+    replacements = {
+        "ä": "ae",
+        "ö": "oe",
+        "ü": "ue",
+        "ß": "ss",
+    }
+    for src, dst in replacements.items():
+        text_val = text_val.replace(src, dst)
+    slug = re.sub(r"[^a-z0-9]+", "-", text_val).strip("-")
+    slug = re.sub(r"-{2,}", "-", slug)
+    if not slug:
+        return fallback
+    return slug[:max_len].strip("-") or fallback
+
+
+def _yaml_quote(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\r", " ").replace("\n", " ")
+    return f'"{escaped}"'
+
+
+async def gehirn_add_signal_core(
+    *,
+    titel: str,
+    inhalt: str,
+    author: str = "codex-cloud",
+    typ: str = "SIGNAL",
+    projekt_id: str | None = None,
+    quelle: str | None = None,
+    status: str = "offen",
+    slug: str | None = None,
+    datum: str | None = None,
+) -> dict[str, Any]:
+    """Append-only Markdown signal writer to `TRW123123/safak-gehirn/eingang/`."""
+    titel_clean = (titel or "").strip()
+    inhalt_clean = (inhalt or "").strip()
+    if len(titel_clean) < 2 or len(titel_clean) > 140:
+        raise CockpitValidationError("titel muss zwischen 2 und 140 Zeichen lang sein.")
+    if len(inhalt_clean) < 2 or len(inhalt_clean) > 12000:
+        raise CockpitValidationError("inhalt muss zwischen 2 und 12000 Zeichen lang sein.")
+
+    author_slug = _slugify_signal_token(author or "codex-cloud", fallback="agent", max_len=24)
+    typ_clean = (typ or "SIGNAL").strip().upper()
+    if typ_clean not in _SIGNAL_VALID_TYPEN:
+        raise CockpitValidationError(
+            f"Ungültiger typ '{typ}'. Erlaubt: {', '.join(_SIGNAL_VALID_TYPEN)}"
+        )
+
+    status_clean = (status or "offen").strip().lower()
+    if status_clean not in _SIGNAL_VALID_STATUSES:
+        raise CockpitValidationError(
+            f"Ungültiger status '{status}'. Erlaubt: {', '.join(_SIGNAL_VALID_STATUSES)}"
+        )
+
+    projekt_clean = (projekt_id or "").strip() or None
+    if projekt_clean and not re.match(r"^[A-Za-z0-9_-]{1,32}$", projekt_clean):
+        raise CockpitValidationError("projekt_id darf nur Buchstaben, Ziffern, - und _ enthalten.")
+
+    quelle_clean = (quelle or "").strip() or None
+    if quelle_clean and len(quelle_clean) > 500:
+        raise CockpitValidationError("quelle darf maximal 500 Zeichen lang sein.")
+
+    if datum:
+        datum_clean = datum.strip()
+        try:
+            date.fromisoformat(datum_clean)
+        except ValueError as exc:
+            raise CockpitValidationError("datum muss im Format YYYY-MM-DD sein.") from exc
+    else:
+        datum_clean = cc._berlin_today().isoformat()
+
+    file_slug = _slugify_signal_token(slug or titel_clean, fallback="signal", max_len=48)
+
+    # Credential scan across all user-supplied fields before any network call
+    scan_blob = "\n".join(
+        part
+        for part in (titel_clean, inhalt_clean, author, quelle_clean or "", slug or "", projekt_clean or "")
+        if part
+    )
+    if _signal_contains_secret(scan_blob):
+        raise CockpitValidationError("Credential-Scan: potenzielles Secret erkannt — Signal wurde blockiert.")
+
+    token = (
+        os.getenv("GEHIRN_GITHUB_TOKEN", "").strip()
+        or os.getenv("GITHUB_TOKEN", "").strip()
+    )
+    repo = os.getenv("GEHIRN_GITHUB_REPO", "TRW123123/safak-gehirn").strip() or "TRW123123/safak-gehirn"
+    branch = os.getenv("GEHIRN_GITHUB_BRANCH", "main").strip() or "main"
+    if not token:
+        return {
+            "ok": False,
+            "code": "not_configured",
+            "error": "GEHIRN_GITHUB_TOKEN / GITHUB_TOKEN nicht gesetzt.",
+        }
+
+    now_iso = _now_iso()
+    fm_lines = [
+        "---",
+        f"titel: {_yaml_quote(titel_clean)}",
+        f"datum: {_yaml_quote(datum_clean)}",
+        f"zeit: {_yaml_quote(now_iso)}",
+        f"absender: {_yaml_quote(author_slug)}",
+        f"typ: {_yaml_quote(typ_clean)}",
+        f"status: {_yaml_quote(status_clean)}",
+    ]
+    if projekt_clean:
+        fm_lines.append(f"projekt_id: {_yaml_quote(projekt_clean)}")
+    if quelle_clean:
+        fm_lines.append(f"quelle: {_yaml_quote(quelle_clean)}")
+    fm_lines.append("---")
+
+    meta_bullets = [
+        f"- **Absender:** `{author_slug}`",
+        f"- **Typ:** `{typ_clean}`",
+        f"- **Status:** `{status_clean}`",
+        f"- **Zeit (UTC):** `{now_iso}`",
+    ]
+    if projekt_clean:
+        meta_bullets.append(f"- **Projekt:** `{projekt_clean}`")
+    if quelle_clean:
+        meta_bullets.append(f"- **Quelle:** `{quelle_clean}`")
+
+    markdown_body = "\n".join(
+        [
+            *fm_lines,
+            "",
+            f"# {titel_clean}",
+            "",
+            *meta_bullets,
+            "",
+            inhalt_clean,
+            "",
+        ]
+    )
+    encoded = base64.b64encode(markdown_body.encode("utf-8")).decode("ascii")
+
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "quickly-cockpit-mcp/1.0",
+    }
+
+    candidates = [
+        f"eingang/{datum_clean}-{author_slug}-{file_slug}.md",
+        f"eingang/{datum_clean}-{author_slug}-{file_slug}-{secrets.token_hex(2)}.md",
+    ]
+
+    last_err = ""
+    async with httpx.AsyncClient(timeout=cc.HTTP_TIMEOUT_SECONDS) as client:
+        for rel_path in candidates:
+            url = f"https://api.github.com/repos/{repo}/contents/{rel_path}"
+            # Append-only: NEVER send `sha`, so GitHub refuses to overwrite an existing file (HTTP 422)
+            payload = {
+                "message": f"[signal] {author_slug}: {titel_clean[:72]}",
+                "content": encoded,
+                "branch": branch,
+            }
+            resp = await client.put(url, headers=headers, json=payload)
+            if resp.status_code in (200, 201):
+                body = resp.json() if resp.content else {}
+                content_obj = body.get("content") if isinstance(body, dict) else {}
+                commit_obj = body.get("commit") if isinstance(body, dict) else {}
+                # Invalidate cached gehirn responses so /m/gehirn sees the new signal immediately
+                try:
+                    mod = importlib.import_module("app.services.cockpit_service")
+                    inv = getattr(mod, "_invalidate_gehirn_cache", None)
+                    if callable(inv):
+                        inv()
+                except Exception:
+                    pass
+                return {
+                    "ok": True,
+                    "repo": repo,
+                    "branch": branch,
+                    "path": rel_path,
+                    "sha": (content_obj or {}).get("sha"),
+                    "commit_sha": (commit_obj or {}).get("sha"),
+                    "html_url": (content_obj or {}).get("html_url"),
+                    "datum": datum_clean,
+                    "author": author_slug,
+                    "typ": typ_clean,
+                    "status": status_clean,
+                }
+            if resp.status_code == 422:
+                last_err = f"Datei existiert bereits ({rel_path})"
+                continue
+            last_err = f"GitHub API HTTP {resp.status_code}"
+            break
+
+    return {
+        "ok": False,
+        "code": "github_write_failed",
+        "error": last_err or "Signal konnte nicht nach GitHub geschrieben werden.",
+    }
+
+
+@leads_mcp.tool()
+async def gehirn_add_signal(
+    titel: str,
+    inhalt: str,
+    author: str = "codex-cloud",
+    typ: str = "SIGNAL",
+    projekt_id: str | None = None,
+    quelle: str | None = None,
+    status: str = "offen",
+    slug: str | None = None,
+    datum: str | None = None,
+) -> str:
+    """Append-only signal writer to `TRW123123/safak-gehirn/eingang/YYYY-MM-DD-<author>-<slug>.md` via GitHub Contents API (with secret scan).
+
+    Use for cloud agents (e.g. Codex Cloud, Hermes) to post findings, milestones, blockers or heartbeat signals
+    without editing `gehirn-index.json` directly."""
+    try:
+        data = await gehirn_add_signal_core(
+            titel=titel,
+            inhalt=inhalt,
+            author=author,
+            typ=typ,
+            projekt_id=projekt_id,
+            quelle=quelle,
+            status=status,
+            slug=slug,
+            datum=datum,
+        )
+        return _dump(data)
+    except CockpitValidationError as exc:
+        return _dump({"ok": False, "error": str(exc), "code": "validation_error"})
+    except Exception as exc:
+        log.exception("Cockpit MCP tool gehirn_add_signal failed")
+        return _dump({"ok": False, "error": cc._sanitize_error(exc), "code": "internal_error"})

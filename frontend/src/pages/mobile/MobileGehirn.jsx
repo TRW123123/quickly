@@ -10,6 +10,7 @@ import { MobileHeader } from './MobileShell';
 const STATUS_TABS = [
   { id: 'all', label: 'Alle' },
   { id: 'AKTIV', label: 'AKTIV' },
+  { id: 'WARTET_AUF_SAFAK', label: 'WARTET AUF SAFAK' },
   { id: 'IN_MESSUNG', label: 'IN MESSUNG' },
   { id: 'GESPERRT', label: 'GESPERRT' },
   { id: 'BEERDIGT', label: 'BEERDIGT' },
@@ -17,16 +18,19 @@ const STATUS_TABS = [
 
 const TYP_FILTERS = [
   { id: 'all', label: 'Alle Typen' },
-  { id: 'SWARM', label: 'SWARM' },
-  { id: 'MD', label: 'MD' },
-  { id: 'STRATEGIE', label: 'STRATEGIE' },
-  { id: 'AUDIT', label: 'AUDIT' },
-  { id: 'DECISION', label: 'DECISION' },
+  { id: 'MILESTONE', label: 'MILESTONE' },
   { id: 'RELEASE', label: 'RELEASE' },
+  { id: 'DECISION', label: 'DECISION' },
+  { id: 'AUDIT', label: 'AUDIT' },
+  { id: 'BLOCKER', label: 'BLOCKER' },
+  { id: 'SWARM', label: 'SWARM' },
+  { id: 'STRATEGIE', label: 'STRATEGIE' },
+  { id: 'MD', label: 'MD' },
 ];
 
 const STATUS_STYLE = {
   AKTIV: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20',
+  WARTET_AUF_SAFAK: 'bg-rose-50 text-rose-700 ring-rose-600/25',
   IN_MESSUNG: 'bg-sky-50 text-sky-700 ring-sky-600/20',
   GESPERRT: 'bg-amber-50 text-amber-800 ring-amber-600/25',
   BEERDIGT: 'bg-slate-100 text-slate-600 ring-slate-500/20',
@@ -34,6 +38,7 @@ const STATUS_STYLE = {
 
 const STATUS_DOT = {
   AKTIV: 'bg-emerald-500',
+  WARTET_AUF_SAFAK: 'bg-rose-500',
   IN_MESSUNG: 'bg-sky-500',
   GESPERRT: 'bg-amber-500',
   BEERDIGT: 'bg-slate-400',
@@ -41,12 +46,15 @@ const STATUS_DOT = {
 
 const STATUS_LABEL = {
   AKTIV: 'AKTIV',
+  WARTET_AUF_SAFAK: 'WARTET AUF SAFAK',
   IN_MESSUNG: 'IN MESSUNG',
   GESPERRT: 'GESPERRT',
   BEERDIGT: 'BEERDIGT',
 };
 
 const TYP_STYLE = {
+  MILESTONE: 'bg-teal-50 text-teal-700 ring-teal-600/20',
+  BLOCKER: 'bg-rose-50 text-rose-700 ring-rose-600/25',
   SWARM: 'bg-violet-50 text-violet-700 ring-violet-600/20',
   MD: 'bg-slate-100 text-slate-700 ring-slate-500/20',
   STRATEGIE: 'bg-indigo-50 text-indigo-700 ring-indigo-600/20',
@@ -56,6 +64,8 @@ const TYP_STYLE = {
 };
 
 const TYP_DOT = {
+  MILESTONE: 'bg-teal-500',
+  BLOCKER: 'bg-rose-500',
   SWARM: 'bg-violet-500',
   MD: 'bg-slate-400',
   STRATEGIE: 'bg-indigo-500',
@@ -63,6 +73,32 @@ const TYP_DOT = {
   DECISION: 'bg-emerald-500',
   RELEASE: 'bg-sky-500',
 };
+
+const SIGNAL_TYP_STYLE = {
+  HERMES: 'bg-indigo-50 text-indigo-700 ring-indigo-600/20',
+  HEARTBEAT: 'bg-rose-50 text-rose-700 ring-rose-600/25',
+  CODEX: 'bg-violet-50 text-violet-700 ring-violet-600/20',
+  CLAUDE: 'bg-amber-50 text-amber-800 ring-amber-600/25',
+  ANTIGRAVITY: 'bg-sky-50 text-sky-700 ring-sky-600/20',
+  BLOCKER: 'bg-rose-50 text-rose-700 ring-rose-600/25',
+  MILESTONE: 'bg-teal-50 text-teal-700 ring-teal-600/20',
+  SIGNAL: 'bg-slate-100 text-slate-700 ring-slate-500/20',
+};
+
+const SIGNAL_STATUS_STYLE = {
+  offen: 'bg-amber-50 text-amber-800 ring-amber-600/25',
+  blocked: 'bg-rose-50 text-rose-700 ring-rose-600/25',
+  delegiert: 'bg-sky-50 text-sky-700 ring-sky-600/20',
+  done: 'bg-emerald-50 text-emerald-700 ring-emerald-600/20',
+};
+
+const SIGNAL_FILTERS = [
+  { id: 'all', label: 'Alle' },
+  { id: 'HERMES', label: 'Hermes' },
+  { id: 'HEARTBEAT', label: 'Heartbeat' },
+  { id: 'CODEX', label: 'Codex' },
+  { id: 'CLAUDE', label: 'Claude' },
+];
 
 const ANCHOR_STYLE = {
   REPO: 'bg-indigo-50 text-indigo-700 ring-indigo-500/20',
@@ -94,7 +130,7 @@ function isExternalUrl(value) {
   return typeof value === 'string' && /^https?:\/\//i.test(value.trim());
 }
 
-function LiveSchalterStrip({ liveSchalter, counts }) {
+function LiveSchalterStrip({ liveSchalter, counts, githubSync }) {
   if (!liveSchalter) return null;
   const bauStopp = Boolean(liveSchalter.bau_stopp);
   const s21An = Array.isArray(liveSchalter.s21_an) ? liveSchalter.s21_an : [];
@@ -126,6 +162,17 @@ function LiveSchalterStrip({ liveSchalter, counts }) {
           </span>
         </div>
         <div className="flex items-center gap-1.5">
+          {githubSync && (
+            <span
+              className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                githubSync.live
+                  ? 'bg-emerald-400/15 text-emerald-300'
+                  : 'bg-white/[0.08] text-slate-300'
+              }`}
+            >
+              {githubSync.live ? 'GitHub Live' : 'Lokaler Seed'}
+            </span>
+          )}
           <span className="rounded-md bg-white/[0.08] px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-slate-200">
             GUARD: {liveSchalter.guard_modus || 'warn'}
           </span>
@@ -155,22 +202,177 @@ function LiveSchalterStrip({ liveSchalter, counts }) {
 
       {/* Totals strip */}
       {counts && (
-        <div className="relative mt-3 grid grid-cols-3 gap-2 border-t border-white/[0.08] pt-2.5 tabular-nums">
+        <div className="relative mt-3 grid grid-cols-4 gap-2 border-t border-white/[0.08] pt-2.5 tabular-nums">
           <div>
             <div className="text-[10px] text-slate-400">Projekte</div>
             <div className="text-[15px] font-semibold text-white">{counts.total}</div>
           </div>
           <div>
-            <div className="text-[10px] text-slate-400">Daten-Anker</div>
+            <div className="text-[10px] text-slate-400">Anker</div>
             <div className="text-[15px] font-semibold text-white">{counts.anchors_total}</div>
           </div>
           <div>
-            <div className="text-[10px] text-slate-400">Meilensteine</div>
+            <div className="text-[10px] text-slate-400">Log</div>
             <div className="text-[15px] font-semibold text-white">{counts.timeline_total}</div>
+          </div>
+          <div>
+            <div className="text-[10px] text-slate-400">Signale</div>
+            <div className="text-[15px] font-semibold text-white">
+              {counts.eingang_total ?? 0}
+            </div>
           </div>
         </div>
       )}
     </section>
+  );
+}
+
+function SignalInboxView({ signals, searchText, typFilter, onTypFilterChange }) {
+  const [expandedIds, setExpandedIds] = useState({});
+
+  const toggleExpand = (id) => {
+    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const filtered = useMemo(() => {
+    const q = (searchText || '').trim().toLowerCase();
+    return (Array.isArray(signals) ? signals : []).filter((s) => {
+      if (typFilter !== 'all' && String(s.typ || '').toUpperCase() !== typFilter) {
+        return false;
+      }
+      if (q) {
+        const hay = [
+          s.titel,
+          s.auszug,
+          s.inhalt,
+          s.absender,
+          s.typ,
+          s.status,
+          s.projekt_id,
+          s.datei,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [signals, searchText, typFilter]);
+
+  return (
+    <div className="space-y-2.5">
+      {/* Typ filter pills for Signal-Inbox */}
+      <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
+        {SIGNAL_FILTERS.map((sf) => {
+          const active = typFilter === sf.id;
+          return (
+            <button
+              key={sf.id}
+              type="button"
+              onClick={() => onTypFilterChange(sf.id)}
+              aria-pressed={active}
+              className={`min-h-[30px] shrink-0 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors ${
+                active
+                  ? 'border-slate-900 bg-slate-900 text-white'
+                  : 'border-slate-200/80 bg-white text-slate-600 active:bg-slate-50'
+              }`}
+            >
+              {sf.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {filtered.length === 0 ? (
+        <div className="rounded-2xl border border-slate-200/75 bg-white px-4 py-8 text-center">
+          <p className="text-sm font-semibold text-slate-700">
+            Keine Signale in der Inbox
+          </p>
+          <p className="mt-1 text-xs text-slate-400">
+            Offene Berichte aus <span className="font-mono">eingang/*.md</span> erscheinen hier automatisch.
+          </p>
+        </div>
+      ) : (
+        filtered.map((sig) => {
+          const isOpen = Boolean(expandedIds[sig.id]);
+          const typCls = SIGNAL_TYP_STYLE[sig.typ] || SIGNAL_TYP_STYLE.SIGNAL;
+          const stCls = SIGNAL_STATUS_STYLE[sig.status] || SIGNAL_STATUS_STYLE.offen;
+          return (
+            <article
+              key={sig.id}
+              className="rounded-2xl border border-slate-200/75 bg-white p-3.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span
+                  className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ring-1 ring-inset ${typCls}`}
+                >
+                  {sig.typ || 'SIGNAL'}
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${stCls}`}
+                >
+                  {sig.status || 'offen'}
+                </span>
+                {sig.projekt_id && (
+                  <span className="rounded-md bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white">
+                    {sig.projekt_id}
+                  </span>
+                )}
+                <span className="ml-auto text-[11px] font-semibold text-slate-500 tabular-nums">
+                  {formatDateDE(sig.datum)}
+                </span>
+              </div>
+
+              <h3 className="mt-2 text-[14px] font-semibold leading-snug text-slate-950">
+                {sig.titel}
+              </h3>
+
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-400">
+                <span>Absender: <strong className="font-medium text-slate-600">{sig.absender}</strong></span>
+                <span aria-hidden="true">·</span>
+                <span className="truncate font-mono text-[10.5px]">{sig.datei}</span>
+              </div>
+
+              {sig.auszug && !isOpen && (
+                <p className="mt-2 line-clamp-3 text-[12.5px] leading-relaxed text-slate-600">
+                  {sig.auszug}
+                </p>
+              )}
+
+              {isOpen && (
+                <div className="mt-2.5 rounded-xl border border-slate-200/80 bg-slate-50/80 p-3">
+                  <pre className="whitespace-pre-wrap break-words font-sans text-[12px] leading-relaxed text-slate-700">
+                    {sig.inhalt}
+                  </pre>
+                </div>
+              )}
+
+              <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-slate-100 pt-2">
+                <button
+                  type="button"
+                  onClick={() => toggleExpand(sig.id)}
+                  aria-expanded={isOpen}
+                  className="inline-flex min-h-[32px] items-center rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 active:bg-slate-50"
+                >
+                  {isOpen ? 'Volltext einklappen ▲' : 'Volltext anzeigen ▼'}
+                </button>
+                {sig.html_url && isExternalUrl(sig.html_url) && (
+                  <a
+                    href={sig.html_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-[32px] items-center rounded-lg bg-indigo-50 px-2.5 text-[11px] font-semibold text-indigo-700 active:bg-indigo-100"
+                  >
+                    GitHub ↗
+                  </a>
+                )}
+              </div>
+            </article>
+          );
+        })
+      )}
+    </div>
   );
 }
 
@@ -283,6 +485,15 @@ function ProjectDetailView({ projekt, onBack, onTimelineAdded }) {
           <p className="mt-3 rounded-xl bg-slate-50/90 px-3 py-2.5 text-[13px] leading-relaxed text-slate-700 ring-1 ring-slate-200/60">
             {projekt.kurzstand}
           </p>
+        )}
+
+        {projekt.naechster_schritt && (
+          <div className="mt-2.5 rounded-xl bg-indigo-50/80 px-3 py-2.5 text-[12.5px] leading-relaxed text-indigo-950 ring-1 ring-indigo-200/80">
+            <span className="block text-[10px] font-bold uppercase tracking-wide text-indigo-600">
+              Nächster Schritt
+            </span>
+            <span className="mt-0.5 block font-medium">{projekt.naechster_schritt}</span>
+          </div>
         )}
       </section>
 
@@ -543,8 +754,10 @@ function ProjectDetailView({ projekt, onBack, onTimelineAdded }) {
 }
 
 export default function MobileGehirn() {
+  const [activeView, setActiveView] = useState('projekte');
   const [statusFilter, setStatusFilter] = useState('all');
   const [typFilter, setTypFilter] = useState('all');
+  const [signalTypFilter, setSignalTypFilter] = useState('all');
   const [searchText, setSearchText] = useState('');
   const [selectedId, setSelectedId] = useState(null);
 
@@ -583,6 +796,11 @@ export default function MobileGehirn() {
     [data]
   );
 
+  const allSignals = useMemo(
+    () => (Array.isArray(data?.eingang) ? data.eingang : []),
+    [data]
+  );
+
   const selectedProjekt = useMemo(
     () => (selectedId ? allProjekte.find((p) => p.id === selectedId) || null : null),
     [allProjekte, selectedId]
@@ -604,10 +822,12 @@ export default function MobileGehirn() {
           p.name,
           p.kategorie,
           p.kurzstand,
+          p.naechster_schritt,
           p.owner_modell,
           ...(p.daten_anker || []).map((a) => `${a.label} ${a.pfad_oder_url}`),
           ...(p.timeline || []).map((t) => `${t.titel} ${t.zusammenfassung}`),
         ]
+          .filter(Boolean)
           .join(' ')
           .toLowerCase();
         if (!hay.includes(q)) return false;
@@ -618,6 +838,7 @@ export default function MobileGehirn() {
 
   const counts = data?.counts;
   const byStatus = counts?.by_status || {};
+  const openSignalsCount = counts?.eingang_offen ?? allSignals.length;
 
   return (
     <div className="pb-8">
@@ -625,7 +846,7 @@ export default function MobileGehirn() {
         title="1-Gehirn"
         subtitle={
           counts
-            ? `${counts.total} Projekte · Zeiger + Zeitstrahl`
+            ? `${counts.total} Projekte · ${counts.eingang_total ?? allSignals.length} Signale`
             : 'Zeiger + Zeitstrahl statt Kopien'
         }
         onRefresh={() => loadGehirn({ force: true })}
@@ -633,6 +854,54 @@ export default function MobileGehirn() {
       >
         {!selectedProjekt && (
           <div className="border-t border-slate-900/[0.05]">
+            {/* Primary View Switcher: Projekte vs Signal-Inbox */}
+            <div className="mx-auto flex max-w-xl items-center gap-1.5 px-4 pt-2">
+              <button
+                type="button"
+                onClick={() => setActiveView('projekte')}
+                aria-pressed={activeView === 'projekte'}
+                className={`min-h-[36px] flex-1 rounded-xl border px-3 text-[12px] font-semibold transition-colors tabular-nums ${
+                  activeView === 'projekte'
+                    ? 'border-slate-900 bg-slate-900 text-white'
+                    : 'border-slate-200/80 bg-white text-slate-600 active:bg-slate-50'
+                }`}
+              >
+                Projekte
+                {counts?.total !== undefined && (
+                  <span
+                    className={`ml-1.5 text-[10.5px] ${
+                      activeView === 'projekte' ? 'text-slate-300' : 'text-slate-400'
+                    }`}
+                  >
+                    {counts.total}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveView('inbox')}
+                aria-pressed={activeView === 'inbox'}
+                className={`min-h-[36px] flex-1 rounded-xl border px-3 text-[12px] font-semibold transition-colors tabular-nums ${
+                  activeView === 'inbox'
+                    ? 'border-slate-900 bg-slate-900 text-white'
+                    : 'border-slate-200/80 bg-white text-slate-600 active:bg-slate-50'
+                }`}
+              >
+                Signal-Inbox
+                <span
+                  className={`ml-1.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                    activeView === 'inbox'
+                      ? 'bg-white/20 text-white'
+                      : openSignalsCount > 0
+                        ? 'bg-rose-100 text-rose-700'
+                        : 'bg-slate-100 text-slate-500'
+                  }`}
+                >
+                  {counts?.eingang_total ?? allSignals.length}
+                </span>
+              </button>
+            </div>
+
             {/* Search input */}
             <div className="mx-auto max-w-xl px-4 pt-2 pb-1.5">
               <div className="relative">
@@ -640,8 +909,16 @@ export default function MobileGehirn() {
                   type="search"
                   value={searchText}
                   onChange={(e) => setSearchText(e.target.value)}
-                  placeholder="Suche #99, LinkedIn, Motor Check, GitHub …"
-                  aria-label="Projekte durchsuchen"
+                  placeholder={
+                    activeView === 'inbox'
+                      ? 'Signale durchsuchen (Hermes, Heartbeat, Codex) …'
+                      : 'Suche #99, LinkedIn, Motor Check, GitHub …'
+                  }
+                  aria-label={
+                    activeView === 'inbox'
+                      ? 'Signale durchsuchen'
+                      : 'Projekte durchsuchen'
+                  }
                   className="min-h-[40px] w-full rounded-xl border border-slate-200/80 bg-white pl-3 pr-9 text-[13px] text-slate-900 placeholder:text-slate-400 shadow-[0_1px_2px_rgba(15,23,42,0.03)] focus:border-indigo-400 focus:outline-none"
                 />
                 {searchText && (
@@ -657,60 +934,64 @@ export default function MobileGehirn() {
               </div>
             </div>
 
-            {/* Status Filter Pills */}
-            <div className="no-scrollbar mx-auto flex max-w-xl items-center gap-1.5 overflow-x-auto px-4 pb-1.5">
-              {STATUS_TABS.map((st) => {
-                const active = statusFilter === st.id;
-                const badgeCount =
-                  st.id === 'all' ? counts?.total : byStatus[st.id];
-                return (
-                  <button
-                    key={st.id}
-                    type="button"
-                    onClick={() => setStatusFilter(st.id)}
-                    aria-pressed={active}
-                    className={`min-h-[32px] shrink-0 rounded-lg border px-2.5 text-[11.5px] font-semibold transition-colors tabular-nums ${
-                      active
-                        ? 'border-slate-900 bg-slate-900 text-white'
-                        : 'border-slate-200/80 bg-white text-slate-600 active:bg-slate-50'
-                    }`}
-                  >
-                    {st.label}
-                    {badgeCount !== undefined && (
-                      <span
-                        className={`ml-1.5 text-[10.5px] ${
-                          active ? 'text-slate-300' : 'text-slate-400'
+            {activeView === 'projekte' && (
+              <>
+                {/* Status Filter Pills */}
+                <div className="no-scrollbar mx-auto flex max-w-xl items-center gap-1.5 overflow-x-auto px-4 pb-1.5">
+                  {STATUS_TABS.map((st) => {
+                    const active = statusFilter === st.id;
+                    const badgeCount =
+                      st.id === 'all' ? counts?.total : byStatus[st.id];
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => setStatusFilter(st.id)}
+                        aria-pressed={active}
+                        className={`min-h-[32px] shrink-0 rounded-lg border px-2.5 text-[11.5px] font-semibold transition-colors tabular-nums ${
+                          active
+                            ? 'border-slate-900 bg-slate-900 text-white'
+                            : 'border-slate-200/80 bg-white text-slate-600 active:bg-slate-50'
                         }`}
                       >
-                        {badgeCount}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+                        {st.label}
+                        {badgeCount !== undefined && (
+                          <span
+                            className={`ml-1.5 text-[10.5px] ${
+                              active ? 'text-slate-300' : 'text-slate-400'
+                            }`}
+                          >
+                            {badgeCount}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
 
-            {/* Typ Filter Pills */}
-            <div className="no-scrollbar mx-auto flex max-w-xl items-center gap-1 overflow-x-auto px-4 pb-2">
-              {TYP_FILTERS.map((tf) => {
-                const active = typFilter === tf.id;
-                return (
-                  <button
-                    key={tf.id}
-                    type="button"
-                    onClick={() => setTypFilter(tf.id)}
-                    aria-pressed={active}
-                    className={`min-h-[28px] shrink-0 rounded-lg border px-2 text-[10.5px] font-semibold transition-colors ${
-                      active
-                        ? 'border-indigo-500/40 bg-indigo-50 text-indigo-700'
-                        : 'border-transparent bg-transparent text-slate-500 active:bg-slate-100'
-                    }`}
-                  >
-                    {tf.id === 'all' ? tf.label : `[${tf.label}]`}
-                  </button>
-                );
-              })}
-            </div>
+                {/* Typ Filter Pills */}
+                <div className="no-scrollbar mx-auto flex max-w-xl items-center gap-1 overflow-x-auto px-4 pb-2">
+                  {TYP_FILTERS.map((tf) => {
+                    const active = typFilter === tf.id;
+                    return (
+                      <button
+                        key={tf.id}
+                        type="button"
+                        onClick={() => setTypFilter(tf.id)}
+                        aria-pressed={active}
+                        className={`min-h-[28px] shrink-0 rounded-lg border px-2 text-[10.5px] font-semibold transition-colors ${
+                          active
+                            ? 'border-indigo-500/40 bg-indigo-50 text-indigo-700'
+                            : 'border-transparent bg-transparent text-slate-500 active:bg-slate-100'
+                        }`}
+                      >
+                        {tf.id === 'all' ? tf.label : `[${tf.label}]`}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
           </div>
         )}
       </MobileHeader>
@@ -735,11 +1016,26 @@ export default function MobileGehirn() {
             onBack={() => setSelectedId(null)}
             onTimelineAdded={() => loadGehirn({ force: true })}
           />
+        ) : activeView === 'inbox' ? (
+          <>
+            <LiveSchalterStrip
+              liveSchalter={data?.live_schalter}
+              counts={counts}
+              githubSync={data?.github_sync}
+            />
+            <SignalInboxView
+              signals={allSignals}
+              searchText={searchText}
+              typFilter={signalTypFilter}
+              onTypFilterChange={setSignalTypFilter}
+            />
+          </>
         ) : (
           <>
             <LiveSchalterStrip
               liveSchalter={data?.live_schalter}
               counts={counts}
+              githubSync={data?.github_sync}
             />
 
             {loading && allProjekte.length === 0 ? (
@@ -809,6 +1105,13 @@ export default function MobileGehirn() {
                         <p className="mt-2 line-clamp-2 text-[12px] leading-relaxed text-slate-600">
                           {p.kurzstand}
                         </p>
+                      )}
+
+                      {p.naechster_schritt && (
+                        <div className="mt-2 rounded-lg bg-indigo-50/75 px-2.5 py-1.5 text-[11.5px] leading-snug text-indigo-950 ring-1 ring-indigo-200/70">
+                          <span className="font-bold text-indigo-700">Nächster Schritt: </span>
+                          <span>{p.naechster_schritt}</span>
+                        </div>
                       )}
 
                       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">

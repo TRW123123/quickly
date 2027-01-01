@@ -32,6 +32,8 @@ _REAL_ASYNC_CLIENT = httpx.AsyncClient
 def _reset_cockpit_state(monkeypatch):
     svc.clear_cache()
     svc.clear_gehirn_runtime_store()
+    monkeypatch.delenv("GEHIRN_GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     monkeypatch.setenv("CRM_SUPABASE_URL", "https://crm.example.test")
     monkeypatch.setenv("CRM_SUPABASE_SERVICE_ROLE_KEY", "test-crm-service-key")
     monkeypatch.setenv("PFAPP_SUPABASE_URL", "https://pfapp.example.test")
@@ -653,3 +655,162 @@ def test_gehirn_memory_fallback_hard_blocked_in_prod_and_postgres(monkeypatch):
     # SQLite in non-prod test env is allowed
     monkeypatch.setenv("APP_ENV", "test")
     assert svc._is_gehirn_memory_fallback_allowed(sqlite_session) is True
+
+
+# ── 6. Phase 2: Live GitHub Pull, naechster_schritt, WARTET_AUF_SAFAK & Signal-Inbox ──
+
+
+def _gh_b64_payload(path: str, text_content: str) -> dict:
+    import base64
+
+    return {
+        "name": path.split("/")[-1],
+        "path": path,
+        "encoding": "base64",
+        "content": base64.b64encode(text_content.encode("utf-8")).decode("ascii"),
+        "html_url": f"https://github.com/TRW123123/safak-gehirn/blob/main/{path}",
+    }
+
+
+@pytest.mark.asyncio
+async def test_gehirn_github_live_pull_caches_and_parses_signal_inbox(monkeypatch, session):
+    import json
+
+    monkeypatch.setenv("GEHIRN_GITHUB_TOKEN", "test-token-value")
+    monkeypatch.setenv("GEHIRN_GITHUB_REPO", "TRW123123/safak-gehirn")
+    monkeypatch.setenv("GEHIRN_GITHUB_BRANCH", "main")
+
+    live_index = {
+        "schema_version": 1,
+        "updated_at": "2027-01-01T12:00:00Z",
+        "projekte": [
+            {
+                "id": "P200",
+                "nr": 200,
+                "name": "Quickly Cockpit Phase 2",
+                "kategorie": "System",
+                "status": "WARTET_AUF_SAFAK",
+                "kurzstand": "Live-Pull und Signal-Inbox lokal gebaut.",
+                "naechster_schritt": "Safak gibt Go für Deploy auf n8n-eu-frankfurt.",
+                "owner_modell": "Antigravity + Claude",
+                "daten_anker": [],
+                "timeline": [
+                    {
+                        "datum": "2027-01-01",
+                        "typ": "MILESTONE",
+                        "author": "codex-cloud",
+                        "titel": "Phase 2 umgesetzt",
+                        "zusammenfassung": "GitHub Live-Pull + Signal-Inbox aktiv.",
+                        "quelle": "commit:abc1234",
+                    }
+                ],
+            }
+        ],
+    }
+    live_schalter = {
+        "bau_stopp": True,
+        "bau_stopp_bis": "2027-01-10",
+        "guard_modus": "warn",
+        "s21_an": ["ki.karte", "autohaus.video"],
+        "s21_s9_gesperrt": ["seo.geo.mit.claude"],
+        "cloud_fabriken": "AUS",
+    }
+    sig_hermes = """# Backlinks R3 profilfoto-ki.de
+
+- **Bot:** `chief-bot`
+- **Zeit (UTC):** 2026-12-30T10:00:00+00:00
+
+3 Verzeichnisse eingereicht, keine Fehler.
+"""
+    sig_heartbeat = """---
+titel: "Heartbeat: CTR Hebel auf profilfoto-ki.de"
+datum: "2027-01-01"
+zeit: "2027-01-01T08:05:00Z"
+absender: "hermes-heartbeat"
+typ: "HEARTBEAT"
+status: "offen"
+projekt_id: "P008"
+---
+
+# Heartbeat: CTR Hebel auf profilfoto-ki.de
+
+CTR auf /bewerbungsfoto-ki fiel um 32% bei stabiler Position 3.1.
+"""
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        p = request.url.path
+        if p.endswith("/contents/gehirn-index.json"):
+            return httpx.Response(200, json=_gh_b64_payload("gehirn-index.json", json.dumps(live_index)), request=request)
+        if p.endswith("/contents/LIVE-SCHALTER.json"):
+            return httpx.Response(200, json=_gh_b64_payload("LIVE-SCHALTER.json", json.dumps(live_schalter)), request=request)
+        if p.endswith("/contents/eingang"):
+            return httpx.Response(
+                200,
+                json=[
+                    {"type": "file", "name": "LIESMICH.md", "path": "eingang/LIESMICH.md"},
+                    {"type": "file", "name": "hermes-2026-12-30-r3.md", "path": "eingang/hermes-2026-12-30-r3.md"},
+                    {"type": "file", "name": "2027-01-01-heartbeat-ctr.md", "path": "eingang/2027-01-01-heartbeat-ctr.md"},
+                ],
+                request=request,
+            )
+        if p.endswith("/contents/eingang/hermes-2026-12-30-r3.md"):
+            return httpx.Response(200, json=_gh_b64_payload("eingang/hermes-2026-12-30-r3.md", sig_hermes), request=request)
+        if p.endswith("/contents/eingang/2027-01-01-heartbeat-ctr.md"):
+            return httpx.Response(200, json=_gh_b64_payload("eingang/2027-01-01-heartbeat-ctr.md", sig_heartbeat), request=request)
+        return httpx.Response(404, json={}, request=request)
+
+    _patch_httpx(monkeypatch, handler)
+    client = _make_client(session)
+
+    resp = client.get("/api/mobile/hub/gehirn")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["source"] == "github_live"
+    assert body["github_sync"]["live"] is True
+    assert body["counts"]["total"] == 1
+    assert body["counts"]["by_status"]["WARTET_AUF_SAFAK"] == 1
+    assert body["counts"]["eingang_total"] == 2
+    assert body["counts"]["eingang_offen"] == 2
+
+    proj = body["projekte"][0]
+    assert proj["id"] == "P200"
+    assert proj["status"] == "WARTET_AUF_SAFAK"
+    assert proj["naechster_schritt"] == "Safak gibt Go für Deploy auf n8n-eu-frankfurt."
+    assert proj["timeline"][0]["author_modell"] == "codex-cloud"
+
+    # LIESMICH.md excluded, sorted newest first (Heartbeat 2027-01-01 before Hermes 2026-12-30)
+    eingang = body["eingang"]
+    assert len(eingang) == 2
+    assert eingang[0]["datei"] == "2027-01-01-heartbeat-ctr.md"
+    assert eingang[0]["typ"] == "HEARTBEAT"
+    assert eingang[0]["projekt_id"] == "P008"
+    assert "CTR auf /bewerbungsfoto-ki" in eingang[0]["auszug"]
+    assert eingang[1]["typ"] == "HERMES"
+
+    # Second request with different filter hits 5-minute GitHub snapshot cache (0 new GitHub calls)
+    calls_before = len(calls)
+    r_wait = client.get("/api/mobile/hub/gehirn", params={"status": "WARTET_AUF_SAFAK"})
+    assert r_wait.status_code == 200
+    assert len(r_wait.json()["projekte"]) == 1
+    assert len(calls) == calls_before
+
+
+@pytest.mark.asyncio
+async def test_gehirn_github_offline_falls_back_cleanly_to_local_seed(monkeypatch, session):
+    monkeypatch.setenv("GEHIRN_GITHUB_TOKEN", "test-token-value")
+
+    def failing_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, json={"message": "GitHub down"}, request=request)
+
+    _patch_httpx(monkeypatch, failing_handler)
+    client = _make_client(session)
+
+    resp = client.get("/api/mobile/hub/gehirn")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["source"] == "seed_json"
+    assert body["github_sync"]["enabled"] is True
+    assert body["github_sync"]["live"] is False
+    assert body["counts"]["total"] >= 28

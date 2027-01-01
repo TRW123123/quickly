@@ -22,6 +22,7 @@ HTTP 402/5xx, or timeouts; never leaks secrets).
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import io
 import json
@@ -3821,8 +3822,27 @@ async def get_cash_summary_cockpit(
 
 # ── 8. 1-GEHIRN-SYSTEM (/api/mobile/hub/gehirn & /timeline) ──────────────────
 
-GEHIRN_VALID_STATUSES = ("AKTIV", "IN_MESSUNG", "GESPERRT", "BEERDIGT")
-GEHIRN_VALID_TYPEN = ("SWARM", "MD", "STRATEGIE", "AUDIT", "DECISION", "RELEASE")
+GEHIRN_VALID_STATUSES = (
+    "AKTIV",
+    "WARTET_AUF_SAFAK",
+    "IN_MESSUNG",
+    "GESPERRT",
+    "BEERDIGT",
+)
+GEHIRN_VALID_TYPEN = (
+    "SWARM",
+    "MD",
+    "STRATEGIE",
+    "AUDIT",
+    "DECISION",
+    "RELEASE",
+    "MILESTONE",
+    "BLOCKER",
+)
+GEHIRN_GITHUB_DEFAULT_REPO = "TRW123123/safak-gehirn"
+GEHIRN_GITHUB_DEFAULT_BRANCH = "main"
+GEHIRN_GITHUB_TTL_SECONDS = 300.0
+_GEHIRN_EINGANG_MAX_FILES = 40
 
 _GEHIRN_SECRET_PATTERNS = (
     re.compile(
@@ -3913,8 +3933,395 @@ def _load_json_file_safe(path: Optional[Path]) -> Optional[dict[str, Any]]:
         return None
 
 
-def _load_live_schalter() -> dict[str, Any]:
-    raw = _load_json_file_safe(_resolve_live_schalter_path())
+def _resolve_gehirn_eingang_dir() -> Optional[Path]:
+    candidates: list[Path] = []
+    env_p = os.getenv("GEHIRN_EINGANG_DIR", "").strip()
+    if env_p:
+        candidates.append(Path(env_p))
+    candidates.append(Path("C:/Users/User/Claude/state/safak-gehirn-sync/eingang"))
+    candidates.append(Path("C:/Users/User/Projects/system/eingang"))
+    for p in candidates:
+        if p.is_dir():
+            return p
+    return None
+
+
+def _gehirn_github_config() -> tuple[str, str, str]:
+    token = (
+        os.getenv("GEHIRN_GITHUB_TOKEN", "").strip()
+        or os.getenv("GITHUB_TOKEN", "").strip()
+    )
+    repo = os.getenv("GEHIRN_GITHUB_REPO", GEHIRN_GITHUB_DEFAULT_REPO).strip() or GEHIRN_GITHUB_DEFAULT_REPO
+    branch = os.getenv("GEHIRN_GITHUB_BRANCH", GEHIRN_GITHUB_DEFAULT_BRANCH).strip() or GEHIRN_GITHUB_DEFAULT_BRANCH
+    return token, repo, branch
+
+
+def _gehirn_github_headers(token: str) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "quickly-cockpit/1.0",
+    }
+
+
+def _decode_github_file_content(payload: dict[str, Any]) -> Optional[str]:
+    if not isinstance(payload, dict):
+        return None
+    raw_content = payload.get("content")
+    if isinstance(raw_content, str) and raw_content:
+        encoding = str(payload.get("encoding") or "base64").lower()
+        if encoding == "base64":
+            try:
+                return base64.b64decode(raw_content).decode("utf-8-sig")
+            except Exception as exc:
+                log.warning("Could not base64-decode GitHub file %s: %s", payload.get("path"), exc)
+                return None
+        return raw_content
+    return None
+
+
+def _classify_signal_typ(
+    *,
+    explicit_typ: str,
+    filename: str,
+    absender: str,
+    titel: str,
+) -> str:
+    typ_up = (explicit_typ or "").strip().upper()
+    if typ_up in ("HEARTBEAT", "HERMES", "CODEX", "CLAUDE", "ANTIGRAVITY", "SAFAK", "BLOCKER", "AUDIT", "MILESTONE", "RELEASE", "DECISION"):
+        return typ_up
+    hay = f"{filename} {absender} {titel} {explicit_typ}".lower()
+    if "heartbeat" in hay:
+        return "HEARTBEAT"
+    if "codex" in hay:
+        return "CODEX"
+    if "hermes" in hay or "chief-bot" in hay or "direktor" in hay:
+        return "HERMES"
+    if "claude" in hay:
+        return "CLAUDE"
+    if "antigravity" in hay:
+        return "ANTIGRAVITY"
+    if "safak" in hay:
+        return "SAFAK"
+    return typ_up or "SIGNAL"
+
+
+def _extract_signal_auszug(body_lines: list[str], max_len: int = 220) -> str:
+    chunks: list[str] = []
+    for raw_line in body_lines:
+        line = raw_line.strip()
+        if not line:
+            if chunks:
+                break
+            continue
+        if line.startswith("#") or line.startswith("---"):
+            continue
+        # Skip leading metadata bullets like "- **Bot:** `chief-bot`"
+        if re.match(
+            r"^(?:-\s*)?\*\*(?:Bot|Absender|Author|Autor|Quelle|Sender|Zeit(?:\s*\(UTC\))?|Datum|Date|Job-ID|Status|Typ|Type|Projekt(?:_id)?):\*\*",
+            line,
+            re.IGNORECASE,
+        ):
+            continue
+        cleaned = re.sub(r"`([^`]+)`", r"\1", line)
+        cleaned = re.sub(r"\*\*([^*]+)\*\*", r"\1", cleaned)
+        cleaned = re.sub(r"^\s*[-*]\s+", "", cleaned).strip()
+        if cleaned:
+            chunks.append(cleaned)
+        if sum(len(c) for c in chunks) >= max_len:
+            break
+    summary = " ".join(chunks).strip()
+    if len(summary) > max_len:
+        summary = summary[: max_len - 1].rstrip() + "…"
+    return summary
+
+
+def parse_eingang_signal(
+    filename: str,
+    raw_content: str,
+    *,
+    html_url: Optional[str] = None,
+) -> dict[str, Any]:
+    """Parse an `eingang/*.md` signal file into a structured Signal-Inbox item."""
+    content = str(raw_content or "").lstrip("\ufeff")
+    lines = content.splitlines()
+
+    fm: dict[str, str] = {}
+    body_start = 0
+    if lines and lines[0].strip() == "---":
+        for idx in range(1, len(lines)):
+            if lines[idx].strip() == "---":
+                body_start = idx + 1
+                break
+            m = re.match(r"^([A-Za-z0-9_-]+)\s*:\s*(.+)$", lines[idx])
+            if m:
+                val = m.group(2).strip().strip('"').strip("'")
+                fm[m.group(1).lower()] = val
+
+    body_lines = lines[body_start:]
+    body_text = "\n".join(body_lines)
+
+    h1_line = next((ln.strip() for ln in body_lines if re.match(r"^#\s+\S", ln.strip())), "")
+    titel = (
+        fm.get("titel")
+        or fm.get("title")
+        or (re.sub(r"^#+\s+", "", h1_line).strip() if h1_line else re.sub(r"\.md$", "", filename, flags=re.IGNORECASE))
+    )
+
+    zeit_match = re.search(
+        r"^\s*(?:-\s*)?\*\*(?:Zeit(?:\s*\(UTC\))?|Datum|Date):\*\*\s*`?([0-9]{4}-[0-9]{2}-[0-9]{2}[^\s`]*)`?",
+        body_text,
+        re.IGNORECASE | re.MULTILINE,
+    )
+    file_date_match = re.search(r"(\d{4}-\d{2}-\d{2})", filename)
+    zeit_raw = (
+        fm.get("zeit")
+        or (zeit_match.group(1) if zeit_match else "")
+        or fm.get("datum")
+        or fm.get("date")
+        or (file_date_match.group(1) if file_date_match else "")
+    )
+    datum = (
+        (fm.get("datum") or "")[:10]
+        or (fm.get("date") or "")[:10]
+        or (zeit_raw[:10] if len(zeit_raw) >= 10 else "")
+        or (file_date_match.group(1) if file_date_match else "")
+    )
+
+    sender_match = re.search(
+        r"^\s*(?:-\s*)?\*\*(?:Bot|Absender|Author|Autor|Quelle|Sender):\*\*\s*`?([^`\r\n]+?)`?\s*$",
+        body_text,
+        re.IGNORECASE | re.MULTILINE,
+    )
+    prefix_match = re.match(
+        r"^(?:\d{4}-\d{2}-\d{2}-)?(hermes|heartbeat|codex(?:-cloud)?|claude|antigravity|safak)-",
+        filename,
+        re.IGNORECASE,
+    )
+    absender = (
+        fm.get("absender")
+        or fm.get("author")
+        or fm.get("bot")
+        or (sender_match.group(1).strip() if sender_match else "")
+        or (prefix_match.group(1).lower() if prefix_match else "")
+        or "unbekannt"
+    )
+
+    explicit_status = re.search(
+        r"^\s*(?:-\s*)?\*\*Status:\*\*\s*`?([A-Za-z0-9_-]+)`?",
+        body_text,
+        re.IGNORECASE | re.MULTILINE,
+    ) or re.search(r"\bStatus:\s*`([A-Za-z0-9_-]+)`", body_text, re.IGNORECASE)
+    status = (
+        fm.get("status")
+        or (explicit_status.group(1).lower() if explicit_status else "")
+        or ""
+    )
+    if not status:
+        if re.search(r"\b(?:blockiert|blocked|blocker)\b", titel, re.IGNORECASE):
+            status = "blocked"
+        elif re.search(r"\b(?:done|erledigt|abgeschlossen)\b", titel, re.IGNORECASE):
+            status = "done"
+        elif re.search(r"\bdelegiert\b", titel, re.IGNORECASE):
+            status = "delegiert"
+        else:
+            status = "offen"
+
+    projekt_match = re.search(
+        r"^\s*(?:-\s*)?\*\*Projekt(?:_id)?:\*\*\s*`?([A-Za-z0-9_-]+)`?",
+        body_text,
+        re.IGNORECASE | re.MULTILINE,
+    )
+    projekt_id = (
+        fm.get("projekt_id")
+        or fm.get("project_id")
+        or fm.get("project")
+        or (projekt_match.group(1).strip() if projekt_match else "")
+        or None
+    )
+
+    quelle_match = re.search(
+        r"^\s*(?:-\s*)?\*\*Quelle:\*\*\s*`?([^`\r\n]+?)`?\s*$",
+        body_text,
+        re.IGNORECASE | re.MULTILINE,
+    )
+    quelle = fm.get("quelle") or (quelle_match.group(1).strip() if quelle_match else "")
+
+    typ = _classify_signal_typ(
+        explicit_typ=fm.get("typ") or fm.get("type") or "",
+        filename=filename,
+        absender=absender,
+        titel=titel,
+    )
+
+    return {
+        "id": filename,
+        "datei": filename,
+        "titel": titel,
+        "datum": datum,
+        "zeit": zeit_raw or datum,
+        "absender": absender,
+        "typ": typ,
+        "status": status.lower(),
+        "projekt_id": projekt_id,
+        "quelle": quelle,
+        "auszug": _extract_signal_auszug(body_lines),
+        "inhalt": content.strip(),
+        "html_url": html_url,
+    }
+
+
+def _load_local_eingang_signals() -> list[dict[str, Any]]:
+    eingang_dir = _resolve_gehirn_eingang_dir()
+    if eingang_dir is None:
+        return []
+    signals: list[dict[str, Any]] = []
+    try:
+        files = sorted(
+            (
+                p
+                for p in eingang_dir.iterdir()
+                if p.is_file()
+                and p.name.lower().endswith(".md")
+                and p.name.lower() != "liesmich.md"
+            ),
+            key=lambda p: p.name,
+            reverse=True,
+        )[:_GEHIRN_EINGANG_MAX_FILES]
+        for path in files:
+            try:
+                raw = path.read_text(encoding="utf-8-sig")
+                signals.append(parse_eingang_signal(path.name, raw))
+            except Exception as exc:
+                log.warning("Could not read local eingang file %s: %s", path, exc)
+    except Exception as exc:
+        log.warning("Could not list local eingang dir %s: %s", eingang_dir, exc)
+    signals.sort(key=lambda s: (s.get("zeit") or s.get("datum") or "", s.get("datei") or ""), reverse=True)
+    return signals
+
+
+async def _fetch_gehirn_github_snapshot() -> Optional[dict[str, Any]]:
+    """Fetch `gehirn-index.json`, `LIVE-SCHALTER.json`, and `eingang/*.md` from GitHub.
+
+    Cached in memory for 5 minutes (`GEHIRN_GITHUB_TTL_SECONDS`).
+    Fail-safe: returns None if no token is configured or if GitHub is unreachable.
+    """
+    token, repo, branch = _gehirn_github_config()
+    if not token:
+        return None
+
+    cache_key = f"gehirn:github_snapshot:{repo}:{branch}"
+    hit, cached = _cache_get(cache_key, ttl=GEHIRN_GITHUB_TTL_SECONDS)
+    if hit:
+        return cached
+
+    headers = _gehirn_github_headers(token)
+    base_url = f"https://api.github.com/repos/{repo}/contents"
+
+    async def _get_json(client: httpx.AsyncClient, rel_path: str) -> Any:
+        resp = await client.get(
+            f"{base_url}/{rel_path}",
+            params={"ref": branch},
+            headers=headers,
+        )
+        if resp.status_code == 404:
+            return None
+        resp.raise_for_status()
+        return resp.json()
+
+    gehirn_index: Optional[dict[str, Any]] = None
+    live_schalter: Optional[dict[str, Any]] = None
+    eingang_signals: Optional[list[dict[str, Any]]] = None
+
+    try:
+        async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SECONDS) as client:
+            idx_res, ls_res, dir_res = await asyncio.gather(
+                _get_json(client, "gehirn-index.json"),
+                _get_json(client, "LIVE-SCHALTER.json"),
+                _get_json(client, "eingang"),
+                return_exceptions=True,
+            )
+
+            if isinstance(idx_res, dict):
+                decoded = _decode_github_file_content(idx_res)
+                if decoded:
+                    parsed = json.loads(decoded)
+                    if isinstance(parsed, dict):
+                        gehirn_index = parsed
+            elif isinstance(idx_res, BaseException):
+                log.warning("GitHub fetch gehirn-index.json failed: %s", idx_res)
+
+            if isinstance(ls_res, dict):
+                decoded = _decode_github_file_content(ls_res)
+                if decoded:
+                    parsed = json.loads(decoded)
+                    if isinstance(parsed, dict):
+                        live_schalter = parsed
+            elif isinstance(ls_res, BaseException):
+                log.warning("GitHub fetch LIVE-SCHALTER.json failed: %s", ls_res)
+
+            if isinstance(dir_res, list):
+                md_entries = [
+                    item
+                    for item in dir_res
+                    if isinstance(item, dict)
+                    and item.get("type") == "file"
+                    and str(item.get("name") or "").lower().endswith(".md")
+                    and str(item.get("name") or "").lower() != "liesmich.md"
+                ]
+                md_entries.sort(key=lambda it: str(it.get("name") or ""), reverse=True)
+                md_entries = md_entries[:_GEHIRN_EINGANG_MAX_FILES]
+
+                sem = asyncio.Semaphore(6)
+
+                async def _fetch_signal_entry(entry: dict[str, Any]) -> Optional[dict[str, Any]]:
+                    rel_path = str(entry.get("path") or f"eingang/{entry.get('name')}")
+                    async with sem:
+                        try:
+                            file_payload = await _get_json(client, rel_path)
+                            if not isinstance(file_payload, dict):
+                                return None
+                            decoded_md = _decode_github_file_content(file_payload)
+                            if decoded_md is None:
+                                return None
+                            return parse_eingang_signal(
+                                str(entry.get("name") or Path(rel_path).name),
+                                decoded_md,
+                                html_url=entry.get("html_url") or file_payload.get("html_url"),
+                            )
+                        except Exception as exc:
+                            log.warning("GitHub fetch %s failed: %s", rel_path, exc)
+                            return None
+
+                fetched_list = await asyncio.gather(*(_fetch_signal_entry(e) for e in md_entries))
+                eingang_signals = [item for item in fetched_list if item is not None]
+                eingang_signals.sort(
+                    key=lambda s: (s.get("zeit") or s.get("datum") or "", s.get("datei") or ""),
+                    reverse=True,
+                )
+            elif isinstance(dir_res, BaseException):
+                log.warning("GitHub fetch eingang/ failed: %s", dir_res)
+    except Exception as exc:
+        log.warning("GitHub live pull for safak-gehirn failed; falling back to local seed: %s", exc)
+        return None
+
+    if gehirn_index is None and live_schalter is None and eingang_signals is None:
+        return None
+
+    snapshot = {
+        "repo": repo,
+        "branch": branch,
+        "fetched_at": _now_iso(),
+        "gehirn_index": gehirn_index,
+        "live_schalter": live_schalter,
+        "eingang": eingang_signals,
+    }
+    _cache_set(cache_key, snapshot)
+    return snapshot
+
+
+def _normalize_live_schalter(raw: Optional[dict[str, Any]]) -> dict[str, Any]:
     if not raw:
         return {
             "bau_stopp": True,
@@ -3937,6 +4344,11 @@ def _load_live_schalter() -> dict[str, Any]:
         "grokbot": raw.get("grokbot") if isinstance(raw.get("grokbot"), dict) else {},
         "updated_at": raw.get("updated_at"),
     }
+
+
+def _load_live_schalter(github_raw: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    raw = github_raw if isinstance(github_raw, dict) else _load_json_file_safe(_resolve_live_schalter_path())
+    return _normalize_live_schalter(raw)
 
 
 def _normalize_gehirn_project(raw: dict[str, Any]) -> dict[str, Any]:
@@ -3964,7 +4376,7 @@ def _normalize_gehirn_project(raw: dict[str, Any]) -> dict[str, Any]:
                 "titel": str(t.get("titel") or ""),
                 "zusammenfassung": str(t.get("zusammenfassung") or ""),
                 "quelle": str(t.get("quelle") or ""),
-                "author_modell": str(t.get("author_modell") or "system"),
+                "author_modell": str(t.get("author_modell") or t.get("author") or "system"),
             }
         )
     norm_timeline.sort(key=lambda x: (x["datum"], x.get("id") or 0), reverse=True)
@@ -3975,6 +4387,7 @@ def _normalize_gehirn_project(raw: dict[str, Any]) -> dict[str, Any]:
         "kategorie": str(raw.get("kategorie") or "Allgemein"),
         "status": str(raw.get("status") or "AKTIV").upper(),
         "kurzstand": str(raw.get("kurzstand") or ""),
+        "naechster_schritt": str(raw.get("naechster_schritt") or "").strip(),
         "owner_modell": str(raw.get("owner_modell") or ""),
         "daten_anker": anchors,
         "timeline": norm_timeline,
@@ -4007,11 +4420,14 @@ def _merge_gehirn_timelines(*sources: list[dict[str, Any]]) -> list[dict[str, An
 
 async def _load_all_gehirn_projects(
     db: Optional[AsyncSession],
+    *,
+    github_index: Optional[dict[str, Any]] = None,
 ) -> tuple[list[dict[str, Any]], str]:
     """Load projects by ALWAYS merging Postgres `cockpit.gehirn_*` onto `gehirn-index.json` (Q-03).
 
-    Guarantees that adding a single row to Postgres NEVER hides the remaining 30 JSON projects
-    or discards existing historical JSON timeline entries.
+    Prefers live GitHub `gehirn-index.json` when available, with automatic fail-safe fallback
+    to the local seed file. Guarantees that adding a single row to Postgres NEVER hides the
+    remaining JSON projects or discards existing historical JSON timeline entries.
     """
     pg_projects = await _query_cockpit_table(
         db,
@@ -4036,7 +4452,8 @@ async def _load_all_gehirn_projects(
             pid = str(row.get("projekt_id") or "")
             tl_by_pid.setdefault(pid, []).append(row)
 
-    seed = _load_json_file_safe(_resolve_gehirn_seed_path())
+    used_github = isinstance(github_index, dict) and isinstance(github_index.get("projekte"), list)
+    seed = github_index if used_github else _load_json_file_safe(_resolve_gehirn_seed_path())
     seed_list = [item for item in ((seed or {}).get("projekte") or []) if isinstance(item, dict)]
     by_id: dict[str, dict[str, Any]] = {}
     seed_ids: set[str] = set()
@@ -4060,6 +4477,9 @@ async def _load_all_gehirn_projects(
             # Keep seed daten_anker if Postgres row has empty list
             if not merged_row.get("daten_anker") and base.get("daten_anker"):
                 merged_row["daten_anker"] = base["daten_anker"]
+            # Keep naechster_schritt from seed/GitHub when Postgres row does not carry it
+            if not merged_row.get("naechster_schritt") and base.get("naechster_schritt"):
+                merged_row["naechster_schritt"] = base["naechster_schritt"]
             # Preserve seed timeline so merging adds Postgres entries on top
             if base.get("timeline"):
                 merged_row["timeline"] = base["timeline"]
@@ -4075,7 +4495,9 @@ async def _load_all_gehirn_projects(
         projects.append(_normalize_gehirn_project({**item, "timeline": combined_tl}))
 
     projects.sort(key=lambda p: p["nr"])
-    if pg_ids and seed_ids and seed_ids.issubset(pg_ids):
+    if used_github:
+        source = "github_merged" if pg_ids else "github_live"
+    elif pg_ids and seed_ids and seed_ids.issubset(pg_ids):
         source = "postgres"
     elif pg_ids:
         source = "postgres_merged"
@@ -4091,7 +4513,7 @@ async def get_gehirn_cockpit(
     typ: str = "all",
     q: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Return 1-Gehirn-System project index, Live-Schalter banner, facets & filtered results."""
+    """Return 1-Gehirn-System project index, Live-Schalter banner, Signal-Inbox, facets & filtered results."""
     st_f = (status or "all").strip().upper()
     if st_f == "ALL":
         st_f = "all"
@@ -4104,8 +4526,17 @@ async def get_gehirn_cockpit(
     if hit:
         return cached
 
-    all_projects, source = await _load_all_gehirn_projects(db)
-    live_schalter = _load_live_schalter()
+    token, gh_repo, gh_branch = _gehirn_github_config()
+    gh_snapshot = await _fetch_gehirn_github_snapshot()
+    all_projects, source = await _load_all_gehirn_projects(
+        db,
+        github_index=(gh_snapshot or {}).get("gehirn_index"),
+    )
+    live_schalter = _load_live_schalter((gh_snapshot or {}).get("live_schalter"))
+    if gh_snapshot is not None and isinstance(gh_snapshot.get("eingang"), list):
+        eingang_signals = list(gh_snapshot["eingang"])
+    else:
+        eingang_signals = _load_local_eingang_signals()
 
     # Global facets (always across all projects so UI filter badges show totals)
     by_status: dict[str, int] = {s: 0 for s in GEHIRN_VALID_STATUSES}
@@ -4141,6 +4572,7 @@ async def get_gehirn_cockpit(
                 p["name"],
                 p["kategorie"],
                 p["kurzstand"],
+                p.get("naechster_schritt") or "",
                 p["owner_modell"],
             ]
             for a in p["daten_anker"]:
@@ -4153,10 +4585,23 @@ async def get_gehirn_cockpit(
                 continue
         filtered.append(p)
 
+    eingang_offen = sum(
+        1
+        for s in eingang_signals
+        if str(s.get("status") or "offen").lower() not in ("done", "erledigt", "archived")
+    )
+
     result = {
         "area": "gehirn",
         "updated_at": _now_iso(),
         "source": source,
+        "github_sync": {
+            "enabled": bool(token),
+            "live": gh_snapshot is not None,
+            "repo": gh_repo,
+            "branch": gh_branch,
+            "fetched_at": (gh_snapshot or {}).get("fetched_at"),
+        },
         "prinzip": "Zeiger + Zeitstrahl statt Kopien",
         "live_schalter": live_schalter,
         "counts": {
@@ -4164,6 +4609,8 @@ async def get_gehirn_cockpit(
             "filtered": len(filtered),
             "anchors_total": anchors_total,
             "timeline_total": timeline_total,
+            "eingang_total": len(eingang_signals),
+            "eingang_offen": eingang_offen,
             "by_status": by_status,
             "by_typ": by_typ,
         },
@@ -4173,6 +4620,7 @@ async def get_gehirn_cockpit(
             "kategorien": sorted(kategorien_set),
         },
         "projekte": filtered,
+        "eingang": eingang_signals,
     }
     _cache_set(cache_key, result)
     return result
