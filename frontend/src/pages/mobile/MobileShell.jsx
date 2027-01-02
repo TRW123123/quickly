@@ -1,6 +1,7 @@
 import { Suspense, createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { api } from '../../api';
+import { useCockpitView } from './cockpitView';
 import {
   MOBILE_CACHE_KEYS,
   fetchCached,
@@ -9,7 +10,7 @@ import {
   subscribeCache,
 } from './mobileCache';
 
-const MobileHubContext = createContext({
+export const MobileHubContext = createContext({
   overview: null,
   loading: false,
   error: '',
@@ -165,12 +166,14 @@ export function IconRefresh({ spinning }) {
 
 /** Shared sticky top header for mobile tabs with frosted glass, hairline border, refresh and settings. */
 export function MobileHeader({ title, subtitle, onRefresh, refreshing = false, wide = false, children }) {
+  const { desktop } = useCockpitView();
+  const widthCls = desktop ? 'max-w-[1600px]' : wide ? 'max-w-6xl' : 'max-w-xl';
   return (
     <header
       className="mobile-glass-header sticky top-0 z-20"
-      style={{ paddingTop: 'max(0.5rem, env(safe-area-inset-top))' }}
+      style={desktop ? undefined : { paddingTop: 'max(0.5rem, env(safe-area-inset-top))' }}
     >
-      <div className={`mx-auto flex ${wide ? 'max-w-6xl' : 'max-w-xl'} items-center justify-between gap-2 px-4 py-2.5`}>
+      <div className={`mx-auto flex ${widthCls} items-center justify-between gap-2 px-4 ${desktop ? 'lg:px-8' : ''} py-2.5`}>
         <div className="min-w-0">
           <h1 className="truncate text-[21px] font-semibold leading-tight tracking-[-0.02em] text-slate-950">
             {title}
@@ -186,18 +189,20 @@ export function MobileHeader({ title, subtitle, onRefresh, refreshing = false, w
               onClick={onRefresh}
               disabled={refreshing}
               aria-label="Aktualisieren"
-              className="flex h-11 w-11 items-center justify-center rounded-full text-slate-600 transition-colors active:bg-slate-900/[0.06] disabled:opacity-45"
+              className="flex h-11 w-11 items-center justify-center rounded-full text-slate-600 transition-colors hover:bg-slate-900/[0.05] active:bg-slate-900/[0.06] disabled:opacity-45"
             >
               <IconRefresh spinning={refreshing} />
             </button>
           )}
-          <Link
-            to="/m/settings"
-            aria-label="Einstellungen"
-            className="flex h-11 w-11 items-center justify-center rounded-full text-slate-600 transition-colors active:bg-slate-900/[0.06]"
-          >
-            <IconSettings />
-          </Link>
+          {!desktop && (
+            <Link
+              to="/m/settings"
+              aria-label="Einstellungen"
+              className="flex h-11 w-11 items-center justify-center rounded-full text-slate-600 transition-colors active:bg-slate-900/[0.06]"
+            >
+              <IconSettings />
+            </Link>
+          )}
         </div>
       </div>
       {children}
@@ -240,9 +245,8 @@ function NavTabItem({ active, icon, label, badgeCount = 0, badgeTone = 'indigo' 
   );
 }
 
-/** 4-Tab Mobile Command Center Shell with Frosted-Glass Safe-Area Bottom Navigation. */
-export default function MobileShell() {
-  const location = useLocation();
+/** Shared overview state (cache + 60s polling) for the phone shell and the desktop cockpit shell. */
+export function useHubOverviewState() {
   const [overview, setOverview] = useState(() => getCached(MOBILE_CACHE_KEYS.overview) ?? null);
   const [loading, setLoading] = useState(() => getCached(MOBILE_CACHE_KEYS.overview) === undefined);
   const [error, setError] = useState('');
@@ -291,6 +295,13 @@ export default function MobileShell() {
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [refreshOverview]);
+  return { overview, loading, error, refreshOverview };
+}
+
+/** 4-Tab Mobile Command Center Shell with Frosted-Glass Safe-Area Bottom Navigation. */
+export default function MobileShell() {
+  const location = useLocation();
+  const { overview, loading, error, refreshOverview } = useHubOverviewState();
 
   const unansweredCount = overview?.quickly?.unanswered_count || 0;
   const overdueCount = overview?.crm?.available ? (overview?.crm?.overdue_count || 0) : 0;

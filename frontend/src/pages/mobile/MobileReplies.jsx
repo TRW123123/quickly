@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, Outlet, useParams } from 'react-router-dom';
 import { api } from '../../api';
 import { MobileHeader, useMobileHub } from './MobileShell';
+import { useCockpitView, useShellPath } from './cockpitView';
 import { MOBILE_CACHE_KEYS, fetchCached, getCached, isFresh } from './mobileCache';
 
 const FILTERS = [
@@ -68,6 +69,9 @@ function getClassificationMeta(classification, isPositive, status) {
 
 export default function MobileReplies() {
   const { refreshOverview } = useMobileHub();
+  const { desktop } = useCockpitView();
+  const shellPath = useShellPath();
+  const { id: activeId } = useParams();
   const [filter, setFilter] = useState('unanswered');
   const [includeAuto, setIncludeAuto] = useState(false);
   const cacheKey = MOBILE_CACHE_KEYS.replies(filter, includeAuto);
@@ -133,7 +137,7 @@ export default function MobileReplies() {
     refreshOverview({ force: true });
   };
 
-  return (
+  const listPane = (
     <div className="pb-8">
       <MobileHeader title="Antworten" onRefresh={handleRefresh} refreshing={loading}>
         <div className="mx-auto flex max-w-xl items-center justify-between gap-2 px-4 pb-3">
@@ -232,8 +236,10 @@ export default function MobileReplies() {
               return (
                 <li key={it.id}>
                   <Link
-                    to={`/m/replies/${it.id}`}
-                    className="block min-h-[78px] px-4 py-3.5 transition-colors active:bg-slate-50"
+                    to={shellPath(`/m/replies/${it.id}`)}
+                    className={`block min-h-[78px] px-4 py-3.5 transition-colors active:bg-slate-50 ${
+                      desktop ? 'hover:bg-slate-50' : ''
+                    } ${desktop && String(activeId) === String(it.id) ? 'bg-indigo-50/70' : ''}`}
                   >
                     {/* Top row: Unread dot + Sender + Timestamp */}
                     <div className="flex items-baseline justify-between gap-3">
@@ -292,6 +298,28 @@ export default function MobileReplies() {
           </ul>
         )}
       </div>
+    </div>
+  );
+
+  if (!desktop) return listPane;
+
+  // Desktop: list on the left, thread + composer on the right.
+  return (
+    <div className="flex min-h-0 flex-1">
+      <aside className="flex w-[400px] shrink-0 flex-col overflow-y-auto border-r border-slate-900/[0.07] xl:w-[460px]">
+        {listPane}
+      </aside>
+      <section className="min-w-0 flex-1 overflow-y-auto">
+        {activeId ? (
+          <div key={activeId}>
+            <Outlet />
+          </div>
+        ) : (
+          <div className="flex h-full items-center justify-center px-6 text-center text-[14px] text-slate-400">
+            Antwort links auswählen, um den Verlauf zu sehen und zu antworten.
+          </div>
+        )}
+      </section>
     </div>
   );
 }
