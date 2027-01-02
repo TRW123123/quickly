@@ -930,9 +930,8 @@ export default function Settings() {
         <section id="settings-footer" className="mb-10 scroll-mt-6">
           <h2 className="text-lg font-semibold mb-1 border-b border-gray-200 dark:border-gray-700 pb-2">Impressum / Pflicht-Fußzeile</h2>
           <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
-            Wird an jede Kampagnenmail angehängt, zusammen mit einem Abmeldelink (sofern die Vorlage
-            {' '}<code>{'{{unsubscribe_link}}'}</code> nicht schon enthält). Ohne Impressum werden keine
-            Kampagnenmails versendet.
+            Wird an jede Kampagnenmail angehängt. Abmeldelinks, List-Unsubscribe-Header und
+            Tracking sind global deaktiviert. Ohne Impressum werden keine Kampagnenmails versendet.
             {footer.max_per_inbox_per_day != null && (
               <> Versandgrenzen: höchstens {footer.max_per_inbox_per_day} Mails pro Postfach und Tag,
               mindestens {footer.min_wait_minutes_between} Minuten Abstand.</>

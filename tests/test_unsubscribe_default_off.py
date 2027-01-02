@@ -1,4 +1,4 @@
-"""New campaigns omit unsubscribe links and headers unless explicitly enabled (owner rule)."""
+"""Campaigns never carry unsubscribe links/headers (off by default and not enableable)."""
 import pytest
 from sqlalchemy import select
 
@@ -35,8 +35,9 @@ async def test_rest_mcp_and_model_default_to_no_unsubscribe(session):
         add_unsubscribe_header=True, add_one_click_unsubscribe=True,
     )
     opted = await create_campaign(explicit, db=session)
-    assert opted.add_unsubscribe_header is True
-    assert opted.add_one_click_unsubscribe is True
+    # hard block (2027-01-02): an explicit opt-in is forced back to False
+    assert opted.add_unsubscribe_header is False
+    assert opted.add_one_click_unsubscribe is False
 
 
 @pytest.mark.asyncio

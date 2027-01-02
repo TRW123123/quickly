@@ -328,5 +328,5 @@ async def test_one_click_unsubscribe_flag_comes_from_campaign(session, monkeypat
 
     await jobs_mod.send_slot_job(slot.id)
 
-    assert captured["list_unsubscribe_url"]
+    assert not captured["list_unsubscribe_url"]  # hard block (2027-01-02)
     assert captured["list_unsubscribe_one_click"] is False

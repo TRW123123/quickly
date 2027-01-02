@@ -40,6 +40,7 @@ from app.models import (
     SmtpMessage,
     CustomEmailOverride,
 )
+from app.outbound_guard import TRACKING_ALLOWED, UNSUBSCRIBE_ALLOWED
 from app.sender import send_email, render_body, get_lead_data, RenderContext, SendResult, SendFailure, build_quote_html, build_quote_plain, _plain_to_quoted_html, _strip_html_tags
 from app.email_html import normalize_email_html
 from app.webhooks import fire_webhook_event
@@ -1159,24 +1160,24 @@ async def run_send_job():
                     # no HTML part, therefore no open/click tracking.
                     is_html = False
                     if (
-                        getattr(campaign, 'track_opens', False)
-                        or getattr(campaign, 'track_clicks', False)
+                        TRACKING_ALLOWED
+                        or TRACKING_ALLOWED
                     ):
                         format_override = "plaintext_only_tracking_disabled"
                 elif getattr(campaign, 'send_all_as_text', False):
                     is_html = False
                     # Check if tracking would have wanted HTML
                     wants_tracking = (
-                        getattr(campaign, 'track_opens', False)
-                        or getattr(campaign, 'track_clicks', False)
+                        TRACKING_ALLOWED
+                        or TRACKING_ALLOWED
                     )
                     if wants_tracking:
                         format_override = "text_forced_tracking_disabled"
                 elif getattr(campaign, 'send_first_as_text', False) and slot.sequence_index == 0:
                     is_html = False
                     wants_tracking = (
-                        getattr(campaign, 'track_opens', False)
-                        or getattr(campaign, 'track_clicks', False)
+                        TRACKING_ALLOWED
+                        or TRACKING_ALLOWED
                     )
                     if wants_tracking:
                         format_override = "first_text_tracking_disabled"
@@ -1190,30 +1191,16 @@ async def run_send_job():
                     # Tracking override: if tracking is on and sequence is plain text,
                     # upgrade to HTML so the pixel/links can be injected
                     if not is_html and (
-                        getattr(campaign, 'track_opens', False)
-                        or getattr(campaign, 'track_clicks', False)
+                        TRACKING_ALLOWED
+                        or TRACKING_ALLOWED
                     ):
                         is_html = True
                         format_override = "tracking_upgraded_to_html"
 
                 # ── Unsubscribe token (fetch or create) ──────────────────────
-                unsub_token_res = await session.execute(
-                    select(LeadUnsubscribeToken).where(
-                        LeadUnsubscribeToken.lead_id == lead.id,
-                        LeadUnsubscribeToken.campaign_id == campaign.id,
-                    )
-                )
-                unsub_row = unsub_token_res.scalar_one_or_none()
-                if unsub_row is None:
-                    unsub_row = LeadUnsubscribeToken(
-                        lead_id=lead.id,
-                        campaign_id=campaign.id,
-                        token=secrets.token_urlsafe(32),
-                    )
-                    session.add(unsub_row)
-                    await session.flush()  # get the token persisted
-
-                unsub_url = f"{inbox_tracking_base}/u/{unsub_row.token}"
+                # Hard block (2027-01-02): no unsubscribe token/link is created or sent.
+                unsub_row = None
+                unsub_url = ""
 
                 # Build lead data dict with built-in unsubscribe_link variable
                 lead_data = get_lead_data(lead)
@@ -1227,7 +1214,7 @@ async def run_send_job():
                 elif plaintext_only() and looks_like_html(seq_body, seq_is_html):
                     body = html_to_plain(body)
                 # ── Content guard (fail-closed): links / images ──────────
-                _violation = content_violation(body, ignore_urls=[unsub_url])
+                _violation = content_violation(body, ignore_urls=[])
                 if _violation:
                     log.error(
                         "Send job: slot %s (campaign %s, lead %s) not sent, stays queued: %s",
@@ -1279,8 +1266,8 @@ async def run_send_job():
                 send_body = body
                 link_pairs: list = []
                 do_track = is_html and (
-                    getattr(campaign, 'track_opens', False)
-                    or getattr(campaign, 'track_clicks', False)
+                    TRACKING_ALLOWED
+                    or TRACKING_ALLOWED
                 )
                 if do_track:
                     from app.tracking import inject_tracking_html
@@ -1289,8 +1276,8 @@ async def run_send_job():
                         body,
                         email_log_entry.id,
                         inbox_tracking_base,
-                        track_opens=getattr(campaign, 'track_opens', False),
-                        track_clicks=getattr(campaign, 'track_clicks', False),
+                        track_opens=TRACKING_ALLOWED,
+                        track_clicks=TRACKING_ALLOWED,
                         open_token=email_log_entry.open_token,
                     )
                     for _token, _url in link_pairs:
@@ -1302,12 +1289,12 @@ async def run_send_job():
                             )
                         )
 
-                if getattr(inbox, "beacon_connected", False):
+                if TRACKING_ALLOWED and getattr(inbox, "beacon_connected", False):
                     from app.beacon_client import register_beacon_mappings
 
                     iid = inbox.id
                     b_items: list[dict] = [
-                        {"kind": "unsubscribe", "token": unsub_row.token, "inbox_id": iid}
+                        # no unsubscribe mapping any more (hard block)
                     ]
                     if do_track:
                         b_items.insert(0, {"kind": "open", "token": email_log_entry.open_token, "inbox_id": iid})
@@ -1342,7 +1329,7 @@ async def run_send_job():
                             )
 
                 # ── Mandatory imprint; unsubscribe link only if the campaign wants it ──
-                _campaign_unsub = bool(campaign.add_unsubscribe_header)
+                _campaign_unsub = UNSUBSCRIBE_ALLOWED
                 send_body = apply_footer_to_body(
                     send_body,
                     is_html=is_html,
@@ -1355,9 +1342,7 @@ async def run_send_job():
                 # List-Unsubscribe headers only when the campaign enables them;
                 # One-Click (-Post) additionally needs add_one_click_unsubscribe.
                 list_unsub_url = unsub_url if _campaign_unsub else None
-                list_unsub_one_click = bool(
-                    _campaign_unsub and campaign.add_one_click_unsubscribe
-                )
+                list_unsub_one_click = False
 
                 # ── phase 3: send ────────────────────────────────────────────
                 # Commit before the network call.  The pre-created EmailLog row
@@ -2100,15 +2085,15 @@ async def send_slot_job(slot_id: int) -> None:
         if plaintext_only():
             # Global plain-text-only mode: no HTML part, no tracking.
             is_html = False
-            if getattr(campaign, "track_opens", False) or getattr(campaign, "track_clicks", False):
+            if TRACKING_ALLOWED or TRACKING_ALLOWED:
                 format_override = "plaintext_only_tracking_disabled"
         elif getattr(campaign, "send_all_as_text", False):
             is_html = False
-            if getattr(campaign, "track_opens", False) or getattr(campaign, "track_clicks", False):
+            if TRACKING_ALLOWED or TRACKING_ALLOWED:
                 format_override = "text_forced_tracking_disabled"
         elif getattr(campaign, "send_first_as_text", False) and slot.sequence_index == 0:
             is_html = False
-            if getattr(campaign, "track_opens", False) or getattr(campaign, "track_clicks", False):
+            if TRACKING_ALLOWED or TRACKING_ALLOWED:
                 format_override = "first_text_tracking_disabled"
         else:
             if seq_is_html is not None:
@@ -2116,29 +2101,15 @@ async def send_slot_job(slot_id: int) -> None:
             else:
                 is_html = bool(re.search(r"<[a-zA-Z][^>]*>", seq_body or ""))
             if not is_html and (
-                getattr(campaign, "track_opens", False) or getattr(campaign, "track_clicks", False)
+                TRACKING_ALLOWED or TRACKING_ALLOWED
             ):
                 is_html = True
                 format_override = "tracking_upgraded_to_html"
 
         # ── Unsubscribe token ─────────────────────────────────────────────
-        unsub_token_res = await session.execute(
-            select(LeadUnsubscribeToken).where(
-                LeadUnsubscribeToken.lead_id == lead.id,
-                LeadUnsubscribeToken.campaign_id == campaign.id,
-            )
-        )
-        unsub_row = unsub_token_res.scalar_one_or_none()
-        if unsub_row is None:
-            unsub_row = LeadUnsubscribeToken(
-                lead_id=lead.id,
-                campaign_id=campaign.id,
-                token=secrets.token_urlsafe(32),
-            )
-            session.add(unsub_row)
-            await session.flush()
-
-        unsub_url = f"{inbox_tracking_base}/u/{unsub_row.token}"
+        # Hard block (2027-01-02): no unsubscribe token/link is created or sent.
+        unsub_row = None
+        unsub_url = ""
         lead_data = get_lead_data(lead)
         lead_data["unsubscribe_link"] = unsub_url
 
@@ -2150,7 +2121,7 @@ async def send_slot_job(slot_id: int) -> None:
         elif plaintext_only() and looks_like_html(seq_body, seq_is_html):
             body = html_to_plain(body)
         # ── Content guard (fail-closed): links / images ───────────────────
-        _violation = content_violation(body, ignore_urls=[unsub_url])
+        _violation = content_violation(body, ignore_urls=[])
         if _violation:
             log.error(
                 "send_slot_job: slot %d (campaign %s, lead %s) not sent, stays queued: %s",
@@ -2220,7 +2191,7 @@ async def send_slot_job(slot_id: int) -> None:
         send_body = body
         link_pairs: list = []
         do_track = is_html and (
-            getattr(campaign, "track_opens", False) or getattr(campaign, "track_clicks", False)
+            TRACKING_ALLOWED or TRACKING_ALLOWED
         )
         if do_track:
             from app.tracking import inject_tracking_html
@@ -2229,19 +2200,19 @@ async def send_slot_job(slot_id: int) -> None:
                 body,
                 email_log_entry.id,
                 inbox_tracking_base,
-                track_opens=getattr(campaign, "track_opens", False),
-                track_clicks=getattr(campaign, "track_clicks", False),
+                track_opens=TRACKING_ALLOWED,
+                track_clicks=TRACKING_ALLOWED,
                 open_token=email_log_entry.open_token,
             )
             for _token, _url in link_pairs:
                 session.add(_TrackedLink(email_log_id=email_log_entry.id, token=_token, original_url=_url))
 
-        if getattr(inbox, "beacon_connected", False):
+        if TRACKING_ALLOWED and getattr(inbox, "beacon_connected", False):
             from app.beacon_client import register_beacon_mappings
 
             iid = inbox.id
             b_items: list[dict] = [
-                {"kind": "unsubscribe", "token": unsub_row.token, "inbox_id": iid}
+                # no unsubscribe mapping any more (hard block)
             ]
             if do_track:
                 b_items.insert(0, {"kind": "open", "token": email_log_entry.open_token, "inbox_id": iid})
@@ -2274,7 +2245,7 @@ async def send_slot_job(slot_id: int) -> None:
                     send_body = send_body + build_quote_plain(_prev_plain, _from_name, _from_email, prev_sent_at)
 
         # ── Mandatory imprint; unsubscribe link only if the campaign wants it ──
-        _campaign_unsub = bool(campaign.add_unsubscribe_header)
+        _campaign_unsub = UNSUBSCRIBE_ALLOWED
         send_body = apply_footer_to_body(
             send_body,
             is_html=is_html,
@@ -2287,9 +2258,7 @@ async def send_slot_job(slot_id: int) -> None:
         # List-Unsubscribe headers only when the campaign enables them;
         # One-Click (-Post) additionally needs add_one_click_unsubscribe.
         list_unsub_url = unsub_url if _campaign_unsub else None
-        list_unsub_one_click = bool(
-            _campaign_unsub and campaign.add_one_click_unsubscribe
-        )
+        list_unsub_one_click = False
 
         # ── Send ──────────────────────────────────────────────────────────
         # Commit before the network call.  The pre-created EmailLog row and

@@ -112,12 +112,10 @@ const steps = [
     title: 'Tracking & Deliverability',
     subtitle: 'Monitor engagement safely',
     description:
-      'Track how recipients engage with your emails. Open and click tracking can be toggled ' +
-      'per campaign. Follow deliverability best practices to stay out of spam.',
+      'Open/click tracking and unsubscribe links are globally disabled to protect deliverability. ' +
+      'Follow deliverability best practices to stay out of spam.',
     highlights: [
-      'Optional open and click tracking per campaign',
-      'Custom tracking domains for better deliverability',
-      'Automatic unsubscribe links in every email',
+      'Open/click tracking and unsubscribe links: globally disabled',
       'Known IP filtering — exclude your own opens/clicks',
       'Deliverability Tips page with best practices',
     ],
