@@ -2045,10 +2045,10 @@ function SettingsTab({ campaign, inboxes, onSave, campaignId }) {
     sending_hours_start:   campaign.sending_hours_start || '09:00',
     sending_hours_end:     campaign.sending_hours_end   || '17:00',
     stop_on_reply:         campaign.stop_on_reply,
-    track_opens:           campaign.track_opens           ?? false,
-    track_clicks:          campaign.track_clicks          ?? false,
-    add_unsubscribe_header:campaign.add_unsubscribe_header ?? true,
-    add_one_click_unsubscribe: campaign.add_one_click_unsubscribe ?? true,
+    track_opens:           false, // globally disabled (backend hard block)
+    track_clicks:          false,
+    add_unsubscribe_header:false,
+    add_one_click_unsubscribe: false,
     send_first_as_text:    campaign.send_first_as_text    ?? false,
     send_all_as_text:      campaign.send_all_as_text      ?? false,
     match_lead_provider:   campaign.match_lead_provider   ?? true,
@@ -2122,10 +2122,6 @@ function SettingsTab({ campaign, inboxes, onSave, campaignId }) {
   const TOGGLE_OPTIONS = [
     { key: 'stop_on_reply',            label: 'Stop sequence on reply' },
     { key: 'paused',                   label: 'Pause this campaign' },
-    { key: 'track_opens',              label: 'Track email opens' },
-    { key: 'track_clicks',             label: 'Track link clicks' },
-    { key: 'add_unsubscribe_header',   label: 'Add List-Unsubscribe header (recommended)' },
-    { key: 'add_one_click_unsubscribe', label: 'Include one-click unsubscribe (List-Unsubscribe-Post)', disabled: !form.add_unsubscribe_header },
     { key: 'send_first_as_text',       label: 'Send first email as plain text', disabled: form.send_all_as_text },
     { key: 'send_all_as_text',         label: 'Send all emails as plain text' },
     { key: 'match_lead_provider',      label: 'Match lead provider — send from Google inboxes to Google leads, Office 365 to Office 365 (falls back to any inbox if none match)' },
@@ -2292,6 +2288,10 @@ function SettingsTab({ campaign, inboxes, onSave, campaignId }) {
           </div>
         </div>
 
+        <p className="text-xs text-gray-500">
+          Open/click tracking and unsubscribe links/headers are globally disabled and cannot be enabled.
+        </p>
+
         {(form.send_all_as_text||form.send_first_as_text) && (form.track_opens||form.track_clicks) && (
           <p className="text-xs text-red-600 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
             ⚠ Plain text mode will override tracking — open/click tracking requires HTML and will be disabled for affected emails.
@@ -2352,7 +2352,6 @@ function VariablesGuide() {
   const VARIABLES = [
     { v: '{{name}}', hint: 'Lead name' },
     { v: '{{email}}', hint: 'Lead email' },
-    { v: '{{unsubscribe_link}}', hint: 'One-click unsubscribe URL' },
     {
       v: '{{random: a | b}}',
       hint: 'One option is picked at random per email. Options can include variables, e.g. {{random: Hi {{name}} | Hey there}}',
@@ -2389,7 +2388,7 @@ function SequenceBodyEditor({ value, onChange, isHtml, onIsHtmlChange, previewTe
   const forcePlainAll   = campaign?.send_all_as_text;
   const forcePlainFirst = campaign?.send_first_as_text && isFirstSequence;
   const isOverridden    = forcePlainAll || forcePlainFirst;
-  const trackingEnabled = campaign?.track_opens || campaign?.track_clicks;
+  const trackingEnabled = false; // tracking is globally disabled
   // Tracking needs HTML: if sequence is plain text but tracking is on, it will be upgraded
   const trackingUpgrade = !isHtml && trackingEnabled && !isOverridden;
   const effectiveHtml   = (isHtml || trackingUpgrade) && !isOverridden;

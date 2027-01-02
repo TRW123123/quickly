@@ -244,30 +244,32 @@ async def test_send_html_step_goes_out_as_plain_text_without_tracking(session, s
     assert call["is_html"] is False
     assert "<p>" not in call["body"] and "/c/" not in call["body"]
     assert "Termin (https://cal.example/me)" in call["body"]
-    unsub = call["list_unsubscribe_url"]
-    assert call["body"].rstrip().endswith(unsub)  # plain-text footer with unsubscribe URL
-    assert call["list_unsubscribe_one_click"] is False  # campaign toggle off -> no -Post
+    # hard block (2027-01-02): flags on the campaign are ignored, no unsubscribe at all
+    assert not call["list_unsubscribe_url"]
+    assert "/u/" not in call["body"] and "Keine weiteren" not in call["body"]
+    assert call["list_unsubscribe_one_click"] is False
 
 
 # ── 4. RFC 8058 headers ─────────────────────────────────────────────────────
 
-def test_smtp_mime_carries_both_unsubscribe_headers():
+def test_smtp_mime_never_carries_unsubscribe_headers():
+    # hard block (2027-01-02): the parameters are ignored
     msg = _build_email_message(
         to_email="a@example.com", subject="S", body="Hi",
         from_email="me@example.com", list_unsubscribe_url=UNSUB,
     )
-    assert msg["List-Unsubscribe"] == f"<{UNSUB}>"
-    assert msg["List-Unsubscribe-Post"] == "List-Unsubscribe=One-Click"
+    assert msg["List-Unsubscribe"] is None
+    assert msg["List-Unsubscribe-Post"] is None
 
 
-def test_gmail_raw_mime_carries_both_unsubscribe_headers():
+def test_gmail_raw_mime_never_carries_unsubscribe_headers():
     raw = build_raw_mime(
         to_email="a@example.com", subject="S", body="<p>Hi</p>", is_html=True,
         from_email="me@example.com", list_unsubscribe_url=UNSUB,
     )
     parsed = email.message_from_bytes(base64.urlsafe_b64decode(raw), policy=email.policy.default)
-    assert parsed["List-Unsubscribe"] == f"<{UNSUB}>"
-    assert parsed["List-Unsubscribe-Post"] == "List-Unsubscribe=One-Click"
+    assert parsed["List-Unsubscribe"] is None
+    assert parsed["List-Unsubscribe-Post"] is None
     assert "text/html" not in [p.get_content_type() for p in parsed.walk()]
 
 

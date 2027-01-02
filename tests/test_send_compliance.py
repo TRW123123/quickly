@@ -98,7 +98,7 @@ async def _slot_count(session, inbox_id):
 # ── Footer ──────────────────────────────────────────────────────────────────
 
 @pytest.mark.asyncio
-async def test_text_mail_gets_imprint_and_unsubscribe_footer(session, sent):
+async def test_text_mail_gets_imprint_but_never_unsubscribe_even_if_flags_on(session, sent):
     inbox, campaign, lead, cl, slot = await _setup(
         session, campaign_kwargs={"add_unsubscribe_header": True, "add_one_click_unsubscribe": True}
     )
@@ -108,11 +108,11 @@ async def test_text_mail_gets_imprint_and_unsubscribe_footer(session, sent):
     call = sent[0]
     assert call["body"].startswith("Hallo Test Lead")
     assert "Teststr. 1, 12345 Teststadt" in call["body"]
-    unsub = call["list_unsubscribe_url"]
-    assert unsub and "/u/" in unsub
-    assert call["list_unsubscribe_one_click"] is True
-    assert "Keine weiteren E-Mails erhalten" in call["body"]
-    assert call["body"].rstrip().endswith(unsub)
+    # hard block (2027-01-02): flags are ignored
+    assert not call["list_unsubscribe_url"]
+    assert call["list_unsubscribe_one_click"] is False
+    assert "Keine weiteren E-Mails erhalten" not in call["body"]
+    assert "/u/" not in call["body"]
 
 
 @pytest.mark.asyncio
@@ -133,13 +133,13 @@ async def test_unsubscribe_disabled_gets_imprint_only(session, sent):
 
 
 @pytest.mark.asyncio
-async def test_one_click_off_keeps_header_without_post(session, sent):
+async def test_header_flag_on_still_yields_no_header(session, sent):
     _, _, _, _, slot = await _setup(
         session,
         campaign_kwargs={"add_unsubscribe_header": True, "add_one_click_unsubscribe": False},
     )
     await jobs_mod.send_slot_job(slot.id)
-    assert sent[0]["list_unsubscribe_url"]
+    assert not sent[0]["list_unsubscribe_url"]
     assert not sent[0]["list_unsubscribe_one_click"]
 
 
@@ -161,11 +161,11 @@ async def test_html_mail_with_own_unsubscribe_link_gets_only_imprint(session, se
 
     assert len(sent) == 1
     html = sent[0]["body"]
-    unsub = sent[0]["list_unsubscribe_url"]
     assert "quickly-footer" in html
     assert "Teststr. 1, 12345 Teststadt" in html
-    assert html.count(unsub) == 1  # no second unsubscribe link appended
-    assert "Abmelden" not in html
+    # hard block (2027-01-02): the placeholder renders empty, no link remains
+    assert "/u/" not in html and "Abmelden" not in html and "{{" not in html
+    assert not sent[0]["list_unsubscribe_url"]
 
 
 def test_html_footer_goes_before_body_close_and_text_part_carries_it():
@@ -177,7 +177,7 @@ def test_html_footer_goes_before_body_close_and_text_part_carries_it():
     )
     assert out.index("quickly-footer") < out.lower().rindex("</body>")
     plain = _strip_html_tags(out)
-    assert "A GmbH" in plain and "Weg 2" in plain and "Abmelden" in plain
+    assert "A GmbH" in plain and "Weg 2" in plain and "Abmelden" not in plain  # hard block
 
 
 @pytest.mark.asyncio

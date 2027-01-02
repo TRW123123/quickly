@@ -43,6 +43,12 @@ from app.models import GmailAccount, Office365Account, SmtpAccount
 from app.routers.gmail_oauth import refresh_access_token  # needed for token refresh when sending via gmail
 from app.routers.office365_oauth import refresh_access_token as refresh_office365_token
 
+from app.outbound_guard import (  # noqa: E402
+    is_unsubscribe_placeholder,
+    sanitize_outbound_body,
+    strip_unsubscribe_headers,
+)
+
 log = logging.getLogger("quickly.sender")
 
 
@@ -218,6 +224,9 @@ def _resolve_token(
     field_match = _FIELD_NAME_RE.match(raw)
     if field_match:
         key = field_match.group(1)
+        # Hard block (2027-01-02): unsubscribe placeholders always render empty.
+        if is_unsubscribe_placeholder(key):
+            return ""
         if key in lead_data:
             return str(lead_data[key])
     # Unknown token: still resolve nested placeholders inside it, so a known
@@ -476,6 +485,9 @@ def _build_email_message(
     """Build an EmailMessage using Python's stdlib email module (policy.SMTP)."""
     msg = EmailMessage(policy=email.policy.SMTP)
 
+    # Hard block (2027-01-02): last line of defence before MIME is built.
+    body = sanitize_outbound_body(body, is_html)
+
     # Global plain-text-only mode (QUICKLY_PLAINTEXT_ONLY, default on): never
     # emit a text/html part — convert any HTML body to readable plain text.
     from app.deliverability import html_to_plain, plaintext_only
@@ -518,14 +530,10 @@ def _build_email_message(
         msg["In-Reply-To"] = ref
         msg["References"] = references or ref
 
-    if list_unsubscribe_url:
-        msg["List-Unsubscribe"] = f"<{list_unsubscribe_url}>"
-        # RFC 8058 one-click unsubscribe.  Gmail/Yahoo require it for bulk
-        # senders, but some senders prefer to omit it because Gmail's tab
-        # classifier can treat one-click mail as Promotions.  Opt-out is
-        # per campaign (``add_one_click_unsubscribe``).
-        if list_unsubscribe_one_click:
-            msg["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
+    # Hard block (2027-01-02): never emit List-Unsubscribe / List-Unsubscribe-Post.
+    # The parameters stay in the signature so old callers do not break, but
+    # they are ignored.
+    strip_unsubscribe_headers(msg)
 
     return msg
 
@@ -602,6 +610,11 @@ def _send_via_gmail(
     the RFC‑822 Message‑ID header (the library requires a second API call to
     fetch the real value) and ``thread_id`` is the Gmail thread identifier.
     """
+    # Hard block (2027-01-02): no unsubscribe link / tracking / Quickly URL, ever.
+    body = sanitize_outbound_body(body, is_html)
+    list_unsubscribe_url = None
+    list_unsubscribe_one_click = False
+
     # prefer the token on the account if one is supplied
     if gmail_account:
         access_token = gmail_account.access_token or ""
@@ -854,6 +867,11 @@ def send_email(
     fake ``SendResult`` is returned so that the rest of the pipeline (DB
     logging, analytics, webhooks) proceeds normally.
     """
+    # Hard block (2027-01-02): no unsubscribe link / tracking / Quickly URL, ever.
+    body = sanitize_outbound_body(body, is_html)
+    list_unsubscribe_url = None
+    list_unsubscribe_one_click = False
+
     if not provider:
         provider = "gmail"
 
@@ -1066,6 +1084,11 @@ def _send_via_office365(
     supported way to set that body (Graph returns
     ``ErrorMimeContentInvalidBase64String``).
     """
+    # Hard block (2027-01-02): no unsubscribe link / tracking / Quickly URL, ever.
+    body = sanitize_outbound_body(body, is_html)
+    list_unsubscribe_url = None
+    list_unsubscribe_one_click = False
+
     if not office365_account:
         log.error("Office 365 send: no account provided for %s", from_email)
         return SendFailure(error_type="auth_failed", message="No Office 365 account")
@@ -1397,6 +1420,11 @@ def _send_via_smtp(
     thread key, so the unibox IMAP sync can group them without any
     provider-specific thread API.
     """
+    # Hard block (2027-01-02): no unsubscribe link / tracking / Quickly URL, ever.
+    body = sanitize_outbound_body(body, is_html)
+    list_unsubscribe_url = None
+    list_unsubscribe_one_click = False
+
     if not smtp_account:
         log.error("SMTP send: no account provided for %s", from_email)
         return SendFailure(error_type="auth_failed", message="No SMTP account")

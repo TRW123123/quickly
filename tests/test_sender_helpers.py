@@ -159,16 +159,11 @@ def _unsub_headers(list_unsubscribe_url="https://app.example.com/u/token", **kwa
     return msg.as_string()
 
 
-def test_one_click_unsubscribe_header_present_by_default():
-    text = _unsub_headers()
-    assert "List-Unsubscribe: <https://app.example.com/u/token>" in text
-    assert "List-Unsubscribe-Post: List-Unsubscribe=One-Click" in text
-
-
-def test_one_click_unsubscribe_header_can_be_disabled():
-    text = _unsub_headers(list_unsubscribe_one_click=False)
-    assert "List-Unsubscribe: <https://app.example.com/u/token>" in text
-    assert "List-Unsubscribe-Post" not in text
+def test_unsubscribe_headers_never_present_even_with_url():
+    # hard block (2027-01-02): List-Unsubscribe* is never emitted
+    for kwargs in ({}, {"list_unsubscribe_one_click": False}):
+        text = _unsub_headers(**kwargs)
+        assert "List-Unsubscribe" not in text
 
 
 def test_unsubscribe_headers_omitted_without_url():

@@ -113,6 +113,9 @@ def append_compliance_footer(
     the HTML by the sender, so it carries the footer too.
     """
     footer_text = (footer_text or "").strip()
+    # Hard block (2027-01-02): the unsubscribe line is never appended,
+    # whatever the caller or the campaign flags say.
+    include_unsubscribe = False
     if is_html:
         lines = "<br>".join(_html.escape(line) for line in footer_text.splitlines())
         parts = [
@@ -158,7 +161,7 @@ def apply_footer_to_body(
     only the imprint is appended, never the unsubscribe line.
     """
     probe = body if template_body is None else template_body
-    include_unsub = include_unsubscribe and not body_contains_unsubscribe(probe, unsub_url)
+    include_unsub = False  # hard block (2027-01-02), see outbound_guard
     return append_compliance_footer(
         body,
         is_html=is_html,

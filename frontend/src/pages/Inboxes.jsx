@@ -500,8 +500,8 @@ function InboxTrackingOptions({
         <div className="ml-6 min-w-0 max-w-full border-l-2 border-gray-200 pl-3 py-0.5">
           <CollapsibleInfo>
             <p>
-              Open, click, and unsubscribe links use your Quickly app URL{' '}
-              <span className="text-gray-500 font-mono break-all">({hostHint})</span>. No Beacon service and no extra DNS records are required.
+              Open/click tracking and unsubscribe links are globally disabled; outgoing mails contain no link to your Quickly app URL{' '}
+              <span className="text-gray-500 font-mono break-all">({hostHint})</span>.
             </p>
           </CollapsibleInfo>
         </div>

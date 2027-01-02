@@ -111,10 +111,11 @@ def _campaign_to_response(
         stop_on_reply=campaign.stop_on_reply,
         paused=campaign.paused if hasattr(campaign, 'paused') else False,
         priority=campaign.priority if hasattr(campaign, 'priority') else 0,
-        track_opens=bool(getattr(campaign, 'track_opens', False)),
-        track_clicks=bool(getattr(campaign, 'track_clicks', False)),
-        add_unsubscribe_header=bool(getattr(campaign, 'add_unsubscribe_header', True)),
-        add_one_click_unsubscribe=bool(getattr(campaign, 'add_one_click_unsubscribe', True)),
+        # Hard block (2027-01-02): reported as off whatever an old row says.
+        track_opens=False,
+        track_clicks=False,
+        add_unsubscribe_header=False,
+        add_one_click_unsubscribe=False,
         send_first_as_text=bool(getattr(campaign, 'send_first_as_text', False)),
         send_all_as_text=bool(getattr(campaign, 'send_all_as_text', False)),
         timezone=getattr(campaign, 'timezone', None),
@@ -309,10 +310,10 @@ async def create_campaign(data: CampaignCreate, db: AsyncSession = Depends(get_d
         stop_on_reply=data.stop_on_reply,
         paused=data.paused,
         priority=data.priority,
-        track_opens=data.track_opens,
-        track_clicks=data.track_clicks,
-        add_unsubscribe_header=data.add_unsubscribe_header,
-        add_one_click_unsubscribe=data.add_one_click_unsubscribe,
+        track_opens=False,
+        track_clicks=False,
+        add_unsubscribe_header=False,
+        add_one_click_unsubscribe=False,
         send_first_as_text=data.send_first_as_text,
         send_all_as_text=data.send_all_as_text,
         timezone=data.timezone,
@@ -574,14 +575,8 @@ async def update_campaign(
         # rebuild globally.
         needs_global_recalc = True
     # Tracking and delivery options (no queue recalculation needed)
-    if data.track_opens is not None:
-        campaign.track_opens = data.track_opens
-    if data.track_clicks is not None:
-        campaign.track_clicks = data.track_clicks
-    if data.add_unsubscribe_header is not None:
-        campaign.add_unsubscribe_header = data.add_unsubscribe_header
-    if data.add_one_click_unsubscribe is not None:
-        campaign.add_one_click_unsubscribe = data.add_one_click_unsubscribe
+    # track_opens / track_clicks / add_unsubscribe_header / add_one_click_unsubscribe:
+    # ignored on purpose (hard block 2027-01-02, see app/outbound_guard.py).
     if data.send_first_as_text is not None:
         campaign.send_first_as_text = data.send_first_as_text
     if data.send_all_as_text is not None:
@@ -655,10 +650,10 @@ async def duplicate_campaign(campaign_id: int, db: AsyncSession = Depends(get_db
         wait_minutes_between=original.wait_minutes_between,
         stop_on_reply=original.stop_on_reply,
         timezone=original.timezone,
-        track_opens=original.track_opens,
-        track_clicks=original.track_clicks,
-        add_unsubscribe_header=original.add_unsubscribe_header,
-        add_one_click_unsubscribe=original.add_one_click_unsubscribe,
+        track_opens=False,
+        track_clicks=False,
+        add_unsubscribe_header=False,
+        add_one_click_unsubscribe=False,
         send_first_as_text=original.send_first_as_text,
         send_all_as_text=original.send_all_as_text,
         match_lead_provider=original.match_lead_provider,
@@ -1829,25 +1824,9 @@ async def preview_email(
     if preview_is_html:
         rendered_body = normalize_email_html(rendered_body)
 
-    # For HTML sequences inject tracking with a placeholder log id so that
-    # tracking URLs look realistic (they won't resolve until a real send).
+    # Open/click tracking is permanently disabled (hard block 2027-01-02,
+    # see app/outbound_guard.py): the preview never shows tracking URLs.
     tracking_urls_note = None
-    if preview_is_html and (campaign.track_clicks or campaign.track_opens):
-        try:
-            from app.settings_manager import settings as app_settings
-            from app.tracking import inject_tracking_html
-            tracking_base = (app_settings.tracking_base_url or "").rstrip("/")
-            if tracking_base:
-                rendered_body, _pairs = inject_tracking_html(
-                    rendered_body,
-                    email_log_id=0,
-                    tracking_base=tracking_base,
-                    track_opens=campaign.track_opens,
-                    track_clicks=campaign.track_clicks,
-                )
-                tracking_urls_note = "Tracking URLs use placeholder log id=0 (preview only)"
-        except Exception:
-            pass  # non-fatal; show untracked version
 
     return {
         "subject": rendered_subject,

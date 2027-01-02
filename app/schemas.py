@@ -1,11 +1,23 @@
 """Pydantic schemas for API and validation."""
-from pydantic import AliasChoices, BaseModel, EmailStr, Field
+from pydantic import AliasChoices, BaseModel, EmailStr, Field, field_validator
 from typing import Literal, Optional, Dict, Any, List
 from datetime import datetime, time
 from app.models import WEBHOOK_EVENT_TYPES
 
 # Known inbox providers. "resend" is a legacy value still present on old rows
 # (gmail_oauth reverts disconnected Gmail inboxes to it), so it stays allowed.
+# Hard block (2027-01-02): open/click tracking and unsubscribe links/headers are
+# disabled globally.  Clients (UI, API, MCP, n8n) may still send these fields;
+# the value is accepted and forced to False so nothing can switch them on.
+BLOCKED_MAIL_FLAGS = (
+    "track_opens", "track_clicks", "add_unsubscribe_header", "add_one_click_unsubscribe",
+)
+
+
+def _force_flag_off(_cls, value):
+    return None if value is None else False
+
+
 INBOX_PROVIDERS = Literal["gmail", "office365", "smtp", "resend"]
 
 
@@ -337,6 +349,7 @@ class CampaignCreate(BaseModel):
     # asap = start sending each personalized email as soon as it's written
     custom_sequence_mode: str = "wait_for_all"
 
+    _force_blocked_flags_off = field_validator(*BLOCKED_MAIL_FLAGS, mode="before")(_force_flag_off)
 
 class CampaignUpdate(BaseModel):
     name: Optional[str] = None
@@ -357,6 +370,7 @@ class CampaignUpdate(BaseModel):
     match_lead_provider: Optional[bool] = None
     custom_sequence_mode: Optional[str] = None
 
+    _force_blocked_flags_off = field_validator(*BLOCKED_MAIL_FLAGS, mode="before")(_force_flag_off)
 
 class CampaignStats(BaseModel):
     """Aggregated metrics that help the frontend display progress/analytics.
@@ -408,8 +422,8 @@ class CampaignResponse(BaseModel):
     priority: int
     track_opens: bool = False
     track_clicks: bool = False
-    add_unsubscribe_header: bool = True
-    add_one_click_unsubscribe: bool = True
+    add_unsubscribe_header: bool = False
+    add_one_click_unsubscribe: bool = False
     send_first_as_text: bool = False
     send_all_as_text: bool = False
     timezone: Optional[str] = None
@@ -424,6 +438,7 @@ class CampaignResponse(BaseModel):
     class Config:
         from_attributes = True
 
+    _force_blocked_flags_off = field_validator(*BLOCKED_MAIL_FLAGS, mode="before")(_force_flag_off)
 
 class AddLeadToCampaign(BaseModel):
     lead_id: int

@@ -414,9 +414,8 @@ def test_sendmail_path_stays_base64_mime(monkeypatch):
     assert mail[0]["url"] == "https://graph.microsoft.com/v1.0/me/sendMail"
     decoded = base64.b64decode(mail[0]["data"])
     assert b"Campaign hello" in decoded
-    assert b"List-Unsubscribe" in decoded
-    assert b"https://example.com/unsub" in decoded
-    assert b"List-Unsubscribe-Post" in decoded
+    assert b"List-Unsubscribe" not in decoded  # hard block (2027-01-02)
+    assert b"https://example.com/unsub" not in decoded
     assert not decoded.startswith(b"eyJ")  # not a JSON body
     assert mail[0]["data"] != decoded
 
