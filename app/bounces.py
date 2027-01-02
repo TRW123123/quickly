@@ -17,6 +17,7 @@ Callers are the send job (rejections at send time) and the Unibox sync
 from __future__ import annotations
 
 import logging
+import os
 import re
 from datetime import datetime, timedelta
 from typing import Optional
@@ -80,6 +81,40 @@ def classify_bounce(text: str, default: str = "hard") -> str:
     return default
 
 
+_POLICY_RE = re.compile(
+    r"spamhaus|spamcop|barracuda|sorbs|blocklist|blacklist|block ?list|black ?list|listed (at|in|on)"
+    r"|blocked using|url (is )?(blocked|listed)|reputation|denied by policy|rejected (as|due to) spam"
+    r"|message (was )?(blocked|rejected).{0,40}(spam|policy)|classified as spam|poor reputation",
+    re.IGNORECASE,
+)
+_POLICY_CODE_RE = re.compile(r"(?<![\d.])5\.7\.\d{1,3}(?![\d.])")
+
+
+def split_policy_bounces() -> bool:
+    """``QUICKLY_SPLIT_POLICY_BOUNCES`` (default on): count 5.7.x policy blocks apart."""
+    return os.getenv("QUICKLY_SPLIT_POLICY_BOUNCES", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def classify_bounce_detail(text: str, default: str = "hard") -> str:
+    """Like :func:`classify_bounce` but returns ``policy`` for 5.7.x / blocklist rejections.
+
+    A policy block says the *sender, link or content* is rejected, not that the
+    mailbox is missing.  So it must neither blocklist the address forever nor
+    count as a hard bounce.  5.1.x / ``user unknown`` stay ``hard``.
+    """
+    kind = classify_bounce(text, default=default)
+    if kind != "hard" or not split_policy_bounces():
+        return kind
+    t = text or ""
+    m = _ENHANCED_RE.search(t)
+    if m:  # the first enhanced status code decides
+        code = t[m.start():m.end()]
+        return "policy" if _POLICY_CODE_RE.fullmatch(code) else "hard"
+    if _HARD_RE.search(t):
+        return "hard"
+    return "policy" if _POLICY_RE.search(t) else "hard"
+
+
 async def _is_duplicate(
     db: AsyncSession, addr: str, inbox_id, kind: str, source: str, reason: str, now: datetime
 ) -> bool:
@@ -127,7 +162,7 @@ async def record_bounce(
 
     addr = (email or "").strip().lower()
     out = {"kind": kind, "blocklisted": False, "soft_count": 0}
-    if kind not in ("hard", "soft") or not addr:
+    if kind not in ("hard", "soft", "policy") or not addr:
         return out
     now = now or time_provider.utcnow()
     reason = (reason or "")[:1000]
@@ -139,7 +174,9 @@ async def record_bounce(
         reason=reason or None, created_at=now,
     ))
     await db.flush()
-    if kind == "hard":
+    if kind == "policy":
+        pass  # sender/link/content rejection: keep the address, the inbox pause rule reacts
+    elif kind == "hard":
         out["blocklisted"] = await add_email(db, addr, f"hard bounce ({source}): {(reason or '')[:200]}")
     else:
         out["soft_count"] = await soft_bounce_count(db, addr)
@@ -161,7 +198,7 @@ async def record_send_rejection(
     """
     try:
         return await record_bounce(
-            db, email, classify_bounce(message, default="hard"),
+            db, email, classify_bounce_detail(message, default="hard"),
             inbox_id=inbox_id, source="send", reason=message,
         )
     except Exception:
@@ -178,7 +215,7 @@ async def record_dsn_bounce(
     delay notice is ignored.  Never raises (falls back to ``hard``).
     """
     try:
-        kind = classify_bounce(text, default="hard")
+        kind = classify_bounce_detail(text, default="hard")
         if kind != "delay":
             await record_bounce(db, email, kind, inbox_id=inbox_id, source="dsn", reason=text[:1000])
         return kind

@@ -80,6 +80,20 @@ def _changed(lead: Any, result: EmailCheckResult) -> bool:
     )
 
 
+async def _lab_skip(lead: Any) -> tuple[bool, str]:
+    """Opt-in ``mail-deliverability-lab`` (cold_b2b): only its ``DROP`` skips a lead."""
+    from app import deliverability_lab as lab
+
+    if not lab.lab_enabled():
+        return False, ""
+    import asyncio
+
+    res = await asyncio.to_thread(lab.check_recipient, lead.email, str(getattr(lead, "id", "1")))
+    if res.blocks:
+        return True, "lab:" + ",".join(res.reasons or [res.action])
+    return False, ""
+
+
 async def precheck_for_send(session: Any, cl: Any, lead: Any) -> tuple[bool, str]:
     """Check ``lead`` right before sending.  Returns ``(skip, why)``.
 
@@ -94,6 +108,8 @@ async def precheck_for_send(session: Any, cl: Any, lead: Any) -> tuple[bool, str
             apply_to_lead(lead, result)
         policy = await get_email_precheck_risky_policy(session)
         skip, why = decide(result.status, policy)
+        if not skip:
+            skip, why = await _lab_skip(lead)
         if skip:
             cl.sending_paused = True
             log.info(

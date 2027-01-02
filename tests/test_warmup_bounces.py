@@ -120,6 +120,12 @@ def test_global_cap_default_30_and_override(monkeypatch):
     assert compute_effective_daily_limit(_inbox(0)) == 4
 
 
+@pytest.fixture(autouse=True)
+def _legacy_pause_rule(monkeypatch):
+    """These tests pin the legacy ``rate > limit`` check; the SPRT/Wilson rule is in test_zero_smtp_deliverability."""
+    monkeypatch.setenv("QUICKLY_PAUSE_RULE", "legacy")
+
+
 @pytest.mark.asyncio
 async def test_new_inbox_defaults_to_weekly_mode(session):
     inbox = Inbox(email="new@test.com")
@@ -224,7 +230,7 @@ async def test_auto_stop_above_bounce_threshold_pauses_and_freezes(session, monk
     assert [p["inbox_id"] for p in paused] == [inbox.id]
     assert inbox.paused is True
     assert inbox.auto_paused_at is not None and inbox.ramp_up_paused_at is not None
-    assert "bounce rate 4.0 %" in inbox.auto_pause_reason
+    assert "rate 4.0 %" in inbox.auto_pause_reason
     assert events and events[0][0] == "inbox.auto_paused"
 
 
