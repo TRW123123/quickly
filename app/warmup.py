@@ -18,6 +18,12 @@ paused when its hard-bounce rate exceeds ``QUICKLY_MAX_BOUNCE_RATE`` (default
 0.03) or its complaint rate exceeds ``QUICKLY_MAX_COMPLAINT_RATE`` (default
 0.003).  A manual resume (PATCH ``paused=false``) clears the auto-pause and
 restarts the window at the resume time.
+
+Since feat/zero-smtp-deliverability the rate check is ``app.pause_rule``: hard
+bounces (5.1.x) and policy blocks (5.7.x, stored as ``BounceEvent.kind='policy'``)
+are separate streams with separate reasons; a stream trips on the SPRT
+(>= 50 sends) or on a 95 % Wilson lower bound above the limit (>= ``min_sends``).
+``QUICKLY_PAUSE_RULE=legacy`` restores the plain ``rate > limit`` check.
 """
 from __future__ import annotations
 
@@ -40,6 +46,7 @@ DEFAULT_HEALTH_WINDOW_DAYS = 14
 DEFAULT_HEALTH_MIN_SENDS = 20
 DEFAULT_MAX_BOUNCE_RATE = 0.03
 DEFAULT_MAX_COMPLAINT_RATE = 0.003
+DEFAULT_MAX_POLICY_RATE = 0.05
 AUTO_PAUSE_CHECK_INTERVAL_MINUTES = 15
 
 RAMP_MODES = ("weekly", "linear")
@@ -128,6 +135,7 @@ def health_thresholds() -> dict:
         "min_sends": _env_number("QUICKLY_HEALTH_MIN_SENDS", DEFAULT_HEALTH_MIN_SENDS, int),
         "max_bounce_rate": _env_number("QUICKLY_MAX_BOUNCE_RATE", DEFAULT_MAX_BOUNCE_RATE, float),
         "max_complaint_rate": _env_number("QUICKLY_MAX_COMPLAINT_RATE", DEFAULT_MAX_COMPLAINT_RATE, float),
+        "max_policy_rate": _env_number("QUICKLY_MAX_POLICY_RATE", DEFAULT_MAX_POLICY_RATE, float),
     }
 
 
@@ -159,14 +167,17 @@ async def inbox_health(db: AsyncSession, inbox, now: Optional[datetime] = None) 
     )).all()
     hard = sum(n for kind, _src, n in rows if kind == "hard")
     complaints = sum(n for kind, _src, n in rows if kind == "complaint")
-    rejected_at_send = sum(n for _kind, src, n in rows if src == "send" and _kind in ("hard", "soft"))
+    policy = sum(n for kind, _src, n in rows if kind == "policy")
+    rejected_at_send = sum(n for _kind, src, n in rows if src == "send" and _kind in ("hard", "soft", "policy"))
     sends = logged + rejected_at_send
     return {
         "window_start": window_start,
         "sends": sends,
         "hard_bounces": hard,
+        "policy_blocks": policy,
         "complaints": complaints,
         "bounce_rate": (hard / sends) if sends else 0.0,
+        "policy_rate": (policy / sends) if sends else 0.0,
         "complaint_rate": (complaints / sends) if sends else 0.0,
     }
 
@@ -176,11 +187,28 @@ def auto_pause_reason(health: dict, thresholds: Optional[dict] = None) -> Option
     th = thresholds or health_thresholds()
     if health["sends"] < th["min_sends"]:
         return None
-    if health["bounce_rate"] > th["max_bounce_rate"]:
+    from app.pause_rule import HARD_RATES, POLICY_RATES, stream_verdict
+
+    sends = health["sends"]
+    verdict = stream_verdict(
+        sends, health["hard_bounces"], HARD_RATES,
+        max_rate=th["max_bounce_rate"], min_sends=th["min_sends"],
+    )
+    if verdict:
         return (
-            f"bounce rate {health['bounce_rate'] * 100:.1f} % "
-            f"({health['hard_bounces']}/{health['sends']} in {th['window_days']} d) "
-            f"> {th['max_bounce_rate'] * 100:.1f} %"
+            f"hard bounce (5.1.x) rate {health['bounce_rate'] * 100:.1f} % "
+            f"({health['hard_bounces']}/{sends} in {th['window_days']} d) "
+            f"> {th['max_bounce_rate'] * 100:.1f} % [{verdict}]"
+        )
+    verdict = stream_verdict(
+        sends, health.get("policy_blocks", 0), POLICY_RATES,
+        max_rate=th["max_policy_rate"], min_sends=th["min_sends"],
+    )
+    if verdict:
+        return (
+            f"policy block (5.7.x) rate {health['policy_rate'] * 100:.1f} % "
+            f"({health['policy_blocks']}/{sends} in {th['window_days']} d) "
+            f"> {th['max_policy_rate'] * 100:.1f} % [{verdict}] - sender/link/content reputation, not the lead list"
         )
     if health["complaint_rate"] > th["max_complaint_rate"]:
         return (
@@ -221,6 +249,7 @@ async def check_auto_pause(db: AsyncSession, now: Optional[datetime] = None) -> 
             "reason": reason,
             "sends": health["sends"],
             "hard_bounces": health["hard_bounces"],
+            "policy_blocks": health.get("policy_blocks", 0),
             "complaints": health["complaints"],
             "timestamp": now.isoformat() + "Z",
         }
