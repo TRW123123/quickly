@@ -2,7 +2,6 @@ import { Fragment, useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { api } from '../../api';
 import { useMobileHub } from './MobileShell';
-import { useCockpitView, useShellPath } from './cockpitView';
 import {
   MOBILE_CACHE_KEYS,
   fetchCached,
@@ -142,8 +141,6 @@ export default function MobileReplyDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { refreshOverview } = useMobileHub();
-  const { desktop } = useCockpitView();
-  const shellPath = useShellPath();
 
   const detailKey = MOBILE_CACHE_KEYS.replyDetail(id);
   const [data, setData] = useState(() => getCached(detailKey) ?? null);
@@ -265,7 +262,7 @@ export default function MobileReplyDetail() {
       invalidateKey(MOBILE_CACHE_KEYS.overview);
       setPlan(null);
       refreshOverview({ force: true });
-      navigate(shellPath('/m/replies'), { replace: true });
+      navigate('/m/replies', { replace: true });
     } catch (e) {
       setPlan(null);
       setError(e.message || 'Senden fehlgeschlagen');
@@ -276,8 +273,8 @@ export default function MobileReplyDetail() {
 
   if (error && !data) {
     return (
-      <div className={`mx-auto ${desktop ? 'max-w-3xl' : 'max-w-xl'} p-4`}>
-        <Link to={shellPath('/m/replies')} className="inline-flex min-h-[44px] items-center gap-1 text-sm font-medium text-indigo-600">
+      <div className="mx-auto max-w-xl p-4">
+        <Link to="/m/replies" className="inline-flex min-h-[44px] items-center gap-1 text-sm font-medium text-indigo-600">
           <span aria-hidden="true">‹</span>
           <span>Antworten</span>
         </Link>
@@ -290,7 +287,7 @@ export default function MobileReplyDetail() {
 
   if (!data) {
     return (
-      <div className={`mx-auto ${desktop ? 'max-w-3xl' : 'max-w-xl'} px-4 py-12 text-center text-sm text-slate-400`}>
+      <div className="mx-auto max-w-xl px-4 py-12 text-center text-sm text-slate-400">
         Lade Verlauf …
       </div>
     );
@@ -308,12 +305,12 @@ export default function MobileReplyDetail() {
     <div className="pb-10">
       <header
         className="mobile-glass-header sticky top-0 z-20 px-4 pb-3"
-        style={{ paddingTop: desktop ? '0.5rem' : 'max(0.5rem, env(safe-area-inset-top))' }}
+        style={{ paddingTop: 'max(0.5rem, env(safe-area-inset-top))' }}
       >
-        <div className={`mx-auto ${desktop ? 'max-w-3xl' : 'max-w-xl'}`}>
+        <div className="mx-auto max-w-xl">
           <div className="flex items-center justify-between gap-2">
             <Link
-              to={shellPath('/m/replies')}
+              to="/m/replies"
               className="-ml-1.5 inline-flex min-h-[44px] items-center gap-1 px-1.5 text-[14px] font-medium text-indigo-600 active:opacity-70"
             >
               <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -340,7 +337,7 @@ export default function MobileReplyDetail() {
         </div>
       </header>
 
-      <div className={`mx-auto ${desktop ? 'max-w-3xl' : 'max-w-xl'} space-y-5 px-4 pt-4`}>
+      <div className="mx-auto max-w-xl space-y-5 px-4 pt-4">
         {/* Thread bubbles (newest first) */}
         <div className="space-y-3">
           {orderedMessages.map((m, i) => (
@@ -450,12 +447,12 @@ export default function MobileReplyDetail() {
       {/* Confirmation Sheet */}
       {plan && (
         <div
-          className={`fixed inset-0 z-30 flex bg-slate-950/40 backdrop-blur-[2px] ${desktop ? 'items-center justify-center p-4' : 'items-end'}`}
+          className="fixed inset-0 z-30 flex items-end bg-slate-950/40 backdrop-blur-[2px]"
           role="dialog"
           aria-modal="true"
         >
           <div
-            className={`mx-auto w-full max-w-xl bg-white px-5 pt-3 shadow-2xl ${desktop ? 'rounded-[24px]' : 'rounded-t-[24px]'}`}
+            className="mx-auto w-full max-w-xl rounded-t-[24px] bg-white px-5 pt-3 shadow-2xl"
             style={{ paddingBottom: 'max(1.25rem, env(safe-area-inset-bottom))' }}
           >
             <div className="mx-auto mb-3.5 h-1 w-9 rounded-full bg-slate-300/80" aria-hidden="true" />

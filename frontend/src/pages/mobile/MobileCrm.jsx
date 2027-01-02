@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../../api';
 import { MobileHeader, useMobileHub } from './MobileShell';
-import { useCockpitView } from './cockpitView';
 import { formatEur, formatInt, formatShortDate } from './mobileFormat';
 import {
   MOBILE_CACHE_KEYS,
@@ -91,8 +90,6 @@ function isTodayDate(isoDate) {
 export default function MobileCrm() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { refreshOverview } = useMobileHub();
-  const { desktop } = useCockpitView();
-  const wrapCls = desktop ? 'mx-auto max-w-[1600px] lg:px-8' : 'mx-auto max-w-xl';
 
   const rawTab = searchParams.get('tab') || 'overdue';
   const tab = TABS.some((t) => t.id === rawTab) ? rawTab : 'overdue';
@@ -206,9 +203,9 @@ export default function MobileCrm() {
         }}
         refreshing={loading}
       >
-        <div className={`${wrapCls} px-4 pb-3`}>
+        <div className="mx-auto max-w-xl px-4 pb-3">
           <div
-            className={`no-scrollbar flex gap-1 ${desktop ? 'max-w-2xl' : ''} overflow-x-auto rounded-xl bg-slate-900/[0.055] p-1`}
+            className="no-scrollbar flex gap-1 overflow-x-auto rounded-xl bg-slate-900/[0.055] p-1"
             role="tablist"
             aria-label="CRM-Ansichten"
           >
@@ -247,7 +244,7 @@ export default function MobileCrm() {
         </div>
       </MobileHeader>
 
-      <div className={`${wrapCls} px-4 pt-3.5`}>
+      <div className="mx-auto max-w-xl px-4 pt-3.5">
         {error && (
           <div className="mb-3 rounded-2xl border border-rose-200/80 bg-rose-50 px-4 py-3 text-sm text-rose-800">
             {error}
@@ -290,7 +287,7 @@ export default function MobileCrm() {
         )}
 
         {available && items.length > 0 && (
-          <ul className={desktop ? 'grid grid-cols-1 items-start gap-3.5 md:grid-cols-2 2xl:grid-cols-3' : 'space-y-3'}>
+          <ul className="space-y-3">
             {items.map((item) => {
               const duePast = isPastDate(item.due_date);
               const dueToday = isTodayDate(item.due_date);
@@ -427,12 +424,12 @@ export default function MobileCrm() {
       {/* Note Bottom Sheet */}
       {noteTarget && (
         <div
-          className={`fixed inset-0 z-30 flex bg-slate-950/40 backdrop-blur-[2px] ${desktop ? 'items-center justify-center p-4' : 'items-end'}`}
+          className="fixed inset-0 z-30 flex items-end bg-slate-950/40 backdrop-blur-[2px]"
           role="dialog"
           aria-modal="true"
         >
           <div
-            className={`mx-auto w-full max-w-xl bg-white px-5 pt-3 shadow-2xl ${desktop ? 'rounded-[24px] pb-5' : 'rounded-t-[24px]'}`}
+            className="mx-auto w-full max-w-xl rounded-t-[24px] bg-white px-5 pt-3 shadow-2xl"
             style={{ paddingBottom: 'max(1.25rem, env(safe-area-inset-bottom))' }}
           >
             <div className="mx-auto mb-3.5 h-1 w-9 rounded-full bg-slate-300/80" aria-hidden="true" />

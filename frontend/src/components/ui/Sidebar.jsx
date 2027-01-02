@@ -14,7 +14,6 @@ import {
   RiContactsLine,
   RiNotification3Line,
   RiSmartphoneLine,
-  RiDashboard3Line,
 } from 'react-icons/ri';
 import { useUniboxNotifications } from '../../context/UniboxNotificationsContext';
 import { useNotifications } from '../../context/NotificationsContext';
@@ -23,7 +22,6 @@ import { useSystemHealth } from '../../context/SystemHealthContext';
 
 // links including icons
 const links = [
-  { to: '/cockpit', label: 'Cockpit', icon: <RiDashboard3Line size={20} /> },
   { to: '/analytics', label: 'Analytics', icon: <RiLineChartLine size={20} /> },
   { to: '/campaigns', label: 'Campaigns', icon: <RiSendPlaneLine size={20} /> },
   { to: '/leads', label: 'Leads', icon: <RiContactsLine size={20} /> },
@@ -155,7 +153,6 @@ export default function Sidebar({ collapsed, onToggle }) {
                 const active =
                   isActive ||
                   (l.to === '/analytics' && location.pathname === '/') ||
-                  (l.to === '/cockpit' && location.pathname.startsWith('/cockpit')) ||
                   (l.to.startsWith('/settings') && location.pathname === '/settings');
                 return `flex items-center py-2 rounded px-2 transition-colors transition-transform transform-gpu active:scale-95 hover:scale-102 duration-150 whitespace-nowrap !no-underline !hover:no-underline ${
                   active

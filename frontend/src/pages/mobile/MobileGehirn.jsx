@@ -6,7 +6,6 @@ import {
   isGehirnFresh,
 } from '../../api/cockpit';
 import { MobileHeader } from './MobileShell';
-import { useCockpitView } from './cockpitView';
 
 const STATUS_TABS = [
   { id: 'all', label: 'Alle' },
@@ -228,7 +227,7 @@ function LiveSchalterStrip({ liveSchalter, counts, githubSync }) {
   );
 }
 
-function SignalInboxView({ signals, searchText, typFilter, onTypFilterChange, desktop = false }) {
+function SignalInboxView({ signals, searchText, typFilter, onTypFilterChange }) {
   const [expandedIds, setExpandedIds] = useState({});
 
   const toggleExpand = (id) => {
@@ -285,7 +284,6 @@ function SignalInboxView({ signals, searchText, typFilter, onTypFilterChange, de
         })}
       </div>
 
-      <div className={desktop ? 'grid grid-cols-1 items-start gap-3 lg:grid-cols-2 2xl:grid-cols-3' : 'space-y-2.5'}>
       {filtered.length === 0 ? (
         <div className="rounded-2xl border border-slate-200/75 bg-white px-4 py-8 text-center">
           <p className="text-sm font-semibold text-slate-700">
@@ -374,7 +372,6 @@ function SignalInboxView({ signals, searchText, typFilter, onTypFilterChange, de
           );
         })
       )}
-      </div>
     </div>
   );
 }
@@ -756,139 +753,7 @@ function ProjectDetailView({ projekt, onBack, onTimelineAdded }) {
   );
 }
 
-function ProjectCard({ p, onSelect }) {
-  const stCls = STATUS_STYLE[p.status] || STATUS_STYLE.AKTIV;
-  const stDot = STATUS_DOT[p.status] || STATUS_DOT.AKTIV;
-  const latest = p.timeline?.[0] || null;
-  const latestTypCls = latest
-    ? TYP_STYLE[latest.typ] || TYP_STYLE.MD
-    : '';
-
-  return (
-    <button
-      type="button"
-      onClick={() => onSelect(p.id)}
-      className="block w-full rounded-2xl border border-slate-200/75 bg-white p-3.5 text-left shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-colors active:bg-slate-50/90"
-    >
-      <div className="flex items-center gap-2">
-        <span className="rounded-md bg-slate-900 px-1.5 py-0.5 font-mono text-[11px] font-bold text-white tabular-nums">
-          {formatNr(p.nr)}
-        </span>
-        <span className="min-w-0 flex-1 truncate text-[14px] font-semibold tracking-[-0.01em] text-slate-950">
-          {p.name}
-        </span>
-        <span
-          className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${stCls}`}
-        >
-          <span
-            className={`h-1.5 w-1.5 rounded-full ${stDot}`}
-            aria-hidden="true"
-          />
-          {STATUS_LABEL[p.status] || p.status}
-        </span>
-      </div>
-
-      <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-400">
-        <span>{p.kategorie}</span>
-        {p.owner_modell && (
-          <>
-            <span aria-hidden="true">·</span>
-            <span className="text-slate-500">{p.owner_modell}</span>
-          </>
-        )}
-      </div>
-
-      {p.kurzstand && (
-        <p className="mt-2 line-clamp-2 text-[12px] leading-relaxed text-slate-600">
-          {p.kurzstand}
-        </p>
-      )}
-
-      {p.naechster_schritt && (
-        <div className="mt-2 rounded-lg bg-indigo-50/75 px-2.5 py-1.5 text-[11.5px] leading-snug text-indigo-950 ring-1 ring-indigo-200/70">
-          <span className="font-bold text-indigo-700">Nächster Schritt: </span>
-          <span>{p.naechster_schritt}</span>
-        </div>
-      )}
-
-      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
-        {latest ? (
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            <span
-              className={`shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-bold ring-1 ring-inset ${latestTypCls}`}
-            >
-              {latest.typ}
-            </span>
-            <span className="truncate text-[11px] font-medium text-slate-600">
-              {latest.titel}
-            </span>
-          </div>
-        ) : (
-          <span className="text-[11px] text-slate-400">
-            Noch kein Zeitstrahl-Eintrag
-          </span>
-        )}
-
-        <span className="shrink-0 text-[10.5px] font-medium text-slate-400 tabular-nums">
-          {p.daten_anker?.length || 0} Anker · {p.timeline?.length || 0} Log
-        </span>
-      </div>
-    </button>
-  );
-}
-
-const KANBAN_CORE = ['AKTIV', 'IN_MESSUNG', 'GESPERRT', 'BEERDIGT'];
-
-/** Desktop board: one column per status side by side (4 core columns, + "Wartet auf Safak" when used). */
-function KanbanBoard({ projekte, onSelect }) {
-  const cols = useMemo(() => {
-    const ids = [...KANBAN_CORE];
-    if (projekte.some((p) => p.status === 'WARTET_AUF_SAFAK')) ids.unshift('WARTET_AUF_SAFAK');
-    // Unknown statuses must never disappear from the board.
-    projekte.forEach((p) => {
-      if (!ids.includes(p.status) && !STATUS_LABEL[p.status]) ids.push(p.status);
-    });
-    return ids.map((id) => ({ id, items: projekte.filter((p) => p.status === id) }));
-  }, [projekte]);
-  const gridCls =
-    cols.length >= 5
-      ? 'grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5'
-      : 'grid-cols-1 md:grid-cols-2 xl:grid-cols-4';
-
-  return (
-    <div className={`grid items-start gap-3.5 ${gridCls}`}>
-      {cols.map((col) => (
-        <section
-          key={col.id}
-          aria-label={`Spalte ${STATUS_LABEL[col.id] || col.id}`}
-          className="min-w-0 rounded-[20px] bg-slate-900/[0.035] p-2.5 ring-1 ring-inset ring-slate-900/[0.05]"
-        >
-          <header className="mb-2.5 flex items-center gap-2 px-1.5 pt-0.5">
-            <span className={`h-2 w-2 rounded-full ${STATUS_DOT[col.id] || 'bg-slate-400'}`} aria-hidden="true" />
-            <h2 className="text-[12px] font-bold tracking-wide text-slate-700">
-              {STATUS_LABEL[col.id] || col.id}
-            </h2>
-            <span className="ml-auto rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-500 ring-1 ring-inset ring-slate-900/[0.06] tabular-nums">
-              {col.items.length}
-            </span>
-          </header>
-          <div className="space-y-2.5">
-            {col.items.length === 0 ? (
-              <p className="px-2 py-6 text-center text-[12px] text-slate-400">Keine Projekte</p>
-            ) : (
-              col.items.map((p) => <ProjectCard key={p.id} p={p} onSelect={onSelect} />)
-            )}
-          </div>
-        </section>
-      ))}
-    </div>
-  );
-}
-
 export default function MobileGehirn() {
-  const { desktop } = useCockpitView();
-  const wrapW = desktop ? 'max-w-[1600px] lg:px-8' : 'max-w-xl';
-  const [ownerFilter, setOwnerFilter] = useState('all');
   const [activeView, setActiveView] = useState('projekte');
   const [statusFilter, setStatusFilter] = useState('all');
   const [typFilter, setTypFilter] = useState('all');
@@ -945,7 +810,6 @@ export default function MobileGehirn() {
     const q = searchText.trim().toLowerCase();
     return allProjekte.filter((p) => {
       if (statusFilter !== 'all' && p.status !== statusFilter) return false;
-      if (ownerFilter !== 'all' && (p.owner_modell || '—') !== ownerFilter) return false;
       if (typFilter !== 'all') {
         const hasTyp = (p.timeline || []).some((t) => t.typ === typFilter);
         if (!hasTyp) return false;
@@ -970,12 +834,7 @@ export default function MobileGehirn() {
       }
       return true;
     });
-  }, [allProjekte, statusFilter, typFilter, searchText, ownerFilter]);
-
-  const owners = useMemo(
-    () => Array.from(new Set(allProjekte.map((p) => p.owner_modell || '—'))).sort(),
-    [allProjekte]
-  );
+  }, [allProjekte, statusFilter, typFilter, searchText]);
 
   const counts = data?.counts;
   const byStatus = counts?.by_status || {};
@@ -996,12 +855,12 @@ export default function MobileGehirn() {
         {!selectedProjekt && (
           <div className="border-t border-slate-900/[0.05]">
             {/* Primary View Switcher: Projekte vs Signal-Inbox */}
-            <div className={`mx-auto flex ${wrapW} items-center gap-1.5 px-4 pt-2`}>
+            <div className="mx-auto flex max-w-xl items-center gap-1.5 px-4 pt-2">
               <button
                 type="button"
                 onClick={() => setActiveView('projekte')}
                 aria-pressed={activeView === 'projekte'}
-                className={`min-h-[36px] ${desktop ? 'px-5' : 'flex-1 px-3'} rounded-xl border text-[12px] font-semibold transition-colors tabular-nums ${
+                className={`min-h-[36px] flex-1 rounded-xl border px-3 text-[12px] font-semibold transition-colors tabular-nums ${
                   activeView === 'projekte'
                     ? 'border-slate-900 bg-slate-900 text-white'
                     : 'border-slate-200/80 bg-white text-slate-600 active:bg-slate-50'
@@ -1022,7 +881,7 @@ export default function MobileGehirn() {
                 type="button"
                 onClick={() => setActiveView('inbox')}
                 aria-pressed={activeView === 'inbox'}
-                className={`min-h-[36px] ${desktop ? 'px-5' : 'flex-1 px-3'} rounded-xl border text-[12px] font-semibold transition-colors tabular-nums ${
+                className={`min-h-[36px] flex-1 rounded-xl border px-3 text-[12px] font-semibold transition-colors tabular-nums ${
                   activeView === 'inbox'
                     ? 'border-slate-900 bg-slate-900 text-white'
                     : 'border-slate-200/80 bg-white text-slate-600 active:bg-slate-50'
@@ -1044,8 +903,8 @@ export default function MobileGehirn() {
             </div>
 
             {/* Search input */}
-            <div className={`mx-auto ${wrapW} px-4 pt-2 pb-1.5 ${desktop ? 'flex items-center gap-2' : ''}`}>
-              <div className={`relative ${desktop ? 'w-full max-w-xl' : ''}`}>
+            <div className="mx-auto max-w-xl px-4 pt-2 pb-1.5">
+              <div className="relative">
                 <input
                   type="search"
                   value={searchText}
@@ -1073,27 +932,12 @@ export default function MobileGehirn() {
                   </button>
                 )}
               </div>
-              {desktop && activeView === 'projekte' && (
-                <select
-                  aria-label="Owner filtern"
-                  value={ownerFilter}
-                  onChange={(e) => setOwnerFilter(e.target.value)}
-                  className="min-h-[40px] rounded-xl border border-slate-200/80 bg-white py-1 pl-3 pr-8 text-[13px] font-medium text-slate-700 focus:border-indigo-400 focus:outline-none"
-                >
-                  <option value="all">Alle Owner</option>
-                  {owners.map((o) => (
-                    <option key={o} value={o}>
-                      {o}
-                    </option>
-                  ))}
-                </select>
-              )}
             </div>
 
             {activeView === 'projekte' && (
               <>
                 {/* Status Filter Pills */}
-                <div className={`no-scrollbar mx-auto flex ${wrapW} items-center gap-1.5 overflow-x-auto px-4 pb-1.5`}>
+                <div className="no-scrollbar mx-auto flex max-w-xl items-center gap-1.5 overflow-x-auto px-4 pb-1.5">
                   {STATUS_TABS.map((st) => {
                     const active = statusFilter === st.id;
                     const badgeCount =
@@ -1126,7 +970,7 @@ export default function MobileGehirn() {
                 </div>
 
                 {/* Typ Filter Pills */}
-                <div className={`no-scrollbar mx-auto flex ${wrapW} items-center gap-1 overflow-x-auto px-4 pb-2`}>
+                <div className="no-scrollbar mx-auto flex max-w-xl items-center gap-1 overflow-x-auto px-4 pb-2">
                   {TYP_FILTERS.map((tf) => {
                     const active = typFilter === tf.id;
                     return (
@@ -1152,7 +996,7 @@ export default function MobileGehirn() {
         )}
       </MobileHeader>
 
-      <div className={`mx-auto ${wrapW} space-y-3.5 px-4 pt-3.5`}>
+      <div className="mx-auto max-w-xl space-y-3.5 px-4 pt-3.5">
         {error && !data && (
           <div className="flex items-center justify-between gap-2 rounded-2xl border border-rose-200 bg-white px-4 py-3 text-xs text-rose-800">
             <span>{error}</span>
@@ -1167,13 +1011,11 @@ export default function MobileGehirn() {
         )}
 
         {selectedProjekt ? (
-          <div className={desktop ? 'mx-auto max-w-4xl' : ''}>
-            <ProjectDetailView
-              projekt={selectedProjekt}
-              onBack={() => setSelectedId(null)}
-              onTimelineAdded={() => loadGehirn({ force: true })}
-            />
-          </div>
+          <ProjectDetailView
+            projekt={selectedProjekt}
+            onBack={() => setSelectedId(null)}
+            onTimelineAdded={() => loadGehirn({ force: true })}
+          />
         ) : activeView === 'inbox' ? (
           <>
             <LiveSchalterStrip
@@ -1186,7 +1028,6 @@ export default function MobileGehirn() {
               searchText={searchText}
               typFilter={signalTypFilter}
               onTypFilterChange={setSignalTypFilter}
-              desktop={desktop}
             />
           </>
         ) : (
@@ -1216,21 +1057,89 @@ export default function MobileGehirn() {
                 </p>
               </div>
             ) : (
-              desktop && statusFilter === 'all' ? (
-                <KanbanBoard projekte={filteredProjekte} onSelect={setSelectedId} />
-              ) : (
-                <div
-                  className={
-                    desktop
-                      ? 'grid grid-cols-1 items-start gap-3 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4'
-                      : 'space-y-2.5'
-                  }
-                >
-                  {filteredProjekte.map((p) => (
-                    <ProjectCard key={p.id} p={p} onSelect={setSelectedId} />
-                  ))}
-                </div>
-              )
+              <div className="space-y-2.5">
+                {filteredProjekte.map((p) => {
+                  const stCls = STATUS_STYLE[p.status] || STATUS_STYLE.AKTIV;
+                  const stDot = STATUS_DOT[p.status] || STATUS_DOT.AKTIV;
+                  const latest = p.timeline?.[0] || null;
+                  const latestTypCls = latest
+                    ? TYP_STYLE[latest.typ] || TYP_STYLE.MD
+                    : '';
+
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setSelectedId(p.id)}
+                      className="block w-full rounded-2xl border border-slate-200/75 bg-white p-3.5 text-left shadow-[0_1px_2px_rgba(15,23,42,0.03)] transition-colors active:bg-slate-50/90"
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="rounded-md bg-slate-900 px-1.5 py-0.5 font-mono text-[11px] font-bold text-white tabular-nums">
+                          {formatNr(p.nr)}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-[14px] font-semibold tracking-[-0.01em] text-slate-950">
+                          {p.name}
+                        </span>
+                        <span
+                          className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${stCls}`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${stDot}`}
+                            aria-hidden="true"
+                          />
+                          {STATUS_LABEL[p.status] || p.status}
+                        </span>
+                      </div>
+
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-400">
+                        <span>{p.kategorie}</span>
+                        {p.owner_modell && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-slate-500">{p.owner_modell}</span>
+                          </>
+                        )}
+                      </div>
+
+                      {p.kurzstand && (
+                        <p className="mt-2 line-clamp-2 text-[12px] leading-relaxed text-slate-600">
+                          {p.kurzstand}
+                        </p>
+                      )}
+
+                      {p.naechster_schritt && (
+                        <div className="mt-2 rounded-lg bg-indigo-50/75 px-2.5 py-1.5 text-[11.5px] leading-snug text-indigo-950 ring-1 ring-indigo-200/70">
+                          <span className="font-bold text-indigo-700">Nächster Schritt: </span>
+                          <span>{p.naechster_schritt}</span>
+                        </div>
+                      )}
+
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2">
+                        {latest ? (
+                          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                            <span
+                              className={`shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-bold ring-1 ring-inset ${latestTypCls}`}
+                            >
+                              {latest.typ}
+                            </span>
+                            <span className="truncate text-[11px] font-medium text-slate-600">
+                              {latest.titel}
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">
+                            Noch kein Zeitstrahl-Eintrag
+                          </span>
+                        )}
+
+                        <span className="shrink-0 text-[10.5px] font-medium text-slate-400 tabular-nums">
+                          {p.daten_anker?.length || 0} Anker · {p.timeline?.length || 0} Log
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             )}
           </>
         )}

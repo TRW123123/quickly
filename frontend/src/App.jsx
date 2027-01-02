@@ -37,10 +37,6 @@ const MobileZahlen = lazy(() => import('./pages/mobile/MobileZahlen'));
 const MobileGehirn = lazy(() => import('./pages/mobile/MobileGehirn'));
 const MobileSettings = lazy(() => import('./pages/mobile/MobileSettings'));
 
-// Desktop command center (/cockpit/*): same data as /m/*, wide layouts. Lazy so /m/* never loads it.
-const CockpitShell = lazy(() => import('./pages/cockpit/CockpitShell'));
-const CockpitHeute = lazy(() => import('./pages/cockpit/CockpitHeute'));
-
 function ProtectedRoute({ children }) {
   const { user, loading } = useAuth();
   if (loading) {
@@ -113,17 +109,6 @@ function AppRoutes() {
                   <Route path="/deliverability-tips" element={<DeliverabilityTips />} />
                   <Route path="/system-health" element={<SystemHealth />} />
                   <Route path="/notifications" element={<Notifications />} />
-                  <Route path="/cockpit" element={<CockpitShell />}>
-                    <Route index element={<Navigate to="/cockpit/heute" replace />} />
-                    <Route path="heute" element={<CockpitHeute />} />
-                    <Route path="antworten" element={<MobileReplies />}>
-                      <Route path=":id" element={<MobileReplyDetail />} />
-                    </Route>
-                    <Route path="crm" element={<MobileCrm />} />
-                    <Route path="zahlen" element={<MobileZahlen />} />
-                    <Route path="gehirn" element={<MobileGehirn />} />
-                    <Route path="*" element={<Navigate to="/cockpit/heute" replace />} />
-                  </Route>
                   <Route path="*" element={<Navigate to="/" />} />
                 </Routes>
               </Suspense>
